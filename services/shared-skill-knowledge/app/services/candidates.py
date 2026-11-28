@@ -2,6 +2,7 @@ from typing import Sequence
 import uuid
 from fastapi import HTTPException
 
+from app.core.cache import TaxonomyCache
 from app.core.text import normalize_name
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.candidates import CandidateEntity
@@ -27,6 +28,7 @@ class CandidateService:
         skill_alias_repo: SkillAliasRepository,
         role_alias_repo: RoleAliasRepository,
         source_repo: KnowledgeSourceRepository,
+        taxonomy_cache: TaxonomyCache | None = None,
     ):
         self.candidate_repo = candidate_repo
         self.skill_repo = skill_repo
@@ -34,6 +36,15 @@ class CandidateService:
         self.skill_alias_repo = skill_alias_repo
         self.role_alias_repo = role_alias_repo
         self.source_repo = source_repo
+        self.taxonomy_cache = taxonomy_cache
+
+    def _invalidate(self, entity_type: str) -> None:
+        if self.taxonomy_cache is None:
+            return
+        if entity_type == "SKILL":
+            self.taxonomy_cache.invalidate_skills()
+        elif entity_type == "ROLE":
+            self.taxonomy_cache.invalidate_roles()
 
     async def list_candidates(
         self,
@@ -137,13 +148,15 @@ class CandidateService:
                     )
                 skill_nature = review_data.skill_nature or candidate.proposed_skill_nature
                 try:
-                    return await self.candidate_repo.approve_skill(
+                    approved = await self.candidate_repo.approve_skill(
                         candidate=candidate,
                         skill_type=skill_type,
                         skill_nature=skill_nature,
                         review_note=review_data.review_note,
                         reviewed_by=reviewer_id,
                     )
+                    self._invalidate("SKILL")
+                    return approved
                 except ConflictError:
                     raise HTTPException(status_code=409, detail="Candidate approval conflicts with an existing skill")
 
@@ -155,11 +168,13 @@ class CandidateService:
                         detail=f"A canonical role already exists for '{candidate.submitted_name}' (ID: {existing_role.role_id})",
                     )
                 try:
-                    return await self.candidate_repo.approve_role(
+                    approved = await self.candidate_repo.approve_role(
                         candidate=candidate,
                         review_note=review_data.review_note,
                         reviewed_by=reviewer_id,
                     )
+                    self._invalidate("ROLE")
+                    return approved
                 except ConflictError:
                     raise HTTPException(status_code=409, detail="Candidate approval conflicts with an existing role")
 
@@ -285,6 +300,7 @@ class CandidateService:
                 reviewed_by=reviewer_id,
                 retire_entity=retire_entity,
             )
+            self._invalidate(candidate.entity_type)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Merge as alias conflicts with an existing record")
 

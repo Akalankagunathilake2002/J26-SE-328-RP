@@ -41,6 +41,16 @@ class _BaseAliasRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
+    async def list_verified_pairs(self) -> list[tuple[str, str, str]]:
+        """Return lightweight (normalized_alias, entity_id, alias_id) tuples for verified aliases."""
+        stmt = (
+            select(self.model_cls.normalized_alias, self._entity_col, self.model_cls.alias_id)
+            .where(self.model_cls.verification_status == "VERIFIED")
+            .order_by(self._entity_col, self.model_cls.alias_id)
+        )
+        result = await self.session.execute(stmt)
+        return [(norm_alias, entity_id, str(alias_id)) for norm_alias, entity_id, alias_id in result.all()]
+
     async def get_verified_by_normalized_aliases(self, normalized_aliases: set[str]) -> Sequence:
         if not normalized_aliases:
             return []

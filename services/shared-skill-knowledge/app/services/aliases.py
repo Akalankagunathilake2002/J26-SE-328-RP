@@ -2,6 +2,7 @@ from typing import Sequence
 import uuid
 from fastapi import HTTPException
 
+from app.core.cache import TaxonomyCache
 from app.core.security import ROLE_ADMIN, ROLE_HR
 from app.core.text import normalize_name
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
@@ -19,12 +20,22 @@ class AliasService:
         skill_repo: SkillRepository,
         role_repo: RoleRepository,
         source_repo: KnowledgeSourceRepository,
+        taxonomy_cache: TaxonomyCache | None = None,
     ):
         self.skill_alias_repo = skill_alias_repo
         self.role_alias_repo = role_alias_repo
         self.skill_repo = skill_repo
         self.role_repo = role_repo
         self.source_repo = source_repo
+        self.taxonomy_cache = taxonomy_cache
+
+    def _invalidate(self, kind: str) -> None:
+        if self.taxonomy_cache is None:
+            return
+        if kind == "SKILL":
+            self.taxonomy_cache.invalidate_skills()
+        elif kind == "ROLE":
+            self.taxonomy_cache.invalidate_roles()
 
     def _resolve_repos(self, kind: str):
         if kind == "SKILL":
@@ -112,13 +123,15 @@ class AliasService:
                 )
 
         try:
-            return await alias_repo.create(
+            created = await alias_repo.create(
                 entity_id=entity_id,
                 alias_text=data.alias_text,
                 normalized_alias=norm,
                 source_id=data.source_id,
                 verification_status=data.verification_status,
             )
+            self._invalidate(kind)
+            return created
         except ConflictError:
             raise HTTPException(status_code=409, detail=f"{label} alias conflicts with an existing record")
 
@@ -158,7 +171,7 @@ class AliasService:
                 )
 
         try:
-            return await alias_repo.update(
+            updated = await alias_repo.update(
                 alias,
                 alias_text=data.alias_text,
                 normalized_alias=new_norm if data.alias_text is not None else None,
@@ -166,6 +179,8 @@ class AliasService:
                 update_source_id="source_id" in update_fields,
                 verification_status=data.verification_status,
             )
+            self._invalidate(kind)
+            return updated
         except ConflictError:
             raise HTTPException(status_code=409, detail=f"{label} alias update conflicts with an existing record")
 
@@ -176,6 +191,7 @@ class AliasService:
         alias_repo, _, _, _ = self._resolve_repos(kind)
         alias = await self._get(kind, alias_id)
         await alias_repo.delete(alias)
+        self._invalidate(kind)
 
     async def list_skill_aliases(self, **kwargs):
         return await self._list(kind="SKILL", **kwargs)

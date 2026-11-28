@@ -1,6 +1,109 @@
+import re
 import unicodedata
+
+_DASH_TRANSLATION = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u2032": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+    }
+)
+_LEADING_BULLET_RE = re.compile(r"^(?:[•·▪◦‣]+|[-*]+\s+)")
+_TRAILING_DELIM_RE = re.compile(r"[,;:!?]+$")
+_WRAPPER_PAIRS = (("(", ")"), ("[", "]"), ('"', '"'), ("'", "'"))
+_SLASH_SPACE_RE = re.compile(r"\s*/\s*")
+_HYPHEN_SPACE_RE = re.compile(r"\s*-\s*")
+_AMP_RE = re.compile(r"\s*&\s*")
+_AND_WORD_RE = re.compile(r"\band\b")
+_JS_VARIANT_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{2,}?)(?:[\s.]?js)$")
 
 
 def normalize_name(value: str) -> str:
-    """Standardize text by normalizing unicode, lowercasing, and collapsing whitespace."""
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    """Standardize text by stripping format chars, normalizing unicode/dashes, casefolding, and collapsing whitespace."""
+    cleaned = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
+    normalized = unicodedata.normalize("NFKC", cleaned).translate(_DASH_TRANSLATION)
+    return " ".join(normalized.casefold().split())
+
+
+def _strip_safe_wrappers(norm_text: str) -> str:
+    text = norm_text
+    changed = True
+    while changed and text:
+        changed = False
+        new_text = _LEADING_BULLET_RE.sub("", text).strip()
+        new_text = _TRAILING_DELIM_RE.sub("", new_text).strip()
+        for left, right in _WRAPPER_PAIRS:
+            if len(new_text) >= 2 and new_text.startswith(left) and new_text.endswith(right):
+                inner = new_text[len(left) : len(new_text) - len(right)].strip()
+                if inner:
+                    new_text = inner
+        if new_text != text:
+            text = new_text
+            changed = True
+    return text
+
+
+def _expand_safe_variants(norm_text: str) -> list[str]:
+    candidates: list[str] = []
+
+    sep_norm = " ".join(_HYPHEN_SPACE_RE.sub("-", _SLASH_SPACE_RE.sub("/", norm_text)).split())
+    if sep_norm and sep_norm != norm_text:
+        candidates.append(sep_norm)
+
+    for base in (norm_text, sep_norm):
+        if not base:
+            continue
+        if "&" in base:
+            and_form = " ".join(_AMP_RE.sub(" and ", base).split())
+            if and_form != base:
+                candidates.append(and_form)
+        if _AND_WORD_RE.search(base):
+            amp_form = " ".join(_AND_WORD_RE.sub("&", base).split())
+            if amp_form != base:
+                candidates.append(amp_form)
+
+    for base in (norm_text, sep_norm):
+        if not base:
+            continue
+        js_match = _JS_VARIANT_RE.match(base)
+        if js_match:
+            stem = js_match.group(1)
+            # Keep the .js/js suffix intact so Node.js never collapses into bare Node.
+            for form in (f"{stem}.js", f"{stem} js", f"{stem}js"):
+                if form != base:
+                    candidates.append(form)
+
+    return candidates
+
+
+def lexical_lookup_variants(value: str) -> list[str]:
+    """Return ordered conservative lookup variants without altering technical symbols or versions."""
+    primary = normalize_name(value)
+    if not primary:
+        return []
+
+    variants: list[str] = []
+    unwrapped = _strip_safe_wrappers(primary)
+    if unwrapped and unwrapped != primary:
+        variants.append(unwrapped)
+
+    bases = [primary] + ([unwrapped] if unwrapped and unwrapped != primary else [])
+    for base in bases:
+        variants.extend(_expand_safe_variants(base))
+
+    seen = {primary}
+    deduped: list[str] = []
+    for candidate in variants:
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            deduped.append(candidate)
+    return deduped

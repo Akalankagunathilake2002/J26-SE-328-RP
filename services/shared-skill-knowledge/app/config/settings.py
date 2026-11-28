@@ -20,6 +20,7 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("INTERNAL_SERVICE_KEY", "SSKS_INTERNAL_SERVICE_KEY"),
     )
+    taxonomy_cache_ttl_seconds: float = Field(default=300.0, ge=0.0)
 
 
 @lru_cache
