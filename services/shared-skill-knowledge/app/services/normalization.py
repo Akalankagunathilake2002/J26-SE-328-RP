@@ -1,9 +1,11 @@
 from collections.abc import Mapping
-from difflib import SequenceMatcher
 import logging
+import math
 
-from app.core.cache import TaxonomyCache, TaxonomySnapshot
-from app.core.text import lexical_lookup_variants, normalize_name
+from rapidfuzz import distance, process
+
+from app.core.cache import TaxonomyCache, TaxonomySnapshot, build_fuzzy_index
+from app.core.text import lexical_lookup_variants, normalize_name, strip_safe_wrappers
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
 from app.repositories.core import RoleRepository, SkillRepository
 from app.schemas.normalization import (
@@ -24,12 +26,20 @@ class NormalizationService:
         skill_alias_repo: SkillAliasRepository,
         role_alias_repo: RoleAliasRepository,
         taxonomy_cache: TaxonomyCache | None = None,
+        fuzzy_min_score: float = 0.82,
+        fuzzy_min_length: int = 4,
+        fuzzy_ambiguity_margin: float = 0.05,
+        fuzzy_max_suggestions: int = 3,
     ):
         self.skill_repo = skill_repo
         self.role_repo = role_repo
         self.skill_alias_repo = skill_alias_repo
         self.role_alias_repo = role_alias_repo
         self.taxonomy_cache = taxonomy_cache
+        self.fuzzy_min_score = fuzzy_min_score
+        self.fuzzy_min_length = fuzzy_min_length
+        self.fuzzy_ambiguity_margin = fuzzy_ambiguity_margin
+        self.fuzzy_max_suggestions = fuzzy_max_suggestions
 
     async def normalize_skills(self, request: BulkNormalizeRequest) -> BulkNormalizeResponse:
         return await self._normalize_entities(
@@ -56,9 +66,11 @@ class NormalizationService:
         id_attr: str,
         query_norms: set[str],
     ) -> tuple[
+        dict[str, str],
         dict[str, list[tuple[str, str]]],
-        list[tuple[str, str, str]],
         dict[str, dict[str, str]],
+        Mapping[str, tuple[str, ...]],
+        Mapping[int, tuple[str, ...]],
     ]:
         id_name_pairs = sorted(
             await entity_repo.list_id_name_pairs(active_only=True),
@@ -70,7 +82,16 @@ class NormalizationService:
             canonical_matches_by_norm.setdefault(normalize_name(cname), []).append((cid, cname))
 
         alias_targets_by_norm: dict[str, dict[str, str]] = {}
-        if query_norms:
+        if hasattr(alias_repo, "list_verified_pairs"):
+            verified_pairs = sorted(
+                await alias_repo.list_verified_pairs(),
+                key=lambda row: (row[1], row[2]),
+            )
+            for norm_alias, target_id, _ in verified_pairs:
+                target_name = canonical_by_id.get(target_id)
+                if target_name and norm_alias:
+                    alias_targets_by_norm.setdefault(norm_alias, {})[target_id] = target_name
+        elif query_norms:
             verified_aliases = await alias_repo.get_verified_by_normalized_aliases(query_norms)
             for alias in verified_aliases:
                 target_id = getattr(alias, id_attr)
@@ -78,12 +99,16 @@ class NormalizationService:
                 if target_name:
                     alias_targets_by_norm.setdefault(alias.normalized_alias, {})[target_id] = target_name
 
-        canonical_norms = [
-            (c_norm, cid, cname)
-            for c_norm, pairs in canonical_matches_by_norm.items()
-            for cid, cname in pairs
-        ]
-        return canonical_matches_by_norm, canonical_norms, alias_targets_by_norm
+        fuzzy_targets_by_key, fuzzy_keys_by_len = build_fuzzy_index(
+            canonical_matches_by_norm, alias_targets_by_norm
+        )
+        return (
+            canonical_by_id,
+            canonical_matches_by_norm,
+            alias_targets_by_norm,
+            fuzzy_targets_by_key,
+            fuzzy_keys_by_len,
+        )
 
     def _resolve_exact_key(
         self,
@@ -182,16 +207,22 @@ class NormalizationService:
                 if kind == "skill"
                 else await self.taxonomy_cache.get_roles(entity_repo, alias_repo)
             )
+            canonical_by_id = snapshot.canonical_by_id
             canonical_matches_by_norm = snapshot.canonical_matches_by_norm
-            canonical_norms = snapshot.canonical_norms
             alias_targets_by_norm = snapshot.alias_targets_by_norm
+            fuzzy_targets_by_key = snapshot.fuzzy_targets_by_key
+            fuzzy_keys_by_len = snapshot.fuzzy_keys_by_len
         else:
             query_norms = {n for n in norm_map.values() if n}
             for variants in variant_map.values():
                 query_norms.update(variants)
-            canonical_matches_by_norm, canonical_norms, alias_targets_by_norm = (
-                await self._load_uncached_snapshot(entity_repo, alias_repo, id_attr, query_norms)
-            )
+            (
+                canonical_by_id,
+                canonical_matches_by_norm,
+                alias_targets_by_norm,
+                fuzzy_targets_by_key,
+                fuzzy_keys_by_len,
+            ) = await self._load_uncached_snapshot(entity_repo, alias_repo, id_attr, query_norms)
 
         cached_results: dict[str, NormalizeResultItem] = {}
 
@@ -211,37 +242,122 @@ class NormalizationService:
             if resolved is not None:
                 cached_results[item] = resolved
             else:
-                suggestions: list[SuggestedMatch] = []
-                for c_norm, cid, cname in canonical_norms:
-                    score = SequenceMatcher(None, norm, c_norm).ratio()
-                    if score >= 0.80:
-                        suggestions.append(
-                            SuggestedMatch(
-                                canonical_id=cid,
-                                preferred_name=cname,
-                                score=round(score, 4),
-                            )
-                        )
-                suggestions.sort(key=lambda s: (-s.score, s.canonical_id))
-                top_suggestions = suggestions[:3]
-
-                if top_suggestions:
-                    cached_results[item] = NormalizeResultItem(
-                        input_name=item,
-                        status="SUGGESTED",
-                        canonical_id=None,
-                        preferred_name=None,
-                        matching_method="FUZZY_SUGGESTION",
-                        suggestions=top_suggestions,
-                    )
-                else:
-                    cached_results[item] = NormalizeResultItem(
-                        input_name=item,
-                        status="UNMATCHED",
-                        canonical_id=None,
-                        preferred_name=None,
-                        matching_method=None,
-                        suggestions=[],
-                    )
+                cached_results[item] = self._resolve_fuzzy(
+                    item=item,
+                    norm=norm,
+                    id_attr=id_attr,
+                    canonical_by_id=canonical_by_id,
+                    fuzzy_targets_by_key=fuzzy_targets_by_key,
+                    fuzzy_keys_by_len=fuzzy_keys_by_len,
+                )
 
         return BulkNormalizeResponse(results=[cached_results[item] for item in items])
+
+    def _resolve_fuzzy(
+        self,
+        *,
+        item: str,
+        norm: str,
+        id_attr: str,
+        canonical_by_id: Mapping[str, str],
+        fuzzy_targets_by_key: Mapping[str, tuple[str, ...]],
+        fuzzy_keys_by_len: Mapping[int, tuple[str, ...]],
+    ) -> NormalizeResultItem:
+        query = strip_safe_wrappers(norm) or norm
+        q_len = len(query)
+        if q_len < self.fuzzy_min_length or not fuzzy_keys_by_len:
+            return NormalizeResultItem(
+                input_name=item,
+                status="UNMATCHED",
+                canonical_id=None,
+                preferred_name=None,
+                matching_method=None,
+                suggestions=[],
+            )
+
+        # Damerau-Levenshtein normalized similarity is strictly bounded by min(|a|,|b|) / max(|a|,|b|).
+        # Use a 1e-5 epsilon so RapidFuzz C++ float rounding never drops exact boundary scores before 4-decimal filtering.
+        cutoff_eps = max(0.0, self.fuzzy_min_score - 1e-5)
+        if self.fuzzy_min_score > 0.0:
+            min_len = math.ceil(q_len * cutoff_eps)
+            max_len = math.floor(q_len / cutoff_eps) if cutoff_eps > 0.0 else q_len
+            scoped_keys = [
+                key
+                for length in range(min_len, max_len + 1)
+                if (bucket := fuzzy_keys_by_len.get(length))
+                for key in bucket
+            ]
+        else:
+            scoped_keys = [key for bucket in fuzzy_keys_by_len.values() for key in bucket]
+
+        if not scoped_keys:
+            return NormalizeResultItem(
+                input_name=item,
+                status="UNMATCHED",
+                canonical_id=None,
+                preferred_name=None,
+                matching_method=None,
+                suggestions=[],
+            )
+
+        matches = process.extract(
+            query,
+            scoped_keys,
+            scorer=distance.DamerauLevenshtein.normalized_similarity,
+            score_cutoff=cutoff_eps,
+            limit=None,
+        )
+
+        best_scores_by_cid: dict[str, float] = {}
+        for matched_key, raw_score, _ in matches:
+            score = round(float(raw_score), 4)
+            if score < self.fuzzy_min_score:
+                continue
+            for cid in fuzzy_targets_by_key[matched_key]:
+                prev = best_scores_by_cid.get(cid)
+                if prev is None or score > prev:
+                    best_scores_by_cid[cid] = score
+
+        ordered = sorted(best_scores_by_cid.items(), key=lambda pair: (-pair[1], pair[0]))
+        if not ordered:
+            return NormalizeResultItem(
+                input_name=item,
+                status="UNMATCHED",
+                canonical_id=None,
+                preferred_name=None,
+                matching_method=None,
+                suggestions=[],
+            )
+
+        is_ambiguous = (
+            len(ordered) > 1
+            and round(ordered[0][1] - ordered[1][1], 6) < self.fuzzy_ambiguity_margin
+        )
+        if is_ambiguous:
+            selected = ordered[: self.fuzzy_max_suggestions]
+            logger.warning(
+                "Ambiguous fuzzy candidates on %s for %r (query=%r, margin=%.4f): candidates=%s",
+                id_attr,
+                item,
+                query,
+                self.fuzzy_ambiguity_margin,
+                selected,
+            )
+        else:
+            selected = ordered[:1]
+
+        return NormalizeResultItem(
+            input_name=item,
+            status="SUGGESTED",
+            canonical_id=None,
+            preferred_name=None,
+            matching_method="FUZZY_SUGGESTION",
+            suggestions=[
+                SuggestedMatch(
+                    canonical_id=cid,
+                    preferred_name=canonical_by_id[cid],
+                    score=score,
+                )
+                for cid, score in selected
+            ],
+        )

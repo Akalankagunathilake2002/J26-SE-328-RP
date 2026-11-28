@@ -183,12 +183,17 @@ def get_candidate_service(session: AsyncSession = Depends(get_session)) -> Candi
 
 
 def get_normalization_service(session: AsyncSession = Depends(get_session)) -> NormalizationService:
+    settings = get_settings()
     return NormalizationService(
         skill_repo=SkillRepository(session),
         role_repo=RoleRepository(session),
         skill_alias_repo=SkillAliasRepository(session),
         role_alias_repo=RoleAliasRepository(session),
         taxonomy_cache=get_taxonomy_cache(),
+        fuzzy_min_score=settings.fuzzy_min_score,
+        fuzzy_min_length=settings.fuzzy_min_length,
+        fuzzy_ambiguity_margin=settings.fuzzy_ambiguity_margin,
+        fuzzy_max_suggestions=settings.fuzzy_max_suggestions,
     )
 
 

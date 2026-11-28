@@ -34,7 +34,8 @@ def normalize_name(value: str) -> str:
     return " ".join(normalized.casefold().split())
 
 
-def _strip_safe_wrappers(norm_text: str) -> str:
+def strip_safe_wrappers(norm_text: str) -> str:
+    """Strip outer list bullets, quotes/brackets, and trailing delimiters without altering core symbols."""
     text = norm_text
     changed = True
     while changed and text:
@@ -92,7 +93,7 @@ def lexical_lookup_variants(value: str) -> list[str]:
         return []
 
     variants: list[str] = []
-    unwrapped = _strip_safe_wrappers(primary)
+    unwrapped = strip_safe_wrappers(primary)
     if unwrapped and unwrapped != primary:
         variants.append(unwrapped)
 

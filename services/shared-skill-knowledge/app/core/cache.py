@@ -19,6 +19,34 @@ class TaxonomySnapshot:
     canonical_matches_by_norm: Mapping[str, tuple[tuple[str, str], ...]]
     canonical_norms: tuple[tuple[str, str, str], ...]
     alias_targets_by_norm: Mapping[str, Mapping[str, str]]
+    fuzzy_targets_by_key: Mapping[str, tuple[str, ...]]
+    fuzzy_keys_by_len: Mapping[int, tuple[str, ...]]
+
+
+def build_fuzzy_index(
+    canonical_matches_by_norm: Mapping[str, tuple[tuple[str, str], ...] | list[tuple[str, str]]],
+    alias_targets_by_norm: Mapping[str, Mapping[str, str]],
+) -> tuple[Mapping[str, tuple[str, ...]], Mapping[int, tuple[str, ...]]]:
+    """Build deterministic length-bucketed lookup tables over active canonical names and verified aliases."""
+    targets_by_key: dict[str, set[str]] = {}
+    for norm_name, pairs in canonical_matches_by_norm.items():
+        if norm_name:
+            target_ids = targets_by_key.setdefault(norm_name, set())
+            for cid, _ in pairs:
+                target_ids.add(cid)
+
+    for norm_alias, alias_targets in alias_targets_by_norm.items():
+        if norm_alias and alias_targets:
+            targets_by_key.setdefault(norm_alias, set()).update(alias_targets.keys())
+
+    frozen_targets = MappingProxyType(
+        {key: tuple(sorted(cids)) for key, cids in sorted(targets_by_key.items())}
+    )
+    by_len: dict[int, list[str]] = {}
+    for key in frozen_targets:
+        by_len.setdefault(len(key), []).append(key)
+    frozen_by_len = MappingProxyType({length: tuple(keys) for length, keys in by_len.items()})
+    return frozen_targets, frozen_by_len
 
 
 @dataclass
@@ -148,6 +176,9 @@ class TaxonomyCache:
                 for norm_alias, targets in alias_groups.items()
             }
         )
+        fuzzy_targets_by_key, fuzzy_keys_by_len = build_fuzzy_index(
+            canonical_matches_by_norm, alias_targets_by_norm
+        )
 
         return TaxonomySnapshot(
             loaded_at=self._clock(),
@@ -155,6 +186,8 @@ class TaxonomyCache:
             canonical_matches_by_norm=canonical_matches_by_norm,
             canonical_norms=canonical_norms,
             alias_targets_by_norm=alias_targets_by_norm,
+            fuzzy_targets_by_key=fuzzy_targets_by_key,
+            fuzzy_keys_by_len=fuzzy_keys_by_len,
         )
 
 
