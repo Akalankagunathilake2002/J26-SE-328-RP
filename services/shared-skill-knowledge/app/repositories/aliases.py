@@ -44,9 +44,13 @@ class _BaseAliasRepository:
     async def get_verified_by_normalized_aliases(self, normalized_aliases: set[str]) -> Sequence:
         if not normalized_aliases:
             return []
-        stmt = select(self.model_cls).where(
-            self.model_cls.normalized_alias.in_(normalized_aliases),
-            self.model_cls.verification_status == "VERIFIED",
+        stmt = (
+            select(self.model_cls)
+            .where(
+                self.model_cls.normalized_alias.in_(normalized_aliases),
+                self.model_cls.verification_status == "VERIFIED",
+            )
+            .order_by(self._entity_col, self.model_cls.alias_id)
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()
@@ -77,6 +81,7 @@ class _BaseAliasRepository:
         )
         if exclude_alias_id is not None:
             stmt = stmt.where(self.model_cls.alias_id != exclude_alias_id)
+        stmt = stmt.order_by(self._entity_col, self.model_cls.alias_id)
         result = await self.session.execute(stmt)
         return result.scalars().first()
 

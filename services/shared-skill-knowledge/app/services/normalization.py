@@ -1,4 +1,5 @@
 from difflib import SequenceMatcher
+import logging
 
 from app.core.text import normalize_name
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
@@ -9,6 +10,8 @@ from app.schemas.normalization import (
     NormalizeResultItem,
     SuggestedMatch,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class NormalizationService:
@@ -49,49 +52,105 @@ class NormalizationService:
     ) -> BulkNormalizeResponse:
         id_name_pairs = await entity_repo.list_id_name_pairs(active_only=True)
         canonical_by_id = {cid: cname for cid, cname in id_name_pairs}
-        canonical_by_norm = {normalize_name(cname): (cid, cname) for cid, cname in id_name_pairs}
+        canonical_matches_by_norm: dict[str, list[tuple[str, str]]] = {}
+        for cid, cname in id_name_pairs:
+            canonical_matches_by_norm.setdefault(normalize_name(cname), []).append((cid, cname))
 
         unique_inputs = list(dict.fromkeys(items))
         norm_map = {item: normalize_name(item) for item in unique_inputs}
-        unmatched_norms = {norm for norm in norm_map.values() if norm not in canonical_by_norm}
+        query_norms = {norm for norm in norm_map.values() if norm}
 
-        alias_by_norm: dict[str, tuple[str, str]] = {}
-        if unmatched_norms:
-            verified_aliases = await alias_repo.get_verified_by_normalized_aliases(unmatched_norms)
+        # Query aliases for all normalized inputs so canonical-vs-alias collisions are detected.
+        alias_targets_by_norm: dict[str, dict[str, str]] = {}
+        if query_norms:
+            verified_aliases = await alias_repo.get_verified_by_normalized_aliases(query_norms)
             for alias in verified_aliases:
                 target_id = getattr(alias, id_attr)
                 target_name = canonical_by_id.get(target_id)
                 if target_name:
-                    alias_by_norm[alias.normalized_alias] = (target_id, target_name)
+                    alias_targets_by_norm.setdefault(alias.normalized_alias, {})[target_id] = target_name
 
         cached_results: dict[str, NormalizeResultItem] = {}
-        canonical_norms = list(canonical_by_norm.items())
+        canonical_norms = [
+            (c_norm, cid, cname)
+            for c_norm, pairs in canonical_matches_by_norm.items()
+            for cid, cname in pairs
+        ]
 
         for item in unique_inputs:
             norm = norm_map[item]
-            if norm in canonical_by_norm:
-                cid, cname = canonical_by_norm[norm]
-                cached_results[item] = NormalizeResultItem(
-                    input_name=item,
-                    status="MATCHED",
-                    canonical_id=cid,
-                    preferred_name=cname,
-                    matching_method="CANONICAL_NAME",
-                    suggestions=[],
-                )
-            elif norm in alias_by_norm:
-                cid, cname = alias_by_norm[norm]
-                cached_results[item] = NormalizeResultItem(
-                    input_name=item,
-                    status="MATCHED",
-                    canonical_id=cid,
-                    preferred_name=cname,
-                    matching_method="VERIFIED_ALIAS",
-                    suggestions=[],
-                )
+            canon_matches = canonical_matches_by_norm.get(norm, [])
+            alias_targets = alias_targets_by_norm.get(norm, {})
+
+            if canon_matches:
+                # Refuse automatic resolution if multiple canonical entities or an alias on another entity collides.
+                colliding_alias_ids = [aid for aid in alias_targets if aid != canon_matches[0][0]]
+                if len(canon_matches) > 1 or colliding_alias_ids:
+                    combined = dict(canon_matches)
+                    combined.update(alias_targets)
+                    ordered = sorted(combined.items(), key=lambda pair: pair[0])
+                    logger.warning(
+                        "Normalization collision on %s for %r (normalized=%r): targets=%s",
+                        id_attr,
+                        item,
+                        norm,
+                        [cid for cid, _ in ordered],
+                    )
+                    cached_results[item] = NormalizeResultItem(
+                        input_name=item,
+                        status="SUGGESTED",
+                        canonical_id=None,
+                        preferred_name=None,
+                        matching_method="FUZZY_SUGGESTION",
+                        suggestions=[
+                            SuggestedMatch(canonical_id=cid, preferred_name=cname, score=1.0)
+                            for cid, cname in ordered[:3]
+                        ],
+                    )
+                else:
+                    cid, cname = canon_matches[0]
+                    cached_results[item] = NormalizeResultItem(
+                        input_name=item,
+                        status="MATCHED",
+                        canonical_id=cid,
+                        preferred_name=cname,
+                        matching_method="CANONICAL_NAME",
+                        suggestions=[],
+                    )
+            elif alias_targets:
+                if len(alias_targets) > 1:
+                    ordered = sorted(alias_targets.items(), key=lambda pair: pair[0])
+                    logger.warning(
+                        "Verified alias collision on %s for %r (normalized=%r): targets=%s",
+                        id_attr,
+                        item,
+                        norm,
+                        [cid for cid, _ in ordered],
+                    )
+                    cached_results[item] = NormalizeResultItem(
+                        input_name=item,
+                        status="SUGGESTED",
+                        canonical_id=None,
+                        preferred_name=None,
+                        matching_method="FUZZY_SUGGESTION",
+                        suggestions=[
+                            SuggestedMatch(canonical_id=cid, preferred_name=cname, score=1.0)
+                            for cid, cname in ordered[:3]
+                        ],
+                    )
+                else:
+                    cid, cname = next(iter(alias_targets.items()))
+                    cached_results[item] = NormalizeResultItem(
+                        input_name=item,
+                        status="MATCHED",
+                        canonical_id=cid,
+                        preferred_name=cname,
+                        matching_method="VERIFIED_ALIAS",
+                        suggestions=[],
+                    )
             else:
                 suggestions: list[SuggestedMatch] = []
-                for c_norm, (cid, cname) in canonical_norms:
+                for c_norm, cid, cname in canonical_norms:
                     score = SequenceMatcher(None, norm, c_norm).ratio()
                     if score >= 0.80:
                         suggestions.append(
@@ -101,7 +160,7 @@ class NormalizationService:
                                 score=round(score, 4),
                             )
                         )
-                suggestions.sort(key=lambda s: s.score, reverse=True)
+                suggestions.sort(key=lambda s: (-s.score, s.canonical_id))
                 top_suggestions = suggestions[:3]
 
                 if top_suggestions:

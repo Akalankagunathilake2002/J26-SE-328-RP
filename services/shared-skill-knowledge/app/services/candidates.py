@@ -213,6 +213,15 @@ class CandidateService:
             ):
                 retire_entity = await self.skill_repo.get_by_id(candidate.matched_entity_id)
 
+            if data.verification_status == "VERIFIED":
+                retired_id = retire_entity.skill_id if retire_entity else None
+                for cid, cname in await self.skill_repo.list_id_name_pairs(active_only=True):
+                    if cid not in (data.target_entity_id, retired_id) and normalize_name(cname) == norm_alias:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Verified skill alias '{alias_text}' collides with canonical skill '{cname}' ({cid})",
+                        )
+
             alias_obj = SkillAlias(
                 alias_id=uuid.uuid4(),
                 skill_id=data.target_entity_id,
@@ -248,6 +257,15 @@ class CandidateService:
                 and candidate.matched_entity_id != data.target_entity_id
             ):
                 retire_entity = await self.role_repo.get_by_id(candidate.matched_entity_id)
+
+            if data.verification_status == "VERIFIED":
+                retired_id = retire_entity.role_id if retire_entity else None
+                for cid, cname in await self.role_repo.list_id_name_pairs(active_only=True):
+                    if cid not in (data.target_entity_id, retired_id) and normalize_name(cname) == norm_alias:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Verified role alias '{alias_text}' collides with canonical role '{cname}' ({cid})",
+                        )
 
             alias_obj = RoleAlias(
                 alias_id=uuid.uuid4(),

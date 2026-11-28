@@ -87,6 +87,7 @@ class SkillRepository:
         stmt = select(Skill.skill_id, Skill.preferred_name)
         if active_only:
             stmt = stmt.where(Skill.status == "ACTIVE")
+        stmt = stmt.order_by(Skill.skill_id)
         result = await self.session.execute(stmt)
         return [(sid, name) for sid, name in result.all()]
 
@@ -168,6 +169,7 @@ class RoleRepository:
         stmt = select(Role.role_id, Role.preferred_name)
         if active_only:
             stmt = stmt.where(Role.status == "ACTIVE")
+        stmt = stmt.order_by(Role.role_id)
         result = await self.session.execute(stmt)
         return [(rid, name) for rid, name in result.all()]
 
