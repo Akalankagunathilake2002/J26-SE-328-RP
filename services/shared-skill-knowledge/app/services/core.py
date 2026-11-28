@@ -1,6 +1,7 @@
 from typing import Sequence
 from fastapi import HTTPException
 
+from app.core.cache import TaxonomyCache
 from app.core.text import normalize_name
 from app.models.core import Domain, Skill, Role
 from app.repositories.base import ConflictError
@@ -16,10 +17,17 @@ from app.schemas.core import (
 
 
 class CoreService:
-    def __init__(self, domain_repo: DomainRepository, skill_repo: SkillRepository, role_repo: RoleRepository):
+    def __init__(
+        self,
+        domain_repo: DomainRepository,
+        skill_repo: SkillRepository,
+        role_repo: RoleRepository,
+        taxonomy_cache: TaxonomyCache | None = None,
+    ):
         self.domain_repo = domain_repo
         self.skill_repo = skill_repo
         self.role_repo = role_repo
+        self.taxonomy_cache = taxonomy_cache
 
     async def list_domains(self, status: str | None = None) -> Sequence[Domain]:
         return await self.domain_repo.get_all(status=status)
@@ -75,9 +83,12 @@ class CoreService:
                 detail=f"A canonical skill with normalized name '{data.preferred_name}' already exists (ID: {dup.skill_id})",
             )
         try:
-            return await self.skill_repo.create(data)
+            created = await self.skill_repo.create(data)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Skill conflicts with an existing record")
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_skills()
+        return created
 
     async def update_skill(self, skill_id: str, data: SkillUpdate) -> Skill:
         skill = await self.get_skill(skill_id)
@@ -90,13 +101,19 @@ class CoreService:
                     detail=f"A canonical skill with normalized name '{data.preferred_name}' already exists (ID: {dup.skill_id})",
                 )
         try:
-            return await self.skill_repo.update(skill, data)
+            updated = await self.skill_repo.update(skill, data)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Skill update conflicts with an existing record")
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_skills()
+        return updated
 
     async def retire_skill(self, skill_id: str) -> Skill:
         skill = await self.get_skill(skill_id)
-        return await self.skill_repo.retire(skill)
+        retired = await self.skill_repo.retire(skill)
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_skills()
+        return retired
 
     async def list_roles(self, **filters) -> Sequence[Role]:
         return await self.role_repo.get_all(**filters)
@@ -118,9 +135,12 @@ class CoreService:
                 detail=f"A canonical role with normalized name '{data.preferred_name}' already exists (ID: {dup.role_id})",
             )
         try:
-            return await self.role_repo.create(data)
+            created = await self.role_repo.create(data)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Role conflicts with an existing record")
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_roles()
+        return created
 
     async def update_role(self, role_id: str, data: RoleUpdate) -> Role:
         role = await self.get_role(role_id)
@@ -133,10 +153,16 @@ class CoreService:
                     detail=f"A canonical role with normalized name '{data.preferred_name}' already exists (ID: {dup.role_id})",
                 )
         try:
-            return await self.role_repo.update(role, data)
+            updated = await self.role_repo.update(role, data)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Role update conflicts with an existing record")
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_roles()
+        return updated
 
     async def retire_role(self, role_id: str) -> Role:
         role = await self.get_role(role_id)
-        return await self.role_repo.retire(role)
+        retired = await self.role_repo.retire(role)
+        if self.taxonomy_cache is not None:
+            self.taxonomy_cache.invalidate_roles()
+        return retired

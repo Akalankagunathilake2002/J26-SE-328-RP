@@ -20,6 +20,11 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("INTERNAL_SERVICE_KEY", "SSKS_INTERNAL_SERVICE_KEY"),
     )
+    taxonomy_cache_ttl_seconds: float = Field(default=300.0, ge=0.0)
+    fuzzy_min_score: float = Field(default=0.82, ge=0.0, le=1.0)
+    fuzzy_min_length: int = Field(default=4, ge=1)
+    fuzzy_ambiguity_margin: float = Field(default=0.05, ge=0.0, le=1.0)
+    fuzzy_max_suggestions: int = Field(default=3, ge=1, le=10)
 
 
 @lru_cache

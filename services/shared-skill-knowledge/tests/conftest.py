@@ -23,6 +23,7 @@ from app.config.settings import get_settings
 get_settings.cache_clear()
 
 import app.models  # noqa: F401,E402
+from app.core.cache import get_taxonomy_cache  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_session  # noqa: E402
 from app.main import app  # noqa: E402
@@ -113,9 +114,11 @@ def service_headers() -> dict[str, str]:
 
 @pytest.fixture
 async def setup_db():
+    get_taxonomy_cache().clear()
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
+    get_taxonomy_cache().clear()
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 

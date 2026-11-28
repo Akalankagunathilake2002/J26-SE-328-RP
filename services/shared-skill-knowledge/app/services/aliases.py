@@ -2,6 +2,7 @@ from typing import Sequence
 import uuid
 from fastapi import HTTPException
 
+from app.core.cache import TaxonomyCache
 from app.core.security import ROLE_ADMIN, ROLE_HR
 from app.core.text import normalize_name
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
@@ -19,12 +20,22 @@ class AliasService:
         skill_repo: SkillRepository,
         role_repo: RoleRepository,
         source_repo: KnowledgeSourceRepository,
+        taxonomy_cache: TaxonomyCache | None = None,
     ):
         self.skill_alias_repo = skill_alias_repo
         self.role_alias_repo = role_alias_repo
         self.skill_repo = skill_repo
         self.role_repo = role_repo
         self.source_repo = source_repo
+        self.taxonomy_cache = taxonomy_cache
+
+    def _invalidate(self, kind: str) -> None:
+        if self.taxonomy_cache is None:
+            return
+        if kind == "SKILL":
+            self.taxonomy_cache.invalidate_skills()
+        elif kind == "ROLE":
+            self.taxonomy_cache.invalidate_roles()
 
     def _resolve_repos(self, kind: str):
         if kind == "SKILL":
@@ -75,6 +86,20 @@ class AliasService:
             )
         return alias
 
+    async def _ensure_no_canonical_collision(
+        self, entity_repo, label: str, entity_id: str, alias_text: str, norm: str
+    ) -> None:
+        # Reject verified aliases that collide with another active canonical entity's preferred name.
+        for cid, cname in await entity_repo.list_id_name_pairs(active_only=True):
+            if cid != entity_id and normalize_name(cname) == norm:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Verified {label.lower()} alias '{alias_text}' collides with "
+                        f"canonical {label.lower()} '{cname}' ({cid})"
+                    ),
+                )
+
     async def _create(self, kind: str, entity_id: str, data: AliasCreate):
         alias_repo, entity_repo, label, _ = self._resolve_repos(kind)
         if not await entity_repo.get_by_id(entity_id):
@@ -89,6 +114,7 @@ class AliasService:
                 detail=f"Alias '{data.alias_text}' already exists for {label.lower()} '{entity_id}'",
             )
         if data.verification_status == "VERIFIED":
+            await self._ensure_no_canonical_collision(entity_repo, label, entity_id, data.alias_text, norm)
             dup_verified = await alias_repo.find_verified_by_normalized(norm)
             if dup_verified:
                 raise HTTPException(
@@ -97,18 +123,20 @@ class AliasService:
                 )
 
         try:
-            return await alias_repo.create(
+            created = await alias_repo.create(
                 entity_id=entity_id,
                 alias_text=data.alias_text,
                 normalized_alias=norm,
                 source_id=data.source_id,
                 verification_status=data.verification_status,
             )
+            self._invalidate(kind)
+            return created
         except ConflictError:
             raise HTTPException(status_code=409, detail=f"{label} alias conflicts with an existing record")
 
     async def _update(self, kind: str, alias_id: uuid.UUID, data: AliasUpdate):
-        alias_repo, _, label, id_attr = self._resolve_repos(kind)
+        alias_repo, entity_repo, label, id_attr = self._resolve_repos(kind)
         alias = await self._get(kind, alias_id)
         entity_id = getattr(alias, id_attr)
 
@@ -132,6 +160,7 @@ class AliasService:
                 )
 
         if new_status == "VERIFIED":
+            await self._ensure_no_canonical_collision(entity_repo, label, entity_id, new_text, new_norm)
             dup_verified = await alias_repo.find_verified_by_normalized(
                 new_norm, exclude_alias_id=alias_id
             )
@@ -142,7 +171,7 @@ class AliasService:
                 )
 
         try:
-            return await alias_repo.update(
+            updated = await alias_repo.update(
                 alias,
                 alias_text=data.alias_text,
                 normalized_alias=new_norm if data.alias_text is not None else None,
@@ -150,6 +179,8 @@ class AliasService:
                 update_source_id="source_id" in update_fields,
                 verification_status=data.verification_status,
             )
+            self._invalidate(kind)
+            return updated
         except ConflictError:
             raise HTTPException(status_code=409, detail=f"{label} alias update conflicts with an existing record")
 
@@ -160,6 +191,7 @@ class AliasService:
         alias_repo, _, _, _ = self._resolve_repos(kind)
         alias = await self._get(kind, alias_id)
         await alias_repo.delete(alias)
+        self._invalidate(kind)
 
     async def list_skill_aliases(self, **kwargs):
         return await self._list(kind="SKILL", **kwargs)

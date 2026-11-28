@@ -5,6 +5,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import Settings, get_settings
+from app.core.cache import get_taxonomy_cache
 from app.core.security import (
     ROLE_ADMIN,
     ROLE_HR,
@@ -165,6 +166,7 @@ def get_core_service(session: AsyncSession = Depends(get_session)) -> CoreServic
         DomainRepository(session),
         SkillRepository(session),
         RoleRepository(session),
+        taxonomy_cache=get_taxonomy_cache(),
     )
 
 
@@ -176,15 +178,22 @@ def get_candidate_service(session: AsyncSession = Depends(get_session)) -> Candi
         skill_alias_repo=SkillAliasRepository(session),
         role_alias_repo=RoleAliasRepository(session),
         source_repo=KnowledgeSourceRepository(session),
+        taxonomy_cache=get_taxonomy_cache(),
     )
 
 
 def get_normalization_service(session: AsyncSession = Depends(get_session)) -> NormalizationService:
+    settings = get_settings()
     return NormalizationService(
         skill_repo=SkillRepository(session),
         role_repo=RoleRepository(session),
         skill_alias_repo=SkillAliasRepository(session),
         role_alias_repo=RoleAliasRepository(session),
+        taxonomy_cache=get_taxonomy_cache(),
+        fuzzy_min_score=settings.fuzzy_min_score,
+        fuzzy_min_length=settings.fuzzy_min_length,
+        fuzzy_ambiguity_margin=settings.fuzzy_ambiguity_margin,
+        fuzzy_max_suggestions=settings.fuzzy_max_suggestions,
     )
 
 
@@ -225,6 +234,7 @@ def get_alias_service(session: AsyncSession = Depends(get_session)) -> AliasServ
         skill_repo=SkillRepository(session),
         role_repo=RoleRepository(session),
         source_repo=KnowledgeSourceRepository(session),
+        taxonomy_cache=get_taxonomy_cache(),
     )
 
 
