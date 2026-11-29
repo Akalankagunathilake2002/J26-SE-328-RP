@@ -33,6 +33,14 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/auth_db
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in infrastructure/.env}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      # Password-reset and security emails; left empty, emails are skipped (logged) and everything else works
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Skillaro}
+      APP_URL: ${APP_URL:-http://localhost:3000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,6 +155,21 @@ services:
       # Candidate's spoken answers: "local" = faster-whisper in this container (no key);
       # "auto" = OpenAI Whisper if OPENAI_API_KEY is set, then local, then Gemini
       STT_PROVIDER: ${STT_PROVIDER:-local}
+      # Scheduled interviews: who is calling (auth), the company's applications (C01), emails and Meet links
+      AUTH_URL: http://auth-service:8006
+      JOB_MARKET_URL: http://job-market-intelligence-engine:${JOB_MARKET_INTELLIGENCE_PORT:-8003}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Skillaro}
+      # One Skillaro Google account creates the Calendar events with Meet links
+      # (scripts/google/authorize_calendar.py); without them invitations go out without a Meet link
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_CALENDAR_REFRESH_TOKEN: ${GOOGLE_CALENDAR_REFRESH_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

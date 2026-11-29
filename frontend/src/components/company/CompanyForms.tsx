@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState } from "react";
 
 import { createCompanyProfile, registerCompany, updateCompanyProfile, type FormState } from "@/app/actions/jobs";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 
 const SECTORS = ["IT", "HR", "Management", "Agriculture", "Other"];
 
@@ -29,17 +30,20 @@ export function TextField({ label, name, state, type = "text", autoComplete, def
       <label htmlFor={name} className="text-[13px] font-bold text-[#3b3845]">
         {label}
       </label>
-      <input
-        id={name}
-        name={name}
-        type={type}
-        autoComplete={autoComplete}
-        placeholder={placeholder}
-        defaultValue={state?.values?.[name] ?? defaultValue ?? undefined}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        className={`${inputClass} ${error ? "border-[#c4231b]" : "border-[#d9d3c6]"}`}
-      />
+      {(() => {
+        const inputProps = {
+          id: name,
+          name,
+          autoComplete,
+          placeholder,
+          // A password is never sent back to refill the form
+          defaultValue: type === "password" ? undefined : (state?.values?.[name] ?? defaultValue ?? undefined),
+          "aria-invalid": error ? true : undefined,
+          "aria-describedby": describedBy,
+          className: `${inputClass} ${error ? "border-[#c4231b]" : "border-[#d9d3c6]"}`,
+        };
+        return type === "password" ? <PasswordInput {...inputProps} /> : <input {...inputProps} type={type} />;
+      })()}
       {error ? (
         <p id={`${name}-error`} className="text-[13px] font-medium text-[#c4231b]">
           {error}

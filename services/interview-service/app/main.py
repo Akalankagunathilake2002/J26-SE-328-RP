@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.api.v1.interview_router import router as interview_router
+from app.api.v1.invitation_router import router as invitation_router
 # Register models
 import app.models.interview
 
@@ -50,6 +51,13 @@ async def lifespan(app: FastAPI):
                 "ADD COLUMN IF NOT EXISTS candidate_intro TEXT"
             ))
             await migrate_student_ids_to_uuid(conn, ["interview_sessions"], settings.SERVICE_NAME)
+            await conn.execute(text(
+                "ALTER TABLE interview_invitations ADD COLUMN IF NOT EXISTS recording_file_id VARCHAR(200), "
+                "ADD COLUMN IF NOT EXISTS recording_mime VARCHAR(100), "
+                "ADD COLUMN IF NOT EXISTS recording_bytes INTEGER, "
+                "ADD COLUMN IF NOT EXISTS recording_seconds INTEGER, "
+                "ADD COLUMN IF NOT EXISTS recording_uploaded_at TIMESTAMPTZ"
+            ))
         print(f"[{settings.SERVICE_NAME}] Database tables verified successfully.")
 
         # Auto-seed question rubrics if table has fewer than 20 items
@@ -99,6 +107,7 @@ async def health_check():
         "environment": settings.ENVIRONMENT
     }
 
+app.include_router(invitation_router, prefix="/api/v1")
 app.include_router(interview_router, prefix="/api/v1")
 
 if __name__ == "__main__":

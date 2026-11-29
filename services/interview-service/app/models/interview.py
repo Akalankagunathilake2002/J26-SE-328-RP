@@ -105,3 +105,35 @@ class InterviewExperimentLog(Base):
     retrieval_latency_ms = Column(Numeric(10, 2), nullable=True)
     evaluation_latency_ms = Column(Numeric(10, 2), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class InterviewInvitation(Base):
+    """A company invites an applicant to a scheduled Skillaro AI interview, with a Google Meet link for any
+    live follow-up. The application lives in C01 (job_market); its ids are kept here as values."""
+    __tablename__ = "interview_invitations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    company_user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    company_name = Column(String(200), nullable=False)
+    company_email = Column(String(254), nullable=True)
+    candidate_student_id = Column(StudentId, nullable=False, index=True)
+    candidate_name = Column(String(120), nullable=False)
+    candidate_email = Column(String(254), nullable=False)
+    job_title = Column(String(200), nullable=False)
+    target_role = Column(String(100), nullable=False)
+    experience_level = Column(String(50), nullable=False)
+    duration_minutes = Column(Integer, nullable=False)
+    scheduled_at = Column(DateTime(timezone=True), nullable=False)
+    note = Column(Text, nullable=True)
+    meet_link = Column(Text, nullable=True)
+    calendar_event_id = Column(String(200), nullable=True)
+    status = Column(String(20), nullable=False, default="scheduled")   # scheduled, cancelled
+    session_id = Column(UUID(as_uuid=True), ForeignKey("interview_sessions.id", ondelete="SET NULL"), nullable=True)
+    # The interview recording, in the Skillaro Google account's Drive; only the company can watch it
+    recording_file_id = Column(String(200), nullable=True)
+    recording_mime = Column(String(100), nullable=True)
+    recording_bytes = Column(Integer, nullable=True)
+    recording_seconds = Column(Integer, nullable=True)
+    recording_uploaded_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)

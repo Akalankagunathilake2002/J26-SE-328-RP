@@ -1,7 +1,9 @@
-import { FileText, Mail, Users } from "lucide-react";
+import { CalendarClock, FileText, Mail, Users, Video } from "lucide-react";
 import Link from "next/link";
 
 import { ApplicantStatusButtons, MarkSeen } from "@/components/company/CompanyActions";
+import { CancelInvitationButton, ScheduleInterviewButton } from "@/components/company/InterviewScheduling";
+import { INVITATION_STATUS, interviewRoles, interviewTime, invitationsFor, type Invitation } from "@/lib/invitations";
 import { APPLICATION_STATUS, Avatar, Pill, plural } from "@/components/jobs/ui";
 import { getMyCompanyCached } from "@/lib/companyPortal";
 import { dayAgo, fileSize, JobsError, jobsJson, type Applicant, type ApplicationStatus, type Job } from "@/lib/jobs";
@@ -150,8 +152,9 @@ export default async function ApplicantsPage({ searchParams }: PageProps<"/compa
   );
 }
 
-function ApplicantDetail({ applicant: a }: { applicant: Applicant }) {
+async function ApplicantDetail({ applicant: a }: { applicant: Applicant }) {
   const st = APPLICATION_STATUS[a.status as ApplicationStatus];
+  const [invitations, roles] = await Promise.all([invitationsFor(a.application_id).catch(() => null), interviewRoles()]);
   const firstName = a.full_name.split(/\s+/)[0] || a.full_name;
   return (
     <section aria-label={`${a.full_name}'s application`} className="flex min-w-0 flex-[1.4_1_420px] flex-col gap-[18px] rounded-[18px] border border-[#e4dfd5] bg-white p-[22px]">
@@ -203,6 +206,7 @@ function ApplicantDetail({ applicant: a }: { applicant: Applicant }) {
           </a>
         </div>
       )}
+      <Interviews invitations={invitations} firstName={firstName} />
       <div className="flex flex-col gap-2">
         <h3 className="text-sm font-extrabold">Note from the student</h3>
         <p className="text-sm leading-relaxed whitespace-pre-line text-[#2c2935]">{a.note || "No note."}</p>
@@ -210,6 +214,7 @@ function ApplicantDetail({ applicant: a }: { applicant: Applicant }) {
       <div className="flex flex-col gap-2.5 border-t border-[#efebe3] pt-4">
         <div className="flex flex-wrap items-start gap-2.5">
           <ApplicantStatusButtons applicationId={a.application_id} status={a.status} firstName={firstName} />
+          <ScheduleInterviewButton applicationId={a.application_id} firstName={firstName} jobTitle={a.job_title} roles={roles} />
           <a
             href={`mailto:${a.email}?subject=${encodeURIComponent(`Your application for ${a.job_title}`)}`}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-[10px] border border-[#ddd7cb] bg-white px-3 text-[13px] font-bold hover:border-[#b9b1a2]"
@@ -256,5 +261,57 @@ function FilterLink({ href, on, children }: { href: string; on: boolean; childre
     >
       {children}
     </Link>
+  );
+}
+
+/** The interviews scheduled for this applicant, newest first */
+function Interviews({ invitations, firstName }: { invitations: Invitation[] | null; firstName: string }) {
+  if (invitations === null)
+    return <p className="text-[13px] text-[#5a5663]">Scheduled interviews can&apos;t be loaded right now.</p>;
+  if (invitations.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-sm font-extrabold">Interviews</h3>
+      <ul className="flex flex-col gap-2">
+        {invitations.map((i) => {
+          const status = INVITATION_STATUS[i.status];
+          const cancellable = i.status === "scheduled" || i.status === "open";
+          return (
+            <li key={i.id} className="flex flex-col gap-2 rounded-2xl border border-[#e4dfd5] px-3.5 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <CalendarClock className="size-4 text-[#5a5663]" aria-hidden="true" />
+                <span className="text-sm font-bold">{interviewTime(i.scheduled_at)}</span>
+                <span className="text-[13px] text-[#5a5663]">
+                  · {i.duration_minutes} min · AI interview: {i.experience_level} {i.target_role}
+                  {i.has_recording && " · recording available"}
+                </span>
+                <Pill tone={status.tone}>{status.label}</Pill>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {i.status === "completed" || i.status === "in_progress" ? (
+                  <Link
+                    href={`/company/interviews/${i.id}`}
+                    className="inline-flex min-h-8 items-center rounded-[10px] bg-[#d0ffa4] px-3 text-[13px] font-bold text-[#1f3a00] hover:bg-[#bff58a]"
+                  >
+                    {i.status === "completed" ? (i.has_recording ? "Watch recording & report" : "View interview report") : "View progress"}
+                  </Link>
+                ) : null}
+                {i.meet_link && i.status !== "cancelled" && (
+                  <a
+                    href={i.meet_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-[10px] border border-[#ddd7cb] bg-white px-3 text-[13px] font-bold hover:border-[#b9b1a2]"
+                  >
+                    <Video className="size-4" aria-hidden="true" /> Join Google Meet
+                  </a>
+                )}
+                {cancellable && <CancelInvitationButton id={i.id} firstName={firstName} />}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

@@ -35,24 +35,14 @@ The easiest way to deploy your Next.js app is to use the [Vercel Platform](https
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
 
-## Interview recordings to Google Drive
+## Interview recordings
 
-Candidates can opt in at interview setup to record the whole interview (Elena and their camera side by side,
-both voices, Elena's words as captions). It is recorded in the browser (`src/lib/interviewRecorder.ts`) and
-uploaded from the browser to the candidate's own Drive, folder "Skillaro Interviews"
-(`src/lib/googleDrive.ts`); it never reaches Skillaro's servers. Without Google set up it can be downloaded.
+- **Practice interviews:** the candidate can record (Elena and their camera side by side, both voices, Elena's
+  words as captions) and watch or download it at the end. It stays in the browser (`src/lib/interviewRecorder.ts`).
+- **Interviews a company scheduled:** always recorded, after the candidate agrees. The browser sends the file to
+  `/api/interview-recordings/[id]` (a route that adds the user's login), the interview service stores it in the
+  Skillaro Google account's Drive (folder "Skillaro Interview Recordings", never shared), and only that company
+  watches it, streamed through the same route, on the interview report in the company portal.
 
-Google Cloud setup (once, with any Google account):
-
-1. console.cloud.google.com → new project → *APIs & Services → Library* → enable **Google Drive API**.
-2. *OAuth consent screen*: External, app name "Skillaro", support e-mail, scope
-   `https://www.googleapis.com/auth/drive.file`. While the app is in *Testing*, only the Google accounts added
-   as test users (up to 100) can connect; *Publish app* opens it to everyone (`drive.file` is a non-sensitive
-   scope, so no security review is required).
-3. *Credentials → Create credentials → OAuth client ID → Web application*. Authorised JavaScript origins:
-   `https://skillaro.dilmithranasinghe.com` and `http://localhost:3000`. No redirect URI is needed.
-4. Set `NEXT_PUBLIC_GOOGLE_CLIENT_ID` to the client ID (Vercel project settings and `.env.local`), then
-   redeploy: `NEXT_PUBLIC_` values are built into the page.
-
-Size: about 4.5 MB a minute (a 25-minute interview is about 110 MB). Chrome and Edge record MP4, Firefox WebM.
-The browser's built-in voice (used when the avatar is off) can't be recorded; captions cover it.
+The Google account is set up once with `scripts/google/authorize_calendar.py` (Calendar for Meet links, Drive for
+recordings); see that file. The frontend needs no Google settings.

@@ -100,6 +100,25 @@ class Settings(BaseSettings):
     INTERVIEW_MIN_QUESTIONS: int = 2          # role questions asked even when the time budget is tight
     INTERVIEW_MAX_QUESTIONS: int = 10
 
+    # Scheduled interviews (companies invite applicants; app/api/v1/invitation_router.py)
+    AUTH_URL: str = "http://auth-service:8006"                       # checks who is calling (/auth/me)
+    JOB_MARKET_URL: str = "http://job-market-intelligence-engine:8003"  # C01: the company's applications
+    APP_URL: str = "http://localhost:3000"                           # links in emails
+    INTERVIEW_TIMEZONE: str = "Asia/Colombo"                         # how times are shown in emails
+    # Email (same settings as the auth service). Without SMTP_HOST invitations are created but not emailed.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+    SMTP_FROM_NAME: str = "Skillaro"
+    # Google Calendar + Meet for one Skillaro Google account (scripts/google/authorize_calendar.py makes the
+    # refresh token). Without them invitations have no Meet link; everything else works.
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_CALENDAR_REFRESH_TOKEN: str = ""
+    GOOGLE_CALENDAR_ID: str = "primary"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

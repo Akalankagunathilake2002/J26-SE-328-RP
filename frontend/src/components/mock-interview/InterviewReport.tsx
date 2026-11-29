@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Award, RotateCcw, CheckCircle2, AlertCircle, Eye, Smile, Gauge, MessageSquare, TrendingUp, GraduationCap } from "lucide-react";
+import { Award, RotateCcw, CheckCircle2, AlertCircle, Eye, Smile, Gauge, MessageSquare, TrendingUp } from "lucide-react";
 import { ragApi, type DeliveryTelemetry, type InterviewProgress, type InterviewReport as Report } from "@/lib/ragApi";
 
 interface InterviewReportProps {
@@ -11,9 +11,12 @@ interface InterviewReportProps {
   level: string;
   /** Delivery cues measured in the browser for each answered turn */
   delivery: Record<string, DeliveryTelemetry>;
-  onRestart: () => void;
+  /** "New interview" button; hidden when not given (e.g. a company reading a candidate's report) */
+  onRestart?: () => void;
   /** Loads this student's earlier interviews for the progress section */
   studentId?: string;
+  /** "Learn this" links to Skillaro lessons for missed concepts (for the candidate, not for a company) */
+  learnLinks?: boolean;
 }
 
 /** Opens Skillaro with a lesson on a concept the interview showed was missing */
@@ -116,7 +119,7 @@ function DeliveryRow({ d }: { d?: DeliveryTelemetry }) {
   return <p className="text-[11px] font-semibold text-muted">Delivery: {items.join(" · ")}</p>;
 }
 
-export default function InterviewReport({ report, role, level, delivery, onRestart, studentId }: InterviewReportProps) {
+export default function InterviewReport({ report, role, level, delivery, onRestart, studentId, learnLinks = true }: InterviewReportProps) {
   const answered = report.turns.filter((t) => t.evaluated);
   const [progress, setProgress] = useState<InterviewProgress | null>(null);
   useEffect(() => {
@@ -147,12 +150,14 @@ export default function InterviewReport({ report, role, level, delivery, onResta
               ` · ${Math.round(report.elapsed_minutes)} min${report.planned_minutes ? ` of ${report.planned_minutes} planned` : ""}`}
           </p>
         </div>
+        {onRestart && (
         <button
           onClick={onRestart}
           className="hard-shadow flex items-center gap-2 bg-lime px-5 py-3 font-condensed text-base font-bold uppercase tracking-wider text-ink transition-transform hover:-translate-y-0.5"
         >
           <RotateCcw className="size-4" /> New interview
         </button>
+        )}
       </div>
 
       {answered.length === 0 ? (
@@ -230,7 +235,7 @@ export default function InterviewReport({ report, role, level, delivery, onResta
                       <li key={s} className="flex items-start gap-1.5">
                         <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-pink" />
                         <span className="flex-1">{s}</span>
-                        <LearnLink concept={s} role={role} />
+                        {learnLinks && <LearnLink concept={s} role={role} />}
                       </li>
                     ))}
                   </ul>

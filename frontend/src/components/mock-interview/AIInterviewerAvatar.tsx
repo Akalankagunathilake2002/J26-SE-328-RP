@@ -567,8 +567,11 @@ export default function AIInterviewerAvatar({
       {/* Main Avatar Stage */}
       <div className="relative aspect-video w-full bg-slate-900 overflow-hidden flex items-center justify-center">
         {/* Live avatar stream or local avatar clips; always mounted so the SDK can attach to it */}
+        {/* crossOrigin: the clips may come from the API gateway's own address (NEXT_PUBLIC_API_URL); with CORS
+            the interview recorder can still draw them and capture Elena's voice */}
         <video
           ref={videoRef}
+          crossOrigin="anonymous"
           autoPlay
           playsInline
           className={`absolute inset-0 h-full w-full ${mode === "local" ? "object-contain" : "object-cover"} ${
@@ -578,6 +581,7 @@ export default function AIInterviewerAvatar({
         {/* Second local-avatar player: the next sentence clip loads here, then the two swap */}
         <video
           ref={video2Ref}
+          crossOrigin="anonymous"
           playsInline
           preload="auto"
           className={`absolute inset-0 h-full w-full object-contain ${mode === "local" ? "" : "hidden"}`}

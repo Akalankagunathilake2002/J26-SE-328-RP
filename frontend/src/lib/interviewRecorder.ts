@@ -48,8 +48,12 @@ export const recordingSupported = () =>
 let sharedCtx: AudioContext | null = null;
 const connected = new WeakMap<HTMLMediaElement, AudioNode>();
 
+/** Whether the recorder may read a video's frames and sound: a live stream, a same-origin clip, or a clip
+ *  loaded with CORS (crossOrigin set; the API gateway allows it). Otherwise the canvas would be "tainted"
+ *  and the captured sound silent, so such a video is left out. */
 const sameOrigin = (v: HTMLVideoElement) => {
   if (v.srcObject) return true;
+  if (v.crossOrigin) return true;
   const src = v.currentSrc || v.src;
   if (!src) return false;
   try {
