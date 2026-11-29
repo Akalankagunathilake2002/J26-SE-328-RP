@@ -76,6 +76,30 @@ export async function startSession(email: string, password: string): Promise<voi
   });
 }
 
+/** Asks the auth service to email a reset link. Answers the same whether or not the email has an account. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  const response = await callAuthService("/auth/password/forgot", { method: "POST", body: JSON.stringify({ email }) });
+  if (!response.ok) throw await errorFrom(response);
+}
+
+/** Sets a new password from an emailed reset link */
+export async function resetPasswordWithToken(token: string, newPassword: string): Promise<void> {
+  const response = await callAuthService("/auth/password/reset", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+  if (!response.ok) throw await errorFrom(response);
+}
+
+/** Calls the auth service as the logged-in user (their session token); throws AuthServiceError with its message. */
+export async function authRequestAsUser(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (!token) throw new AuthServiceError("Your session has ended. Log in again.");
+  const response = await callAuthService(path, { ...init, headers: { Authorization: `Bearer ${token}`, ...init.headers } });
+  if (!response.ok) throw await errorFrom(response);
+  return response;
+}
+
 export async function endSession(): Promise<void> {
   (await cookies()).delete(SESSION_COOKIE);
 }

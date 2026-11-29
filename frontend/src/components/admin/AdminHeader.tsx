@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
+
 import { logout } from "@/app/actions/auth";
-import { LogOut, ChevronDown } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 
 interface AdminHeaderProps {
   user: {
@@ -33,7 +35,11 @@ export function AdminHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <div className="flex h-11 items-center gap-2.5 rounded-xl border-2 border-ink bg-white px-3 shadow-[2px_2px_0px_#0d0d0d]">
+          <Link
+            href="/account"
+            title="Account settings"
+            className="flex h-11 items-center gap-2.5 rounded-xl border-2 border-ink bg-white px-3 shadow-[2px_2px_0px_#0d0d0d] transition-transform hover:-translate-y-0.5"
+          >
             <span
               aria-hidden="true"
               className="grid size-7 shrink-0 place-items-center rounded-full border-2 border-ink bg-[#FFE66D] text-xs font-black text-ink"
@@ -48,8 +54,9 @@ export function AdminHeader({
                 ADMIN
               </span>
             </div>
-            <ChevronDown className="ml-0.5 size-3.5 shrink-0 text-ink" />
-          </div>
+            <Settings className="ml-0.5 size-3.5 shrink-0 text-ink" aria-hidden="true" />
+            <span className="sr-only">Account settings</span>
+          </Link>
 
           <form action={logout} className="flex">
             <button

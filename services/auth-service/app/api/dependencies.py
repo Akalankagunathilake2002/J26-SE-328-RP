@@ -9,6 +9,7 @@ from app.db.session import get_session
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.services.auth_service import AuthService
+from app.services.user_admin import UserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -38,3 +39,19 @@ async def get_current_user(
 
 
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
+
+
+async def get_current_admin(user: CurrentUserDep) -> User:
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admins only")
+    return user
+
+
+AdminUserDep = Annotated[User, Depends(get_current_admin)]
+
+
+def get_user_admin_service(session: SessionDep, service: AuthServiceDep) -> UserAdminService:
+    return UserAdminService(UserRepository(session), service)
+
+
+UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]

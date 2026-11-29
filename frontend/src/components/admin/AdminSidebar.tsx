@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Box,
   Building2,
+  Users,
 } from "lucide-react";
 
 interface AdminSidebarProps {
@@ -36,6 +37,12 @@ const navItems = [
     icon: Clock,
     description: "Entity & relationship proposals",
     showBadge: true,
+  },
+  {
+    href: "/admin/users",
+    label: "Users",
+    icon: Users,
+    description: "Accounts, roles & passwords",
   },
   {
     href: "/admin/companies",

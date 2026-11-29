@@ -1,9 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState } from "react";
 
 import { login, register, type AuthFormState } from "@/app/actions/auth";
+import { forgotPassword, resetPassword } from "@/app/actions/passwordReset";
 import { ArrowRightIcon } from "@/components/icons";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 
 export function LoginForm({ next }: { next: string }) {
   const [state, action, pending] = useActionState(login, undefined);
@@ -14,6 +17,9 @@ export function LoginForm({ next }: { next: string }) {
       <FormMessage state={state} />
       <Field label="Email" name="email" type="email" autoComplete="email" defaultValue={state?.values?.email} error={state?.errors?.email} />
       <Field label="Password" name="password" type="password" autoComplete="current-password" error={state?.errors?.password} />
+      <Link href="/forgot-password" className="-mt-2 self-end text-[14px] font-semibold text-brand-blue underline-offset-4 hover:underline">
+        Forgot password?
+      </Link>
       <SubmitButton pending={pending} label="Log in" pendingLabel="Logging in…" />
     </form>
   );
@@ -35,6 +41,62 @@ export function RegisterForm({ next }: { next: string }) {
   );
 }
 
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="rounded-xl border border-[#bfe7c9] bg-[#effbf2] px-4 py-3 text-[15px] font-medium text-[#1f6a33]">
+      {children}
+    </p>
+  );
+}
+
+export function ForgotPasswordForm() {
+  const [state, action, pending] = useActionState(forgotPassword, undefined);
+  if (state?.done) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Notice>
+          If an account uses <b>{state.values?.email}</b>, we&apos;ve emailed it a link to reset the password. It expires in 30
+          minutes.
+        </Notice>
+        <p className="text-[14px] text-muted">No email after a few minutes? Check your spam folder, or try again in a minute.</p>
+      </div>
+    );
+  }
+  return (
+    <form action={action} noValidate className="flex flex-col gap-5">
+      <FormMessage state={state} />
+      <Field label="Email" name="email" type="email" autoComplete="email" defaultValue={state?.values?.email} error={state?.errors?.email} />
+      <SubmitButton pending={pending} label="Email me a reset link" pendingLabel="Sending…" />
+    </form>
+  );
+}
+
+export function ResetPasswordForm({ token }: { token: string }) {
+  const [state, action, pending] = useActionState(resetPassword, undefined);
+  if (state?.done) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Notice>Your password is changed. You can log in with it now.</Notice>
+        <Link
+          href="/login"
+          className="inline-flex h-12 items-center justify-center rounded-xl bg-[#6d4aff] text-[16px] font-semibold text-white"
+        >
+          Log in
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <form action={action} noValidate className="flex flex-col gap-5">
+      <input type="hidden" name="token" value={token} />
+      <FormMessage state={state} />
+      <Field label="New password" name="password" type="password" autoComplete="new-password" hint="At least 8 characters." error={state?.errors?.password} />
+      <Field label="Confirm new password" name="confirmPassword" type="password" autoComplete="new-password" error={state?.errors?.confirmPassword} />
+      <SubmitButton pending={pending} label="Set new password" pendingLabel="Saving…" />
+    </form>
+  );
+}
+
 type FieldProps = {
   label: string;
   name: string;
@@ -52,16 +114,18 @@ function Field({ label, name, type = "text", autoComplete, defaultValue, hint, e
       <label htmlFor={name} className="text-[15px] font-semibold">
         {label}
       </label>
-      <input
-        id={name}
-        name={name}
-        type={type}
-        autoComplete={autoComplete}
-        defaultValue={defaultValue}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        className={`h-12 rounded-xl border bg-[#faf9f6] px-4 text-[16px] outline-none transition-[border-color,box-shadow,background-color] focus:bg-white focus:ring-4 ${error ? "border-[#c4231b] focus:ring-[#c4231b]/15" : "border-[#e4dfd5] focus:border-[#6d4aff] focus:ring-[#6d4aff]/15"}`}
-      />
+      {(() => {
+        const inputProps = {
+          id: name,
+          name,
+          autoComplete,
+          defaultValue,
+          "aria-invalid": error ? true : undefined,
+          "aria-describedby": describedBy,
+          className: `h-12 rounded-xl border bg-[#faf9f6] px-4 text-[16px] outline-none transition-[border-color,box-shadow,background-color] focus:bg-white focus:ring-4 ${error ? "border-[#c4231b] focus:ring-[#c4231b]/15" : "border-[#e4dfd5] focus:border-[#6d4aff] focus:ring-[#6d4aff]/15"}`,
+        };
+        return type === "password" ? <PasswordInput {...inputProps} /> : <input {...inputProps} type={type} />;
+      })()}
       {error ? (
         <p id={`${name}-error`} className="text-[14px] font-medium text-[#c4231b]">
           {error}
