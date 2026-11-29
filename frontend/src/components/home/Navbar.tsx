@@ -79,15 +79,22 @@ export async function Navbar({
           <div className="justify-self-end">
             {user ? (
               <div className="flex items-center gap-3 text-[16px] font-medium lg:max-xl:gap-2">
-                <span
-                  aria-hidden="true"
-                  title={user.full_name}
-                  className={`grid size-8 place-items-center rounded-full text-[14px] font-bold ${look.avatar}`}
+                <Link
+                  href="/account"
+                  title="Account settings"
+                  aria-current={currentPath === "/account" ? "page" : undefined}
+                  className="flex items-center gap-3 rounded-full underline-offset-4 hover:underline lg:max-xl:gap-2"
                 >
-                  {user.full_name.charAt(0).toUpperCase()}
-                </span>
-                {/* Hidden on phones and on desktops below 1440 px (the links need the room); screen readers still get it. */}
-                <span className="sr-only whitespace-nowrap sm:not-sr-only lg:max-[1440px]:sr-only">{user.full_name}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`grid size-8 place-items-center rounded-full text-[14px] font-bold ${look.avatar}`}
+                  >
+                    {user.full_name.charAt(0).toUpperCase()}
+                  </span>
+                  {/* Hidden on phones and on desktops below 1440 px (the links need the room); screen readers still get it. */}
+                  <span className="sr-only whitespace-nowrap sm:not-sr-only lg:max-[1440px]:sr-only">{user.full_name}</span>
+                  <span className="sr-only">(account settings)</span>
+                </Link>
                 {user.role === "admin" && (
                   <Link
                     href="/admin"

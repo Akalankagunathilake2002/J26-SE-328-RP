@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api.routes import auth, health
+from app.api.routes import admin_users, auth, health
 from app.config.settings import get_settings
 from app.db.session import create_tables, dispose_engine
 
@@ -29,6 +29,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(admin_users.router)
 
     return app
 
