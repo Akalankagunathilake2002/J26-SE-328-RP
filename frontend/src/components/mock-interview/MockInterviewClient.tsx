@@ -6,14 +6,20 @@ import StudentContextBanner from "./StudentContextBanner";
 import InterviewStudio from "./InterviewStudio";
 import InterviewSetup, { type InterviewProfile } from "./InterviewSetup";
 import PersonalizedLearningView from "./PersonalizedLearningView";
+import ScheduledInterviews from "./ScheduledInterviews";
+import type { Invitation } from "@/lib/invitations";
 import type { User } from "@/lib/auth";
 
 interface MockInterviewClientProps {
   /** The logged-in user (the page requires a session) */
   user: User;
+  /** Interviews companies scheduled for this student */
+  invitations?: Invitation[];
+  /** The invitation the emailed link points at (?invitation=…) */
+  highlightInvitation?: string;
 }
 
-export default function MockInterviewClient({ user }: MockInterviewClientProps) {
+export default function MockInterviewClient({ user, invitations = [], highlightInvitation }: MockInterviewClientProps) {
   const [activeTab, setActiveTab] = useState<"interview" | "learning">("interview");
   // Set by the interview setup (CV + role + level); null shows the setup screen
   const [profile, setProfile] = useState<InterviewProfile | null>(null);
@@ -64,7 +70,15 @@ export default function MockInterviewClient({ user }: MockInterviewClientProps) 
               }}
             />
           ) : (
-            <InterviewSetup candidateName={studentName} onStart={setProfile} />
+            <div className="space-y-6">
+              <ScheduledInterviews
+                invitations={invitations}
+                highlight={highlightInvitation}
+                candidateName={studentName}
+                onStart={setProfile}
+              />
+              <InterviewSetup candidateName={studentName} onStart={setProfile} />
+            </div>
           ))}
 
         {activeTab === "learning" && (

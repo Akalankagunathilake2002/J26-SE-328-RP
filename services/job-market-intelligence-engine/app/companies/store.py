@@ -516,7 +516,7 @@ def withdraw(conn: Connection, student_id: uuid.UUID, application_id: uuid.UUID)
 def _company_application_query(company_id: uuid.UUID):
     a, v = vacancy_applications.c, company_vacancies.c
     return (
-        select(a.application_id, a.vacancy_id, a.full_name, a.email, a.phone, a.education, a.note, a.status,
+        select(a.application_id, a.vacancy_id, a.student_user_id, a.full_name, a.email, a.phone, a.education, a.note, a.status,
                a.applied_at, a.updated_at, v.job_title, application_cvs.c.file_name, application_cvs.c.size_bytes)
         .join(company_vacancies, v.vacancy_id == a.vacancy_id)
         .outerjoin(application_cvs, application_cvs.c.application_id == a.application_id)
@@ -527,6 +527,7 @@ def _company_application_query(company_id: uuid.UUID):
 def _application_dict(r) -> dict:
     return {
         "application_id": r.application_id, "vacancy_id": r.vacancy_id, "job_title": r.job_title,
+        "student_user_id": r.student_user_id,
         "full_name": r.full_name, "email": r.email, "phone": r.phone, "education": r.education, "note": r.note,
         "status": r.status, "applied_at": r.applied_at, "updated_at": r.updated_at,
         "cv_file_name": r.file_name, "cv_size_bytes": r.size_bytes,

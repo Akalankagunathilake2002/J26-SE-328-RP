@@ -142,7 +142,9 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
       candidate: () => camRef.current,
       caption: () => captionRef.current,
       candidateName: studentName,
-      title: `${targetRole} · ${level} mock interview`,
+      title: profile.invitation
+        ? `${profile.invitation.companyName} · ${profile.invitation.jobTitle} interview`
+        : `${targetRole} · ${level} mock interview`,
     });
     recorderRef.current = rec;
     rec
@@ -155,7 +157,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
         recorderRef.current = null;
         setRecNote(`recording couldn't start: ${e instanceof Error ? e.message : e}`);
       });
-  }, [profile.record, startedAt, studentName, targetRole, level]);
+  }, [profile.record, profile.invitation, startedAt, studentName, targetRole, level]);
 
   useEffect(() => {
     recorderRef.current?.setMicEnabled(micOn);
@@ -245,7 +247,16 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   const handleStartSession = async () => {
     setLoading(true);
     try {
-      const sess = await ragApi.startInterview(studentId, targetRole, level, skills, studentName, profile.durationMinutes);
+      // A company's scheduled interview already has its session; a practice interview starts a new one
+      const sess: InterviewSession = profile.invitation
+        ? {
+            session_id: profile.invitation.sessionId,
+            student_id: studentId,
+            target_role: targetRole,
+            experience_level: level,
+            duration_minutes: profile.durationMinutes,
+          }
+        : await ragApi.startInterview(studentId, targetRole, level, skills, studentName, profile.durationMinutes);
       setSession(sess);
       setStartedAt(Date.now());
       discardPrefetch();
@@ -580,10 +591,13 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
           <RecordingPanel
             recording={recording}
             finalising={recState === "finalising"}
-            autoUpload={profile.saveToDrive}
             fileName={`Skillaro interview - ${targetRole} - ${new Date(startedAt ?? 0).toISOString().slice(0, 16).replace("T", " ").replace(":", "-")}`}
-            description={`Skillaro mock interview: ${targetRole} (${level}). Session ${session?.session_id ?? ""}.`}
             note={recNote}
+            uploadFor={
+              profile.invitation
+                ? { invitationId: profile.invitation.id, companyName: profile.invitation.companyName }
+                : undefined
+            }
           />
         )}
         <InterviewReport report={report} role={targetRole} level={level} delivery={deliveryByTurn} onRestart={onExit} studentId={studentId} />

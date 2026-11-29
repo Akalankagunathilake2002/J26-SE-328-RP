@@ -282,6 +282,8 @@ class SkillListOut(BaseModel):
 class ApplicationOut(BaseModel):
     application_id: uuid.UUID
     vacancy_id: uuid.UUID
+    # The applicant's Skillaro account id: C04 uses it to invite them to a scheduled AI interview
+    student_user_id: uuid.UUID | None = None
     job_title: str
     full_name: str
     email: str
