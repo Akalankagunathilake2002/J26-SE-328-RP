@@ -6,6 +6,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from pgvector.sqlalchemy import Vector
 from app.core.database import Base
+
+# The shared Neon database (infrastructure/neon/setup.sql) stores student ids as uuid, the ids the auth
+# service issues. UUID(as_uuid=False) keeps them as strings in Python, so the API is unchanged.
+StudentId = UUID(as_uuid=False)
 from app.core.config import settings
 
 
@@ -53,7 +57,7 @@ class InterviewSession(Base):
     __tablename__ = "interview_sessions"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    student_id = Column(String(100), nullable=False, index=True)
+    student_id = Column(StudentId, nullable=False, index=True)
     target_role = Column(String(100), nullable=False)
     experience_level = Column(String(50), nullable=False)
     status = Column(String(50), default="active")

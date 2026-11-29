@@ -55,10 +55,12 @@ psql "$NEON_OWNER_URL" -X -f infrastructure/neon/migrations/2026-11-28-company-j
 | File | What it adds |
 |---|---|
 | `2026-11-28-company-job-posts.sql` | C01: company details and admin review columns on `companies`, `apply_url` on `company_vacancies`, and the new `vacancy_applications` and `application_cvs` tables (students' job applications) |
+| `2026-11-29-c04-vector-search.sql` | C04: `embedding` as `vector(384)` in `learning.learning_chunks` and `interview.interview_chunks`, their HNSW indexes, and the indexes the learning and interview models declare. Applied to the team database on 29 Nov 2026 |
 
-## Run Auth, C01 and C02 on Neon
+## Run Auth, C01, C02 and C04 on Neon
 
-These three already match the v2 tables. `docker-compose.neon.yml` points them at Neon; every other
+These already match the v2 tables (C04, the learning and interview services, since 29 Nov 2026: student ids
+are uuid in their models, and their curriculum, question bank and history were copied from the old database). `docker-compose.neon.yml` points them at Neon; every other
 service stays on the local postgres container:
 
 ```bash

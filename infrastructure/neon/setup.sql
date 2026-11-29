@@ -991,3 +991,6 @@ SELECT n.nspname AS schema, pg_get_userbyid(n.nspowner) AS owner, count(c.oid) A
 FROM pg_namespace n LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relkind = 'r'
 WHERE n.nspname IN ('auth', 'ssks', 'job_market', 'skill_profile', 'readiness', 'learning', 'interview')
 GROUP BY n.nspname, n.nspowner ORDER BY n.nspname;
+
+-- Added after the v2 design (not generated): C04 vector search and indexes.
+\ir migrations/2026-11-29-c04-vector-search.sql

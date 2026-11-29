@@ -55,7 +55,8 @@ class LearningQueryResponse(BaseModel):
 
 
 class BenchmarkRequest(BaseModel):
-    student_id: str = "benchmark_user"
+    # Research runs aren't a real student; a fixed uuid fits the uuid student_id columns
+    student_id: str = "00000000-0000-0000-0000-000000000000"
     target_role: str = "Backend Developer"
     current_skills: List[str] = ["Python", "SQL"]
     learning_priority: str = "REST API Security"
