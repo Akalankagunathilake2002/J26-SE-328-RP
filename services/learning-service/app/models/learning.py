@@ -6,6 +6,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 from pgvector.sqlalchemy import Vector
 from app.core.database import Base
+
+# The shared Neon database (infrastructure/neon/setup.sql) stores student ids as uuid, the ids the auth
+# service issues. UUID(as_uuid=False) keeps them as strings in Python, so the API is unchanged.
+StudentId = UUID(as_uuid=False)
 from app.core.config import settings
 
 
@@ -51,7 +55,7 @@ class StudentLearningSession(Base):
     __tablename__ = "student_learning_sessions"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    student_id = Column(String(100), nullable=False, index=True)
+    student_id = Column(StudentId, nullable=False, index=True)
     target_role = Column(String(100), nullable=False)
     session_title = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
@@ -62,7 +66,7 @@ class StudentLearningQuery(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id = Column(UUID(as_uuid=True), ForeignKey("student_learning_sessions.id", ondelete="CASCADE"), nullable=True)
-    student_id = Column(String(100), nullable=False, index=True)
+    student_id = Column(StudentId, nullable=False, index=True)
     question = Column(Text, nullable=False)
     learning_priority = Column(String(100), nullable=True)
     answer = Column(Text, nullable=False)
@@ -76,7 +80,7 @@ class StudentTopicProgress(Base):
     __tablename__ = "student_topic_progress"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    student_id = Column(String(100), nullable=False)
+    student_id = Column(StudentId, nullable=False)
     topic = Column(String(100), nullable=False)
     target_role = Column(String(100), nullable=False)
     queries_count = Column(Integer, default=1)
@@ -142,7 +146,7 @@ class EduMastery(Base):
     __tablename__ = "edu_mastery"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    student_id = Column(String(100), nullable=False, index=True)
+    student_id = Column(StudentId, nullable=False, index=True)
     topic = Column(String(100), nullable=False)
     level = Column(String(20), nullable=False)
     mcq_correct = Column(Integer, nullable=False, default=0)
@@ -156,7 +160,7 @@ class EduReviewItem(Base):
     __tablename__ = "edu_review_items"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    student_id = Column(String(100), nullable=False, index=True)
+    student_id = Column(StudentId, nullable=False, index=True)
     topic = Column(String(100), nullable=False)
     level = Column(String(20), nullable=False)
     question = Column(JSONB, nullable=False)        # the MCQ as it was asked

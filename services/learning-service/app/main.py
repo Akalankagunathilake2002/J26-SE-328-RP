@@ -19,11 +19,35 @@ async def _drop_corpus_if_dimension_changed(conn):
         "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
         "WHERE attrelid = to_regclass('learning_chunks') AND attname = 'embedding'"
     ))).scalar()
-    if current and current != f"vector({settings.EMBEDDING_DIMENSION})":
+    # Only a fixed, different size means another model: "vector" without a size (the shared Neon schema's
+    # setup.sql) holds the current vectors and must never trigger a rebuild
+    if current and current.startswith("vector(") and current != f"vector({settings.EMBEDDING_DIMENSION})":
         print(f"[{settings.SERVICE_NAME}] Embedding column is {current}, settings want "
               f"vector({settings.EMBEDDING_DIMENSION}): rebuilding the curriculum corpus...")
         await conn.execute(text("DROP TABLE learning_chunks"))
         await conn.execute(text("DROP TABLE IF EXISTS learning_documents"))
+
+
+async def migrate_student_ids_to_uuid(conn, tables, service_name):
+    """Older databases (the local Docker one) store student ids as text; the models now use uuid like the
+    shared Neon database. Converts a table's column only when every stored id is a valid uuid, so nothing
+    is lost; otherwise leaves it and says which table needs attention."""
+    from sqlalchemy import text
+    for table in tables:
+        kind = (await conn.execute(text(
+            "SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = :t AND column_name = 'student_id'"), {"t": table})).scalar()
+        if not kind or kind == "uuid":
+            continue
+        bad = (await conn.execute(text(
+            f"SELECT count(*) FROM {table} WHERE student_id::text !~* "
+            "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"))).scalar()
+        if bad:
+            print(f"[{service_name}] {table}.student_id has {bad} non-uuid value(s); left as {kind}. "
+                  "Fix or delete those rows, then restart.")
+            continue
+        await conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN student_id TYPE uuid USING student_id::uuid"))
+        print(f"[{service_name}] {table}.student_id converted to uuid")
 
 
 @asynccontextmanager
@@ -34,6 +58,9 @@ async def lifespan(app: FastAPI):
         async with engine.begin() as conn:
             await _drop_corpus_if_dimension_changed(conn)
             await conn.run_sync(Base.metadata.create_all)
+            await migrate_student_ids_to_uuid(conn, ["student_learning_sessions", "student_learning_queries",
+                                                     "student_topic_progress", "edu_mastery", "edu_review_items"],
+                                              settings.SERVICE_NAME)
         print(f"[{settings.SERVICE_NAME}] Database tables verified successfully.")
 
         # Auto-seed educational curriculum documents if corpus is empty or needs update
