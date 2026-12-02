@@ -259,6 +259,35 @@ test("proxy passes through 403/409/422 errors and handles gateway outage with 50
     },
   );
   assert.equal(offlineRes.status, 503);
+
+  // Verify 307 redirect with port-stripped Location is re-anchored onto gatewayUrl
+  const seenUrls = [];
+  const redirectRes = await forwardSsksRequest(
+    new Request("http://localhost:3000/api/ssks/skills?limit=30&status=ACTIVE&search=Py"),
+    ["skills"],
+    {
+      token: "jwt-1",
+      gatewayUrl: "http://gateway.local:8080",
+      fetchImpl: async (url) => {
+        seenUrls.push(String(url));
+        if (seenUrls.length === 1) {
+          return new Response(null, {
+            status: 307,
+            headers: { Location: "http://localhost/ssks/skills/?limit=30&status=ACTIVE&search=Py" },
+          });
+        }
+        return new Response(JSON.stringify([{ skill_id: "SK-1", preferred_name: "Python" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+  assert.equal(redirectRes.status, 200);
+  assert.deepEqual(seenUrls, [
+    "http://gateway.local:8080/ssks/skills?limit=30&status=ACTIVE&search=Py",
+    "http://gateway.local:8080/ssks/skills/?limit=30&status=ACTIVE&search=Py",
+  ]);
 });
 
 // --- 2. ssksApi Browser Proxy Routing, Filters, Canonical Search & Errors ---
@@ -297,9 +326,13 @@ test("ssksApi routes browser requests through /api/ssks with filters, pagination
     assert.match(calls[0].url, /search=lang/);
     assert.match(calls[0].url, /offset=25/);
 
-    // Verify canonical search uses bounded search endpoint (not full catalogue dump).
+    // Verify canonical search uses bounded search endpoint (not full catalogue dump) without trailing-slash redirects.
     await mods.ssksApi.fetchSsksSkills({ status: "ACTIVE", search: "Py", limit: 30, offset: 0 });
-    assert.equal(calls[1].url, "/api/ssks/skills/?limit=30&offset=0&status=ACTIVE&search=Py");
+    assert.equal(calls[1].url, "/api/ssks/skills?limit=30&offset=0&status=ACTIVE&search=Py");
+    await mods.ssksApi.fetchSsksRoles({ status: "ACTIVE", search: "Eng", limit: 30, offset: 0 });
+    assert.equal(calls[2].url, "/api/ssks/roles?limit=30&offset=0&status=ACTIVE&search=Eng");
+    await mods.ssksApi.fetchSsksDomains({ status: "ACTIVE" });
+    assert.equal(calls[3].url, "/api/ssks/domains?status=ACTIVE");
 
     // Verify 401/403/409/422 error parsing via formatSsksReviewError
     for (const [status, detail, relogin, forbidden, conflict, validation] of [
@@ -639,6 +672,8 @@ test("Review forms render entity-appropriate fields (SKILL vs ROLE) and explicit
       onSuccess: () => {},
     }),
   );
+  assert.match(mapHtml, /Searching canonical entities\.\.\./);
+  assert.doesNotMatch(mapHtml, /No active canonical skills matched/);
   assert.match(mapHtml, /Create submitted name as a verified alias/);
   assert.doesNotMatch(mapHtml, /Explicit Alias Name/);
 
@@ -669,11 +704,11 @@ test("ReviewView error states format 500/503 cleanly and suppress false empty-st
   const formatted503 = formatSsksReviewError(
     new SsksApiError("Service Unavailable (HTTP 503)", {
       status: 503,
-      detail: "Migrations 004/005 pending",
+      detail: "SSKS service temporarily unavailable",
     }),
   );
   assert.equal(formatted503.title, "Service Unavailable (HTTP 503)");
-  assert.equal(formatted503.message, "Migrations 004/005 pending");
+  assert.equal(formatted503.message, "SSKS service temporarily unavailable");
 
   const errorViewHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReviewView, {

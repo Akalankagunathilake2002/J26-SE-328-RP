@@ -12,6 +12,7 @@ router = APIRouter(prefix="/skills", tags=["skills"])
 
 
 @router.get("/", response_model=list[SkillOut])
+@router.get("", response_model=list[SkillOut], include_in_schema=False)
 async def list_skills(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -44,6 +45,7 @@ async def get_skill(
 
 
 @router.post("/", response_model=SkillOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=SkillOut, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_skill(
     data: SkillCreate,
     service: CoreService = Depends(get_core_service),

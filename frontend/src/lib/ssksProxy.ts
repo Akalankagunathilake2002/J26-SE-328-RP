@@ -64,12 +64,35 @@ export async function forwardSsksRequest(
 
   const fetchFn = options.fetchImpl ?? fetch;
   try {
-    const upstream = await fetchFn(targetUrl, {
+    let upstream = await fetchFn(targetUrl, {
       method,
       headers,
       body,
       cache: "no-store",
+      redirect: "manual",
     });
+
+    // Follow a gateway/upstream redirect onto the configured gateway base URL instead of trusting port-stripped Location hosts.
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get("location");
+      if (location) {
+        const resolved = new URL(location, targetUrl);
+        if (resolved.pathname.startsWith("/ssks/")) {
+          const gatewayBase = (
+            options.gatewayUrl ??
+            process.env.API_GATEWAY_URL ??
+            DEFAULT_GATEWAY_URL
+          ).replace(/\/$/, "");
+          upstream = await fetchFn(`${gatewayBase}${resolved.pathname}${resolved.search}`, {
+            method,
+            headers,
+            body,
+            cache: "no-store",
+            redirect: "manual",
+          });
+        }
+      }
+    }
     const outHeaders = new Headers({ "Cache-Control": "private, no-store" });
     const upstreamType = upstream.headers.get("content-type");
     if (upstreamType) outHeaders.set("Content-Type", upstreamType);

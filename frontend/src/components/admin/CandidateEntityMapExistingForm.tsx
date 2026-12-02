@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
   CheckCircle2,
   GitMerge,
   Loader2,
+  RotateCcw,
   Search,
 } from "lucide-react";
 
@@ -44,9 +45,13 @@ export function CandidateEntityMapExistingForm({
 
   const [searchQuery, setSearchQuery] = useState(candidate.submitted_name);
   const [searchResults, setSearchResults] = useState<CanonicalSearchTarget[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [isSearching, setIsSearching] = useState(true);
+  const [searchError, setSearchError] = useState<{
+    message: string;
+    requiresRelogin?: boolean;
+  } | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<CanonicalSearchTarget | null>(null);
+  const searchSeqRef = useRef(0);
 
   // Explicit alias opt-in defaults strictly to false.
   const [createAlias, setCreateAlias] = useState(false);
@@ -64,11 +69,10 @@ export function CandidateEntityMapExistingForm({
     requiresRelogin?: boolean;
   } | null>(null);
 
-  // Debounced server-side active canonical search (same entity_type only; avoids loading full taxonomy).
-  useEffect(() => {
-    let active = true;
-    const trimmed = searchQuery.trim();
-    const timer = setTimeout(async () => {
+  const runCanonicalSearch = useCallback(
+    async (queryText: string) => {
+      const requestId = ++searchSeqRef.current;
+      const trimmed = queryText.trim();
       setIsSearching(true);
       setSearchError(null);
       try {
@@ -79,7 +83,7 @@ export function CandidateEntityMapExistingForm({
             limit: 30,
             offset: 0,
           });
-          if (active) {
+          if (searchSeqRef.current === requestId) {
             setSearchResults(
               skills
                 .filter((s) => s.status === "ACTIVE")
@@ -93,7 +97,7 @@ export function CandidateEntityMapExistingForm({
             limit: 30,
             offset: 0,
           });
-          if (active) {
+          if (searchSeqRef.current === requestId) {
             setSearchResults(
               roles
                 .filter((r) => r.status === "ACTIVE")
@@ -102,21 +106,33 @@ export function CandidateEntityMapExistingForm({
           }
         }
       } catch (err) {
-        if (active) {
+        if (searchSeqRef.current === requestId) {
           const formatted = formatSsksReviewError(err);
-          setSearchError(formatted.message);
+          setSearchError({
+            message: formatted.message,
+            requiresRelogin: formatted.requiresRelogin,
+          });
           setSearchResults([]);
         }
       } finally {
-        if (active) setIsSearching(false);
+        if (searchSeqRef.current === requestId) {
+          setIsSearching(false);
+        }
       }
+    },
+    [candidate.entity_type],
+  );
+
+  // Debounced server-side active canonical search (same entity_type only; avoids loading full taxonomy).
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void runCanonicalSearch(searchQuery);
     }, 250);
 
     return () => {
-      active = false;
       clearTimeout(timer);
     };
-  }, [candidate.entity_type, searchQuery]);
+  }, [runCanonicalSearch, searchQuery]);
 
   const toggleDomain = (domainId: string) => {
     setConfirming(false);
@@ -247,16 +263,43 @@ export function CandidateEntityMapExistingForm({
           )}
         </div>
 
-        {searchError && (
-          <p className="text-xs font-bold text-red-700">{searchError}</p>
-        )}
-
         <div className="max-h-48 overflow-y-auto rounded-lg border-2 border-ink/20 bg-white divide-y divide-ink/10">
-          {searchResults.length === 0 ? (
+          {isSearching ? (
             <p className="p-3 text-xs text-muted text-center">
-              {isSearching
-                ? `Searching active ${candidate.entity_type.toLowerCase()}s...`
-                : `No active canonical ${candidate.entity_type.toLowerCase()}s matched "${searchQuery}".`}
+              Searching canonical entities...
+            </p>
+          ) : searchError ? (
+            <div className="bg-[#ffbaba]/60 p-3 text-xs text-ink">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-700" />
+                  <div className="space-y-1">
+                    <p className="font-black">Unable to search SSKS canonical entities. Please retry.</p>
+                    <p className="font-medium text-ink/90">{searchError.message}</p>
+                    {searchError.requiresRelogin && (
+                      <Link
+                        href="/login?next=/admin/candidates/entities"
+                        className="inline-block font-black underline"
+                      >
+                        Sign in again
+                      </Link>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => void runCanonicalSearch(searchQuery)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-ink bg-white px-2.5 py-1 text-xs font-bold text-ink hover:bg-[#fff9f2] cursor-pointer"
+                >
+                  <RotateCcw className="size-3" />
+                  Retry
+                </button>
+              </div>
+            </div>
+          ) : searchResults.length === 0 ? (
+            <p className="p-3 text-xs text-muted text-center">
+              No active canonical {candidate.entity_type.toLowerCase()}s matched &quot;{searchQuery}&quot;.
             </p>
           ) : (
             searchResults.map((entry) => {
