@@ -22,19 +22,31 @@ WHERE updated_at IS NULL;
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_valid_candidate_entity_type') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_valid_candidate_entity_type'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_valid_candidate_entity_type
             CHECK (entity_type IN ('SKILL', 'ROLE'));
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_valid_candidate_review_status') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_valid_candidate_review_status'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_valid_candidate_review_status
             CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED'));
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_valid_proposed_skill_type') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_valid_proposed_skill_type'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_valid_proposed_skill_type
             CHECK (
@@ -49,7 +61,11 @@ BEGIN
             );
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_valid_proposed_skill_nature') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_valid_proposed_skill_nature'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_valid_proposed_skill_nature
             CHECK (
@@ -58,7 +74,11 @@ BEGIN
             );
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_candidate_role_no_skill_fields') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_candidate_role_no_skill_fields'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_candidate_role_no_skill_fields
             CHECK (
@@ -67,7 +87,11 @@ BEGIN
             );
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_valid_candidate_resolution_outcome') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_valid_candidate_resolution_outcome'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_valid_candidate_resolution_outcome
             CHECK (
@@ -76,7 +100,11 @@ BEGIN
             );
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_candidate_submission_count_positive') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_candidate_submission_count_positive'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_candidate_submission_count_positive
             CHECK (submission_count >= 1);

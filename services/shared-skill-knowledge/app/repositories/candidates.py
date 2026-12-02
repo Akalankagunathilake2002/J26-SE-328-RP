@@ -104,12 +104,24 @@ class CandidateRepository:
                       (SELECT COUNT(*)
                        FROM information_schema.tables
                        WHERE table_schema = ANY (current_schemas(false))
-                         AND table_name = 'candidate_entity_submissions') AS sub_count
+                         AND table_name = 'candidate_entity_submissions') AS sub_count,
+                      (SELECT COUNT(*)
+                       FROM pg_constraint c
+                       JOIN pg_class r ON r.oid = c.conrelid
+                       JOIN pg_namespace n ON n.oid = r.relnamespace
+                       WHERE n.nspname = ANY (current_schemas(false))
+                         AND r.relname = 'candidate_entities'
+                         AND c.conname = 'check_candidate_lifecycle_consistency') AS lifecycle_chk_count
                     """
                 )
             )
             row = res.first()
-            has_phase2 = bool(row is not None and row[0] == len(_PHASE2_COLUMN_NAMES) and row[1] >= 1)
+            has_phase2 = bool(
+                row is not None
+                and row[0] == len(_PHASE2_COLUMN_NAMES)
+                and row[1] >= 1
+                and row[2] >= 1
+            )
         else:
             has_phase2 = True
 

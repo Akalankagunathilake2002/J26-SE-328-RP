@@ -28,7 +28,11 @@ WHERE review_status = 'APPROVED'
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'check_candidate_lifecycle_consistency') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'check_candidate_lifecycle_consistency'
+          AND conrelid = 'candidate_entities'::regclass
+    ) THEN
         ALTER TABLE candidate_entities
             ADD CONSTRAINT check_candidate_lifecycle_consistency
             CHECK (
