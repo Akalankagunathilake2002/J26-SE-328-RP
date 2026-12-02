@@ -111,6 +111,31 @@ export function AdminSidebar({ pendingCount = 0, companyPendingCount = 0 }: Admi
                         </span>
                       )}
                     </Link>
+                    {item.href === "/admin/knowledge" && (
+                      <div className="mt-1 ml-4 space-y-1">
+                        {[
+                          { href: "/admin/knowledge/skills", label: "Skills" },
+                          { href: "/admin/knowledge/roles", label: "Roles" },
+                          { href: "/admin/knowledge/relationships", label: "Relationships" },
+                          { href: "/admin/knowledge/domains", label: "Domains" },
+                        ].map((sub) => {
+                          const subActive = pathname.startsWith(sub.href);
+                          return (
+                            <Link
+                              key={sub.href}
+                              href={sub.href}
+                              className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                                subActive
+                                  ? "border-ink bg-[#fff9f2] font-black text-ink"
+                                  : "border-transparent font-bold text-[#5F5F5F] hover:border-ink/30 hover:bg-white hover:text-ink"
+                              }`}
+                            >
+                              <span>{sub.label}</span>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    )}
                     {item.href === "/admin/candidates" && (
                       <Link
                         href="/admin/candidates/entities"

@@ -53,7 +53,7 @@ export default async function AdminDashboardPage() {
               Shared Knowledge Management
             </h3>
             <p className="mt-1.5 text-xs sm:text-sm font-medium leading-relaxed text-ink/80">
-              Manage canonical industry domains, career roles, skills taxonomy, and verified graph relationships across 4 interactive tabs.
+              Manage canonical industry domains, career roles, skills taxonomy, and verified graph relationships across dedicated workspaces.
             </p>
           </div>
 

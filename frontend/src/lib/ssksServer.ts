@@ -9,10 +9,25 @@ import type {
   CandidateRelationshipItem,
   DomainItem,
   KnowledgeSourceItem,
+  RoleAliasItem,
+  RoleExternalIdItem,
+  RoleItem,
+  SkillAliasItem,
+  SkillExternalIdItem,
   SkillItem,
+  SkillRelationshipItem,
 } from "@/lib/ssksApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
+
+export class SsksServerHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "SsksServerHttpError";
+    this.status = status;
+  }
+}
 
 async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
@@ -23,7 +38,7 @@ async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
     cache: "no-store",
   });
   if (!res.ok) {
-    throw new Error(`SSKS SSR request failed (${res.status}) for ${ssksPath}`);
+    throw new SsksServerHttpError(res.status, `SSKS SSR request failed (${res.status}) for ${ssksPath}`);
   }
   return res.json() as Promise<T>;
 }
@@ -79,6 +94,118 @@ export async function fetchServerSsksCandidateRelationships(params?: {
 
 /** Fetches canonical skills list during SSR using the session JWT. */
 export async function fetchServerSsksSkillsBatch(limit: number = 500): Promise<SkillItem[]> {
-  const data = await ssksServerGet<SkillItem[]>(`/ssks/skills/?limit=${limit}&offset=0`);
+  const data = await ssksServerGet<SkillItem[]>(`/ssks/skills?limit=${limit}&offset=0`);
   return data ?? [];
+}
+
+async function paginateServerList<T>(
+  buildPath: (limit: number, offset: number) => string,
+  pageSize: number = 500,
+): Promise<T[]> {
+  const all: T[] = [];
+  let offset = 0;
+  while (true) {
+    const batch = (await ssksServerGet<T[]>(buildPath(pageSize, offset))) ?? [];
+    all.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += pageSize;
+  }
+  return all;
+}
+
+export async function fetchServerSsksSkillsAll(params?: {
+  domain_id?: string;
+}): Promise<SkillItem[]> {
+  const domainFilter = params?.domain_id
+    ? `&domain_id=${encodeURIComponent(params.domain_id)}`
+    : "";
+  return paginateServerList<SkillItem>(
+    (l, o) => `/ssks/skills?limit=${l}&offset=${o}${domainFilter}`,
+  );
+}
+
+export async function fetchServerSsksRolesAll(params?: {
+  domain_id?: string;
+}): Promise<RoleItem[]> {
+  const domainFilter = params?.domain_id
+    ? `&domain_id=${encodeURIComponent(params.domain_id)}`
+    : "";
+  return paginateServerList<RoleItem>(
+    (l, o) => `/ssks/roles?limit=${l}&offset=${o}${domainFilter}`,
+  );
+}
+
+export async function fetchServerSsksRelationshipsAll(): Promise<SkillRelationshipItem[]> {
+  return paginateServerList<SkillRelationshipItem>((l, o) => `/ssks/relationships?limit=${l}&offset=${o}`);
+}
+
+export async function fetchServerSsksSkillById(skillId: string): Promise<SkillItem | null> {
+  return ssksServerGet<SkillItem>(`/ssks/skills/${encodeURIComponent(skillId)}`);
+}
+
+export async function fetchServerSsksSkillDomains(skillId: string): Promise<DomainItem[]> {
+  return (await ssksServerGet<DomainItem[]>(`/ssks/skills/${encodeURIComponent(skillId)}/domains`)) ?? [];
+}
+
+export async function fetchServerSsksSkillAliases(skillId: string): Promise<SkillAliasItem[]> {
+  return (
+    (await ssksServerGet<SkillAliasItem[]>(
+      `/ssks/skills/${encodeURIComponent(skillId)}/aliases?limit=500`,
+    )) ?? []
+  );
+}
+
+export async function fetchServerSsksSkillExternalIds(skillId: string): Promise<SkillExternalIdItem[]> {
+  return (
+    (await ssksServerGet<SkillExternalIdItem[]>(
+      `/ssks/skills/${encodeURIComponent(skillId)}/external-ids?limit=500`,
+    )) ?? []
+  );
+}
+
+export async function fetchServerSsksSkillRelationships(
+  skillId: string,
+): Promise<{ outgoing: SkillRelationshipItem[]; incoming: SkillRelationshipItem[] }> {
+  const encoded = encodeURIComponent(skillId);
+  const [outgoing, incoming] = await Promise.all([
+    ssksServerGet<SkillRelationshipItem[]>(`/ssks/relationships?source_skill_id=${encoded}&limit=500`),
+    ssksServerGet<SkillRelationshipItem[]>(`/ssks/relationships?target_skill_id=${encoded}&limit=500`),
+  ]);
+  return { outgoing: outgoing ?? [], incoming: incoming ?? [] };
+}
+
+export async function fetchServerSsksRoleById(roleId: string): Promise<RoleItem | null> {
+  return ssksServerGet<RoleItem>(`/ssks/roles/${encodeURIComponent(roleId)}`);
+}
+
+export async function fetchServerSsksRoleDomains(roleId: string): Promise<DomainItem[]> {
+  return (await ssksServerGet<DomainItem[]>(`/ssks/roles/${encodeURIComponent(roleId)}/domains`)) ?? [];
+}
+
+export async function fetchServerSsksRoleAliases(roleId: string): Promise<RoleAliasItem[]> {
+  return (
+    (await ssksServerGet<RoleAliasItem[]>(
+      `/ssks/roles/${encodeURIComponent(roleId)}/aliases?limit=500`,
+    )) ?? []
+  );
+}
+
+export async function fetchServerSsksRoleExternalIds(roleId: string): Promise<RoleExternalIdItem[]> {
+  return (
+    (await ssksServerGet<RoleExternalIdItem[]>(
+      `/ssks/roles/${encodeURIComponent(roleId)}/external-ids?limit=500`,
+    )) ?? []
+  );
+}
+
+export async function fetchServerSsksDomainById(domainId: string): Promise<DomainItem | null> {
+  return ssksServerGet<DomainItem>(`/ssks/domains/${encodeURIComponent(domainId)}`);
+}
+
+export async function fetchServerSsksRelationshipById(
+  relationshipId: string,
+): Promise<SkillRelationshipItem | null> {
+  return ssksServerGet<SkillRelationshipItem>(
+    `/ssks/relationships/${encodeURIComponent(relationshipId)}`,
+  );
 }

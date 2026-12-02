@@ -1,50 +1,67 @@
 import { requireAdmin } from "@/lib/auth";
-import {
-  fetchSsksDomains,
-  fetchSsksRolesAll,
-  fetchSsksSkillsAll,
-  fetchSsksRelationshipsAll,
-  type DomainItem,
-  type RoleItem,
-  type SkillItem,
-  type SkillRelationshipItem,
+import type {
+  DomainItem,
+  KnowledgeSourceItem,
+  RoleItem,
+  SkillItem,
+  SkillRelationshipItem,
 } from "@/lib/ssksApi";
-import { SharedKnowledgeView } from "@/components/admin/SharedKnowledgeView";
+import {
+  fetchServerSsksDomains,
+  fetchServerSsksRelationshipsAll,
+  fetchServerSsksRolesAll,
+  fetchServerSsksSkillsAll,
+  fetchServerSsksSources,
+} from "@/lib/ssksServer";
+import { KnowledgeOverviewView } from "@/components/admin/knowledge/KnowledgeOverviewView";
 
 export const metadata = {
-  title: "Shared Knowledge Management — Skillaro Admin",
-  description: "Manage domains, roles, skills, and semantic relationships in the SSKS knowledge base.",
+  title: "Shared Knowledge Overview — Skillaro Admin",
+  description: "Overview metrics and section navigation for the SSKS canonical knowledge base.",
 };
 
 export default async function AdminKnowledgePage() {
   await requireAdmin("/admin/knowledge");
 
-  let domains: DomainItem[] = [];
-  let roles: RoleItem[] = [];
-  let skills: SkillItem[] = [];
-  let relationships: SkillRelationshipItem[] = [];
+  let skills: SkillItem[] | undefined = undefined;
+  let roles: RoleItem[] | undefined = undefined;
+  let domains: DomainItem[] | undefined = undefined;
+  let relationships: SkillRelationshipItem[] | undefined = undefined;
+  let sources: KnowledgeSourceItem[] = [];
+  let initialError: string | null = null;
 
-  try {
-    const [d, r, s, rel] = await Promise.all([
-      fetchSsksDomains().catch(() => [] as DomainItem[]),
-      fetchSsksRolesAll().catch(() => [] as RoleItem[]),
-      fetchSsksSkillsAll().catch(() => [] as SkillItem[]),
-      fetchSsksRelationshipsAll().catch(() => [] as SkillRelationshipItem[]),
-    ]);
-    domains = d;
-    roles = r;
-    skills = s;
-    relationships = rel;
-  } catch (err) {
-    console.error("Failed to load knowledge records:", err);
+  const [skillsRes, rolesRes, domainsRes, relRes, srcRes] = await Promise.allSettled([
+    fetchServerSsksSkillsAll(),
+    fetchServerSsksRolesAll(),
+    fetchServerSsksDomains(),
+    fetchServerSsksRelationshipsAll(),
+    fetchServerSsksSources(),
+  ]);
+
+  if (skillsRes.status === "fulfilled") skills = skillsRes.value;
+  if (rolesRes.status === "fulfilled") roles = rolesRes.value;
+  if (domainsRes.status === "fulfilled") domains = domainsRes.value;
+  if (relRes.status === "fulfilled") relationships = relRes.value;
+  if (srcRes.status === "fulfilled") sources = srcRes.value;
+
+  const firstFailure = [skillsRes, rolesRes, domainsRes, relRes].find(
+    (res): res is PromiseRejectedResult => res.status === "rejected",
+  );
+  if (firstFailure) {
+    initialError =
+      firstFailure.reason instanceof Error
+        ? firstFailure.reason.message
+        : "Failed to load Shared Knowledge overview data from SSKS.";
   }
 
   return (
-    <SharedKnowledgeView
-      initialDomains={domains}
-      initialRoles={roles}
+    <KnowledgeOverviewView
       initialSkills={skills}
+      initialRoles={roles}
+      initialDomains={domains}
       initialRelationships={relationships}
+      initialSources={sources}
+      initialError={initialError}
     />
   );
 }

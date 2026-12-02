@@ -274,6 +274,49 @@ export interface SnapshotMetadataItem {
   counts: SnapshotCounts;
 }
 
+export type EntityStatus = "ACTIVE" | "INACTIVE" | "RETIRED";
+export type SkillType =
+  | "PROGRAMMING_LANGUAGE"
+  | "PROGRAMMING_SKILL"
+  | "PROGRAMMING_PARADIGM"
+  | "SOFTWARE_OR_TOOL"
+  | "KNOWLEDGE"
+  | "OTHER_SKILL";
+export type SkillNature = "TECHNICAL" | "BEHAVIOURAL" | "OTHER";
+export type AliasVerificationStatus = "VERIFIED" | "UNVERIFIED";
+
+export interface SkillAliasItem {
+  alias_id: string;
+  skill_id: string;
+  alias_text: string;
+  normalized_alias: string;
+  source_id: string | null;
+  verification_status: AliasVerificationStatus;
+}
+
+export interface RoleAliasItem {
+  alias_id: string;
+  role_id: string;
+  alias_text: string;
+  normalized_alias: string;
+  source_id: string | null;
+  verification_status: AliasVerificationStatus;
+}
+
+export interface SkillExternalIdItem {
+  external_id: string;
+  skill_id: string;
+  source_id: string;
+  external_identifier: string;
+}
+
+export interface RoleExternalIdItem {
+  external_id: string;
+  role_id: string;
+  source_id: string;
+  external_identifier: string;
+}
+
 export interface CreateDomainPayload {
   domain_id?: string;
   name: string;
@@ -282,12 +325,25 @@ export interface CreateDomainPayload {
   status?: string;
 }
 
+export interface UpdateDomainPayload {
+  name?: string;
+  code?: string;
+  description?: string | null;
+  status?: EntityStatus;
+}
+
 export interface CreateRolePayload {
   role_id?: string;
   preferred_name: string;
   description?: string;
   status?: string;
   domain_id?: string;
+}
+
+export interface UpdateRolePayload {
+  preferred_name?: string;
+  description?: string | null;
+  status?: EntityStatus;
 }
 
 export interface CreateSkillPayload {
@@ -300,6 +356,14 @@ export interface CreateSkillPayload {
   domain_id?: string;
 }
 
+export interface UpdateSkillPayload {
+  preferred_name?: string;
+  description?: string | null;
+  skill_type?: SkillType;
+  skill_nature?: SkillNature | null;
+  status?: EntityStatus;
+}
+
 export interface CreateRelationshipPayload {
   source_skill_id: string;
   target_skill_id: string;
@@ -307,7 +371,30 @@ export interface CreateRelationshipPayload {
   verification_status?: string;
   source_id?: string;
   evidence_note?: string;
+  evidence_description?: string;
+  evidence_url?: string;
   relationship_id?: string;
+}
+
+export interface UpdateRelationshipPayload {
+  relationship_type?: SkillRelationshipType;
+  verification_status?: "VERIFIED" | "UNVERIFIED";
+  source_id?: string | null;
+  evidence_note?: string | null;
+  evidence_description?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface CreateAliasPayload {
+  alias_text: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
+}
+
+export interface UpdateAliasPayload {
+  alias_text?: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
 }
 
 // Safe wrapper around fetch providing meaningful diagnostic context if the network request fails.
@@ -378,7 +465,7 @@ export async function fetchSsksDomains(params?: { status?: string }): Promise<Do
 export async function createSsksDomain(payload: CreateDomainPayload): Promise<DomainItem> {
   const { domain_id, ...domainData } = payload;
   const bodyData = domain_id && domain_id.trim() ? { ...domainData, domain_id: domain_id.trim() } : domainData;
-  const res = await safeFetch(`${API_BASE}/ssks/domains/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/domains"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -394,9 +481,10 @@ export async function associateSkillDomain(
   skillId: string,
   domainId: string,
 ): Promise<{ skill_id: string; domain_id: string }> {
-  const res = await safeFetch(`${API_BASE}/ssks/skills/${skillId}/domains/${domainId}`, {
-    method: "PUT",
-  });
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/domains/${encodeURIComponent(domainId)}`),
+    { method: "PUT" },
+  );
   if (!res.ok) {
     await handleApiError(res, `Failed to associate skill with domain (${res.status})`);
   }
@@ -408,9 +496,10 @@ export async function associateRoleDomain(
   roleId: string,
   domainId: string,
 ): Promise<{ role_id: string; domain_id: string }> {
-  const res = await safeFetch(`${API_BASE}/ssks/roles/${roleId}/domains/${domainId}`, {
-    method: "PUT",
-  });
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/domains/${encodeURIComponent(domainId)}`),
+    { method: "PUT" },
+  );
   if (!res.ok) {
     await handleApiError(res, `Failed to associate role with domain (${res.status})`);
   }
@@ -472,7 +561,7 @@ export async function fetchSsksRolesAll(params?: {
 export async function createSsksRole(payload: CreateRolePayload): Promise<RoleItem> {
   const { domain_id, role_id, ...roleData } = payload;
   const bodyData = role_id && role_id.trim() ? { ...roleData, role_id: role_id.trim() } : roleData;
-  const res = await safeFetch(`${API_BASE}/ssks/roles/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/roles"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -483,11 +572,7 @@ export async function createSsksRole(payload: CreateRolePayload): Promise<RoleIt
   const createdRole: RoleItem = await res.json();
 
   if (domain_id && createdRole.role_id) {
-    try {
-      await associateRoleDomain(createdRole.role_id, domain_id);
-    } catch (assocErr) {
-      console.warn("Failed to associate domain to role:", assocErr);
-    }
+    await associateRoleDomain(createdRole.role_id, domain_id);
   }
 
   return createdRole;
@@ -554,7 +639,7 @@ export async function fetchSsksSkillsAll(params?: {
 export async function createSsksSkill(payload: CreateSkillPayload): Promise<SkillItem> {
   const { domain_id, skill_id, ...skillData } = payload;
   const bodyData = skill_id && skill_id.trim() ? { ...skillData, skill_id: skill_id.trim() } : skillData;
-  const res = await safeFetch(`${API_BASE}/ssks/skills/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/skills"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -565,11 +650,7 @@ export async function createSsksSkill(payload: CreateSkillPayload): Promise<Skil
   const createdSkill: SkillItem = await res.json();
 
   if (domain_id && createdSkill.skill_id) {
-    try {
-      await associateSkillDomain(createdSkill.skill_id, domain_id);
-    } catch (assocErr) {
-      console.warn("Failed to associate domain to skill:", assocErr);
-    }
+    await associateSkillDomain(createdSkill.skill_id, domain_id);
   }
 
   return createdSkill;
@@ -595,7 +676,7 @@ export async function fetchSsksRelationships(params?: {
   if (params?.search) searchParams.set("search", params.search);
 
   const query = searchParams.toString();
-  const url = `${API_BASE}/ssks/relationships${query ? `?${query}` : ""}`;
+  const url = resolveSsksUrl(`/ssks/relationships${query ? `?${query}` : ""}`);
 
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
@@ -641,7 +722,7 @@ export async function createSsksRelationship(
     relationship_id && relationship_id.trim()
       ? { ...relData, relationship_id: relationship_id.trim() }
       : relData;
-  const res = await safeFetch(`${API_BASE}/ssks/relationships`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/relationships"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -797,5 +878,285 @@ export async function reviewCandidateEntity(
     await handleApiError(res, `Failed to review candidate entity (${res.status})`);
   }
   return res.json();
+}
+
+// --- Canonical Shared Knowledge CRUD, Profile, Alias, Domain & Relationship APIs ---
+
+export async function fetchSsksSkillById(skillId: string): Promise<SkillItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to fetch skill ${skillId} (${res.status})`);
+  return res.json();
+}
+
+export async function updateSsksSkill(skillId: string, payload: UpdateSkillPayload): Promise<SkillItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, `Failed to update skill ${skillId}`);
+  return res.json();
+}
+
+export async function retireSsksSkill(skillId: string): Promise<SkillItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to retire skill ${skillId}`);
+  return res.json();
+}
+
+export async function fetchSsksSkillDomains(skillId: string): Promise<DomainItem[]> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/domains`), {
+    cache: "no-store",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to load domains for skill ${skillId}`);
+  return res.json();
+}
+
+export async function removeSsksSkillDomain(skillId: string, domainId: string): Promise<void> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/domains/${encodeURIComponent(domainId)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to remove domain ${domainId} from skill ${skillId}`);
+}
+
+export async function fetchSsksSkillAliases(skillId: string): Promise<SkillAliasItem[]> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/aliases?limit=500`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to load aliases for skill ${skillId}`);
+  return res.json();
+}
+
+export async function createSsksSkillAlias(
+  skillId: string,
+  payload: CreateAliasPayload,
+): Promise<SkillAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to create skill alias");
+  return res.json();
+}
+
+export async function updateSsksSkillAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<SkillAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${encodeURIComponent(aliasId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to update skill alias");
+  return res.json();
+}
+
+export async function verifySsksSkillAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<SkillAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${encodeURIComponent(aliasId)}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to update skill alias verification status");
+  return res.json();
+}
+
+export async function deleteSsksSkillAlias(aliasId: string): Promise<void> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${encodeURIComponent(aliasId)}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) await handleApiError(res, "Failed to delete skill alias");
+}
+
+export async function fetchSsksSkillExternalIds(skillId: string): Promise<SkillExternalIdItem[]> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${encodeURIComponent(skillId)}/external-ids?limit=500`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to load external IDs for skill ${skillId}`);
+  return res.json();
+}
+
+export async function fetchSsksRoleById(roleId: string): Promise<RoleItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to fetch role ${roleId} (${res.status})`);
+  return res.json();
+}
+
+export async function updateSsksRole(roleId: string, payload: UpdateRolePayload): Promise<RoleItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, `Failed to update role ${roleId}`);
+  return res.json();
+}
+
+export async function retireSsksRole(roleId: string): Promise<RoleItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to retire role ${roleId}`);
+  return res.json();
+}
+
+export async function fetchSsksRoleDomains(roleId: string): Promise<DomainItem[]> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/domains`), {
+    cache: "no-store",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to load domains for role ${roleId}`);
+  return res.json();
+}
+
+export async function removeSsksRoleDomain(roleId: string, domainId: string): Promise<void> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/domains/${encodeURIComponent(domainId)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to remove domain ${domainId} from role ${roleId}`);
+}
+
+export async function fetchSsksRoleAliases(roleId: string): Promise<RoleAliasItem[]> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/aliases?limit=500`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to load aliases for role ${roleId}`);
+  return res.json();
+}
+
+export async function createSsksRoleAlias(
+  roleId: string,
+  payload: CreateAliasPayload,
+): Promise<RoleAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to create role alias");
+  return res.json();
+}
+
+export async function updateSsksRoleAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<RoleAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${encodeURIComponent(aliasId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to update role alias");
+  return res.json();
+}
+
+export async function verifySsksRoleAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<RoleAliasItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${encodeURIComponent(aliasId)}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) await handleApiError(res, "Failed to update role alias verification status");
+  return res.json();
+}
+
+export async function deleteSsksRoleAlias(aliasId: string): Promise<void> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${encodeURIComponent(aliasId)}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) await handleApiError(res, "Failed to delete role alias");
+}
+
+export async function fetchSsksRoleExternalIds(roleId: string): Promise<RoleExternalIdItem[]> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${encodeURIComponent(roleId)}/external-ids?limit=500`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to load external IDs for role ${roleId}`);
+  return res.json();
+}
+
+export async function fetchSsksDomainById(domainId: string): Promise<DomainItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${encodeURIComponent(domainId)}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to fetch domain ${domainId} (${res.status})`);
+  return res.json();
+}
+
+export async function updateSsksDomain(
+  domainId: string,
+  payload: UpdateDomainPayload,
+): Promise<DomainItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${encodeURIComponent(domainId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await handleApiError(res, `Failed to update domain ${domainId}`);
+  return res.json();
+}
+
+export async function retireSsksDomain(domainId: string): Promise<DomainItem> {
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${encodeURIComponent(domainId)}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) await handleApiError(res, `Failed to retire domain ${domainId}`);
+  return res.json();
+}
+
+export async function fetchSsksRelationshipById(
+  relationshipId: string,
+): Promise<SkillRelationshipItem> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/relationships/${encodeURIComponent(relationshipId)}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationship ${relationshipId} (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateSsksRelationship(
+  relationshipId: string,
+  payload: UpdateRelationshipPayload,
+): Promise<SkillRelationshipItem> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/relationships/${encodeURIComponent(relationshipId)}`),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to update relationship ${relationshipId}`);
+  return res.json();
+}
+
+export async function deleteSsksRelationship(relationshipId: string): Promise<void> {
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/relationships/${encodeURIComponent(relationshipId)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) await handleApiError(res, `Failed to delete relationship ${relationshipId}`);
 }
 
