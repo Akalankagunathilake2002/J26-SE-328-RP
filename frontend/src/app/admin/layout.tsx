@@ -1,5 +1,8 @@
 import { requireAdmin } from "@/lib/auth";
-import { fetchSsksCandidateRelationships } from "@/lib/ssksApi";
+import {
+  fetchServerSsksCandidateEntities,
+  fetchServerSsksCandidateRelationships,
+} from "@/lib/ssksServer";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
 import { AdminHeader } from "@/components/admin/AdminHeader";
 import { jobsJson, type Company } from "@/lib/jobs";
@@ -17,11 +20,15 @@ export default async function AdminLayout({
   // Enforces authenticated session with role 'admin'
   const user = await requireAdmin("/admin");
 
-  // Fetch candidate relationships to calculate pending badge count
+  // Fetch pending relationship and entity candidates using the server session JWT
   let pendingCount = 0;
   try {
-    const candidates = await fetchSsksCandidateRelationships({ review_status: "PENDING", limit: 100 });
-    pendingCount = candidates.length;
+    const [relRes, entRes] = await Promise.allSettled([
+      fetchServerSsksCandidateRelationships({ review_status: "PENDING", limit: 100 }),
+      fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: 100 }),
+    ]);
+    if (relRes.status === "fulfilled") pendingCount += relRes.value.length;
+    if (entRes.status === "fulfilled") pendingCount += entRes.value.length;
   } catch {
     pendingCount = 0;
   }

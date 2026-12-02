@@ -111,6 +111,18 @@ export function AdminSidebar({ pendingCount = 0, companyPendingCount = 0 }: Admi
                         </span>
                       )}
                     </Link>
+                    {item.href === "/admin/candidates" && (
+                      <Link
+                        href="/admin/candidates/entities"
+                        className={`mt-1 ml-4 flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                          pathname.startsWith("/admin/candidates/entities")
+                            ? "border-ink bg-[#fff9f2] font-black text-ink"
+                            : "border-transparent font-bold text-[#5F5F5F] hover:border-ink/30 hover:bg-white hover:text-ink"
+                        }`}
+                      >
+                        <span>Candidate Entity Review</span>
+                      </Link>
+                    )}
                   </li>
                 );
               })}
