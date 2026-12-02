@@ -66,6 +66,27 @@ class _BaseExternalIdRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
+    async def find_by_source_and_identifier(self, source_id: uuid.UUID, external_identifier: str):
+        stmt = select(self.model_cls).where(
+            self.model_cls.source_id == source_id,
+            self.model_cls.external_identifier == external_identifier,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def stage_add(self, entity_id: str, source_id: uuid.UUID, external_identifier: str):
+        # Stage external identifier inside an outer service transaction without committing.
+        kwargs = {
+            "external_id": uuid.uuid4(),
+            self.entity_attr: entity_id,
+            "source_id": source_id,
+            "external_identifier": external_identifier,
+        }
+        obj = self.model_cls(**kwargs)
+        self.session.add(obj)
+        await self.session.flush()
+        return obj
+
 
 class SkillExternalIdRepository(_BaseExternalIdRepository):
     model_cls = SkillExternalId

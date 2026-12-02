@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Sequence
 import uuid
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, cast, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,11 +23,68 @@ class CandidateRepository:
     async def get_by_id(
         self, candidate_entity_id: uuid.UUID, *, include_submissions: bool = True
     ) -> CandidateEntity | None:
-        stmt = select(CandidateEntity).where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        stmt = (
+            select(CandidateEntity)
+            .execution_options(populate_existing=True)
+            .where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        )
         if include_submissions:
             stmt = stmt.options(selectinload(CandidateEntity.submissions))
         result = await self.session.execute(stmt)
         return result.scalars().first()
+
+    async def get_by_id_for_update(
+        self, candidate_entity_id: uuid.UUID, *, include_submissions: bool = True
+    ) -> CandidateEntity | None:
+        # Acquire a row lock on PostgreSQL inside the active transaction before status checks.
+        stmt = (
+            select(CandidateEntity)
+            .execution_options(populate_existing=True)
+            .where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        )
+        if self._is_postgres():
+            stmt = stmt.with_for_update()
+        if include_submissions:
+            stmt = stmt.options(selectinload(CandidateEntity.submissions))
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def stage_pending_resolution(
+        self,
+        candidate: CandidateEntity,
+        *,
+        review_status: str,
+        resolution_outcome: str,
+        matched_entity_id: str | None,
+        resolved_name: str | None,
+        created_alias_id: uuid.UUID | None,
+        review_note: str | None,
+        reviewed_by: uuid.UUID,
+        reviewed_at: datetime,
+    ) -> None:
+        # Conditional update guarantees only one concurrent transaction claims PENDING -> terminal state.
+        stmt = (
+            update(CandidateEntity)
+            .where(
+                CandidateEntity.candidate_entity_id == candidate.candidate_entity_id,
+                CandidateEntity.review_status == "PENDING",
+            )
+            .values(
+                review_status=review_status,
+                resolution_outcome=resolution_outcome,
+                matched_entity_id=matched_entity_id,
+                resolved_name=resolved_name,
+                created_alias_id=created_alias_id,
+                review_note=review_note,
+                reviewed_by=reviewed_by,
+                reviewed_at=reviewed_at,
+                updated_at=reviewed_at,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if result.rowcount != 1:
+            raise ConflictError("Candidate has already been reviewed or modified concurrently")
+        await self.session.flush()
 
     async def get_by_ids(self, candidate_entity_ids: Sequence[uuid.UUID]) -> Sequence[CandidateEntity]:
         if not candidate_entity_ids:
@@ -265,7 +322,9 @@ class CandidateRepository:
                 status="ACTIVE",
             )
             candidate.review_status = "APPROVED"
+            candidate.resolution_outcome = "NEW_CANONICAL"
             candidate.matched_entity_id = skill_id
+            candidate.resolved_name = skill.preferred_name
             candidate.review_note = review_note
             candidate.reviewed_at = now
             candidate.reviewed_by = reviewed_by
@@ -300,7 +359,9 @@ class CandidateRepository:
                 status="ACTIVE",
             )
             candidate.review_status = "APPROVED"
+            candidate.resolution_outcome = "NEW_CANONICAL"
             candidate.matched_entity_id = role_id
+            candidate.resolved_name = role.preferred_name
             candidate.review_note = review_note
             candidate.reviewed_at = now
             candidate.reviewed_by = reviewed_by
@@ -324,6 +385,10 @@ class CandidateRepository:
     ) -> CandidateEntity:
         now = datetime.now(timezone.utc)
         candidate.review_status = "REJECTED"
+        candidate.resolution_outcome = "REJECTED"
+        candidate.matched_entity_id = None
+        candidate.resolved_name = None
+        candidate.created_alias_id = None
         candidate.review_note = review_note
         candidate.reviewed_at = now
         candidate.reviewed_by = reviewed_by

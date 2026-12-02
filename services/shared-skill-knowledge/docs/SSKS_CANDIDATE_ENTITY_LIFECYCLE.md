@@ -188,3 +188,11 @@ C01 / C02 Pipeline                        SSKS Candidate Entity Pipeline
 
 - SSKS never modifies `job_market.*` or `skill_profile.*`.
 - SSKS retains resolved `candidate_entities` rows indefinitely so C01 and C02 can reconcile on their own schedules.
+
+---
+
+## 6. Phase 3 Implementation Clarifications (Preserving Phase 1 Baseline)
+
+- **Explicit alias required on `MAP_EXISTING`:** When `create_alias = true`, the review request must explicitly provide `alias_name` (or `alias_text`); SSKS will not automatically promote `submitted_name` into an alias. Both `target_entity_id` and `canonical_id` are accepted as the target canonical selector.
+- **Deprecated `APPROVE` compatibility:** `PATCH /ssks/candidates/entities/{id}/review` accepts `"APPROVE"` as a deprecated alias for `"APPROVE_NEW"` and routes it through the exact same atomic Phase 3 lifecycle under `require_admin`.
+- **Safe `merge-as-alias` restriction (`DR-03` resolved):** `POST /ssks/candidates/entities/{id}/merge-as-alias` remains available for `PENDING` candidates (transitioning cleanly to `APPROVED / MAPPED_EXISTING`), but rejects retiring or reassigning an already-`APPROVED` canonical entity (`409 Conflict`) so downstream C01/C02 canonical references are never invalidated silently.

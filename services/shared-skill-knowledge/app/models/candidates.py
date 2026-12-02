@@ -94,8 +94,15 @@ class CandidateEntity(Base):
             "submission_count >= 1",
             name="check_candidate_submission_count_positive",
         ),
+        CheckConstraint(
+            "(review_status = 'PENDING' AND resolution_outcome IS NULL AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL) OR "
+            "(review_status = 'APPROVED' AND matched_entity_id IS NOT NULL AND resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING') AND resolved_name IS NOT NULL) OR "
+            "(review_status = 'REJECTED' AND resolution_outcome = 'REJECTED' AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL)",
+            name="check_candidate_lifecycle_consistency",
+        ),
         Index("ix_candidate_entities_review_status", "review_status"),
         Index("ix_candidate_entities_source_component", "source_component"),
+        Index("ix_candidate_entities_matched_entity_id", "matched_entity_id"),
         Index(
             "uq_candidate_entities_pending_type_norm",
             "entity_type",

@@ -151,7 +151,8 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_entities (
     CONSTRAINT check_valid_proposed_skill_nature CHECK (proposed_skill_nature IN ('TECHNICAL', 'BEHAVIOURAL', 'OTHER') OR proposed_skill_nature IS NULL),
     CONSTRAINT check_candidate_role_no_skill_fields CHECK ((entity_type = 'SKILL') OR (proposed_skill_type IS NULL AND proposed_skill_nature IS NULL)),
     CONSTRAINT check_valid_candidate_resolution_outcome CHECK (resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING', 'REJECTED') OR resolution_outcome IS NULL),
-    CONSTRAINT check_candidate_submission_count_positive CHECK (submission_count >= 1)
+    CONSTRAINT check_candidate_submission_count_positive CHECK (submission_count >= 1),
+    CONSTRAINT check_candidate_lifecycle_consistency CHECK ((review_status = 'PENDING' AND resolution_outcome IS NULL AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL) OR (review_status = 'APPROVED' AND matched_entity_id IS NOT NULL AND resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING') AND resolved_name IS NOT NULL) OR (review_status = 'REJECTED' AND resolution_outcome = 'REJECTED' AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL))
 );
 
 CREATE TABLE IF NOT EXISTS ssks.candidate_entity_submissions (
@@ -287,6 +288,7 @@ CREATE INDEX IF NOT EXISTS idx_skill_embeddings_model ON ssks.skill_embeddings (
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_normalized_name ON ssks.candidate_entities (normalized_name);
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_review_status ON ssks.candidate_entities (review_status);
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_source_component ON ssks.candidate_entities (source_component);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_matched_entity_id ON ssks.candidate_entities (matched_entity_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_entities_pending_type_norm ON ssks.candidate_entities (entity_type, normalized_name) WHERE review_status = 'PENDING';
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_candidate_entity_id ON ssks.candidate_entity_submissions (candidate_entity_id);
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_source_component ON ssks.candidate_entity_submissions (source_component);

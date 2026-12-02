@@ -107,7 +107,7 @@ class _BaseAliasRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def create(
+    def build(
         self,
         entity_id: str,
         alias_text: str,
@@ -123,7 +123,46 @@ class _BaseAliasRepository:
             "source_id": source_id,
             "verification_status": verification_status,
         }
-        return await commit_or_conflict(self.session, self.model_cls(**kwargs))
+        return self.model_cls(**kwargs)
+
+    async def stage_create(
+        self,
+        entity_id: str,
+        alias_text: str,
+        normalized_alias: str,
+        source_id: uuid.UUID | None = None,
+        verification_status: str = "UNVERIFIED",
+    ):
+        # Flush alias inside the caller's unit-of-work transaction without committing.
+        obj = self.build(
+            entity_id=entity_id,
+            alias_text=alias_text,
+            normalized_alias=normalized_alias,
+            source_id=source_id,
+            verification_status=verification_status,
+        )
+        self.session.add(obj)
+        await self.session.flush()
+        return obj
+
+    async def create(
+        self,
+        entity_id: str,
+        alias_text: str,
+        normalized_alias: str,
+        source_id: uuid.UUID | None = None,
+        verification_status: str = "UNVERIFIED",
+    ):
+        return await commit_or_conflict(
+            self.session,
+            self.build(
+                entity_id=entity_id,
+                alias_text=alias_text,
+                normalized_alias=normalized_alias,
+                source_id=source_id,
+                verification_status=verification_status,
+            ),
+        )
 
     async def update(
         self,

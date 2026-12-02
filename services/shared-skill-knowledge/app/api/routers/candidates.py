@@ -6,7 +6,6 @@ from app.api.dependencies import (
     get_candidate_service,
     require_admin,
     require_hr_admin_or_service,
-    require_hr_or_admin,
 )
 from app.core.security import Principal
 from app.schemas.candidates import (
@@ -102,13 +101,13 @@ async def get_candidate_entity(
 @router.patch(
     "/entities/{candidate_entity_id}/review",
     response_model=CandidateEntityOut,
-    summary="Review candidate entity (approve or reject)",
+    summary="Review candidate entity (APPROVE_NEW, MAP_EXISTING, REJECT)",
 )
 async def review_candidate_entity(
     candidate_entity_id: uuid.UUID,
     review_data: CandidateEntityReview,
     service: CandidateService = Depends(get_candidate_service),
-    reviewer: Principal = Depends(require_hr_or_admin),
+    reviewer: Principal = Depends(require_admin),
 ):
     return await service.review_candidate(
         candidate_entity_id,

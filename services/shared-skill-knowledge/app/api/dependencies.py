@@ -179,6 +179,10 @@ def get_candidate_service(session: AsyncSession = Depends(get_session)) -> Candi
         role_alias_repo=RoleAliasRepository(session),
         source_repo=KnowledgeSourceRepository(session),
         taxonomy_cache=get_taxonomy_cache(),
+        domain_repo=DomainRepository(session),
+        domain_assoc_repo=DomainAssociationRepository(session),
+        skill_ext_repo=SkillExternalIdRepository(session),
+        role_ext_repo=RoleExternalIdRepository(session),
     )
 
 

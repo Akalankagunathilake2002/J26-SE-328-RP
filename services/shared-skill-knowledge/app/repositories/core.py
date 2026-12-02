@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Sequence
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import normalize_name
@@ -24,6 +24,13 @@ class DomainRepository:
 
     async def get_by_id(self, domain_id: str) -> Domain | None:
         return await self.session.get(Domain, domain_id)
+
+    async def get_by_ids(self, domain_ids: Sequence[str]) -> dict[str, Domain]:
+        if not domain_ids:
+            return {}
+        stmt = select(Domain).where(Domain.domain_id.in_(domain_ids))
+        result = await self.session.execute(stmt)
+        return {d.domain_id: d for d in result.scalars().all()}
 
     async def get_by_code(self, code: str) -> Domain | None:
         result = await self.session.execute(select(Domain).where(Domain.code == code))
@@ -114,6 +121,34 @@ class SkillRepository:
 
     async def get_by_id(self, skill_id: str) -> Skill | None:
         return await self.session.get(Skill, skill_id)
+
+    async def stage_create(
+        self,
+        *,
+        preferred_name: str,
+        description: str | None,
+        skill_type: str,
+        skill_nature: str | None,
+    ) -> Skill:
+        # Serialize canonical SK-* sequence allocation in PostgreSQL without premature commit.
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": "ssks_skill_id_seq"},
+            )
+        skill_id = await generate_prefixed_sequence_id(self.session, Skill.skill_id, "SK-")
+        skill = Skill(
+            skill_id=skill_id,
+            preferred_name=preferred_name,
+            description=description,
+            skill_type=skill_type,
+            skill_nature=skill_nature,
+            status="ACTIVE",
+        )
+        self.session.add(skill)
+        await self.session.flush()
+        return skill
 
     async def create(self, data: SkillCreate) -> Skill:
         if data.skill_id and data.skill_id.strip():
@@ -207,6 +242,30 @@ class RoleRepository:
 
     async def get_by_id(self, role_id: str) -> Role | None:
         return await self.session.get(Role, role_id)
+
+    async def stage_create(
+        self,
+        *,
+        preferred_name: str,
+        description: str | None,
+    ) -> Role:
+        # Serialize canonical RL-* sequence allocation in PostgreSQL without premature commit.
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": "ssks_role_id_seq"},
+            )
+        role_id = await generate_prefixed_sequence_id(self.session, Role.role_id, "RL-")
+        role = Role(
+            role_id=role_id,
+            preferred_name=preferred_name,
+            description=description,
+            status="ACTIVE",
+        )
+        self.session.add(role)
+        await self.session.flush()
+        return role
 
     async def create(self, data: RoleCreate) -> Role:
         if data.role_id and data.role_id.strip():

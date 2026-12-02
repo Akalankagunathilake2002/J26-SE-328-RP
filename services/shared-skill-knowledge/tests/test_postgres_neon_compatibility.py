@@ -75,6 +75,17 @@ def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():
     compiled_sub = str(sub_insert.compile(dialect=postgresql.dialect()))
     assert "candidate_entity_submissions" in compiled_sub
 
+    constraint_names = {c.name for c in CandidateEntity.__table__.constraints}
+    assert "check_candidate_lifecycle_consistency" in constraint_names
+
+    lock_stmt = (
+        select(CandidateEntity)
+        .where(CandidateEntity.candidate_entity_id == uuid.uuid4())
+        .with_for_update()
+    )
+    compiled_lock = str(lock_stmt.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in compiled_lock
+
 
 @pytest.mark.anyio
 async def test_postgres_live_readonly_compatibility_if_configured():

@@ -12,13 +12,31 @@ CandidateEntityType = Literal["SKILL", "ROLE"]
 CandidateReviewStatus = Literal["PENDING", "APPROVED", "REJECTED"]
 CandidateResolutionOutcome = Literal["NEW_CANONICAL", "MAPPED_EXISTING", "REJECTED"]
 SubmissionMethod = Literal["MANUAL", "SERVICE", "LLM_PROPOSAL"]
-ReviewAction = Literal["APPROVE", "REJECT"]
+ReviewAction = Literal["APPROVE_NEW", "MAP_EXISTING", "REJECT", "APPROVE"]
 AliasVerificationStatus = Literal["VERIFIED", "UNVERIFIED"]
 
 SubmittedName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 _DOMAIN_ID_RE = re.compile(r"^DOM-[A-Za-z0-9_-]{1,46}$")
 _INTERNAL_SENTENCE_BREAK_RE = re.compile(r"\.\s+[A-Za-z]")
 _MAX_NAME_WORDS = 12
+
+
+def _ensure_no_control_chars(value: str, field_name: str) -> str:
+    if any(unicodedata.category(ch) == "Cc" for ch in value):
+        raise ValueError(f"{field_name} must not contain control characters or line breaks")
+    return value
+
+
+def _dedupe_domain_ids(values: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        if not _DOMAIN_ID_RE.match(item):
+            raise ValueError(f"Invalid domain ID format: '{item}' (expected DOM-*)")
+        if item not in seen:
+            seen.add(item)
+            deduped.append(item)
+    return deduped
 
 
 def validate_candidate_submitted_name(raw_value: object) -> str:
@@ -72,15 +90,7 @@ class CandidateEntityCreate(BaseModel):
     @field_validator("proposed_domain_ids")
     @classmethod
     def _validate_domain_ids(cls, values: list[str]) -> list[str]:
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for item in values:
-            if not _DOMAIN_ID_RE.match(item):
-                raise ValueError(f"Invalid domain ID format: '{item}' (expected DOM-*)")
-            if item not in seen:
-                seen.add(item)
-                deduped.append(item)
-        return deduped
+        return _dedupe_domain_ids(values)
 
     @field_validator("confidence_score")
     @classmethod
@@ -106,11 +116,145 @@ class CandidateEntityCreate(BaseModel):
         return self
 
 
+class CandidateReviewAliasItem(BaseModel):
+    alias_text: Name255
+    verification_status: AliasVerificationStatus = "VERIFIED"
+    source_id: uuid.UUID | None = None
+
+    @field_validator("alias_text")
+    @classmethod
+    def _check_alias_text(cls, value: str) -> str:
+        return _ensure_no_control_chars(value, "alias_text")
+
+
+class CandidateReviewExternalIdItem(BaseModel):
+    source_id: uuid.UUID
+    external_identifier: Name255
+
+    @field_validator("external_identifier")
+    @classmethod
+    def _check_external_identifier(cls, value: str) -> str:
+        return _ensure_no_control_chars(value, "external_identifier")
+
+
 class CandidateEntityReview(BaseModel):
     action: ReviewAction
-    review_note: str | None = None
+    preferred_name: Name255 | None = None
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
     skill_type: SkillType | None = None
     skill_nature: SkillNature | None = None
+    domain_ids: list[Id50] | None = Field(default=None, max_length=20)
+    aliases: list[CandidateReviewAliasItem] = Field(default_factory=list, max_length=20)
+    add_submitted_name_as_alias: bool = False
+    external_ids: list[CandidateReviewExternalIdItem] = Field(default_factory=list, max_length=20)
+    target_entity_id: Id50 | None = None
+    canonical_id: Id50 | None = None
+    create_alias: bool = False
+    alias_name: Name255 | None = None
+    alias_text: Name255 | None = None
+    alias_verification_status: AliasVerificationStatus = "VERIFIED"
+    source_id: uuid.UUID | None = None
+    review_note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
+
+    @field_validator("preferred_name")
+    @classmethod
+    def _check_preferred_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _ensure_no_control_chars(value, "preferred_name")
+
+    @field_validator("alias_name", "alias_text")
+    @classmethod
+    def _check_map_alias_name(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        return _ensure_no_control_chars(value, info.field_name)
+
+    @field_validator("domain_ids")
+    @classmethod
+    def _validate_domain_ids(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        return _dedupe_domain_ids(values)
+
+    @field_validator("description", "review_note")
+    @classmethod
+    def _blank_to_none(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            return None
+        return value
+
+    @property
+    def effective_action(self) -> Literal["APPROVE_NEW", "MAP_EXISTING", "REJECT"]:
+        if self.action in ("APPROVE", "APPROVE_NEW"):
+            return "APPROVE_NEW"
+        return self.action  # type: ignore[return-value]
+
+    @property
+    def resolved_target_entity_id(self) -> str | None:
+        return self.target_entity_id or self.canonical_id
+
+    @property
+    def resolved_alias_text(self) -> str | None:
+        return self.alias_name or self.alias_text
+
+    @model_validator(mode="after")
+    def _validate_action_payload(self):
+        act = self.effective_action
+        if act == "APPROVE_NEW":
+            if (
+                self.target_entity_id is not None
+                or self.canonical_id is not None
+                or self.create_alias
+                or self.alias_name is not None
+                or self.alias_text is not None
+            ):
+                raise ValueError(
+                    "Mapping fields (target_entity_id, canonical_id, create_alias, alias_name, alias_text) are not allowed for APPROVE_NEW"
+                )
+        elif act == "MAP_EXISTING":
+            if (
+                self.preferred_name is not None
+                or ("description" in self.model_fields_set and self.description is not None)
+                or self.skill_type is not None
+                or self.skill_nature is not None
+                or self.aliases
+                or self.add_submitted_name_as_alias
+            ):
+                raise ValueError(
+                    "Canonical creation fields (preferred_name, description, skill_type, skill_nature, aliases, add_submitted_name_as_alias) are not allowed for MAP_EXISTING"
+                )
+            if self.target_entity_id is not None and self.canonical_id is not None and self.target_entity_id != self.canonical_id:
+                raise ValueError("target_entity_id and canonical_id must match when both are provided")
+            if self.resolved_target_entity_id is None:
+                raise ValueError("target_entity_id (or canonical_id) is required for MAP_EXISTING")
+            if self.alias_name is not None and self.alias_text is not None and self.alias_name != self.alias_text:
+                raise ValueError("alias_name and alias_text must match when both are provided")
+            if self.create_alias and self.resolved_alias_text is None:
+                raise ValueError("alias_name (or alias_text) is required when create_alias is true")
+            if not self.create_alias and self.resolved_alias_text is not None:
+                raise ValueError("alias_name/alias_text cannot be set when create_alias is false")
+        elif act == "REJECT":
+            if not self.review_note:
+                raise ValueError("review_note is required when rejecting a candidate")
+            if (
+                self.preferred_name is not None
+                or ("description" in self.model_fields_set and self.description is not None)
+                or self.skill_type is not None
+                or self.skill_nature is not None
+                or self.domain_ids is not None
+                or self.aliases
+                or self.add_submitted_name_as_alias
+                or self.external_ids
+                or self.target_entity_id is not None
+                or self.canonical_id is not None
+                or self.create_alias
+                or self.alias_name is not None
+                or self.alias_text is not None
+                or self.source_id is not None
+            ):
+                raise ValueError("Canonical creation, mapping, domain, and alias fields are not allowed for REJECT")
+        return self
 
 
 class CandidateSubmissionOut(BaseModel):
@@ -149,6 +293,8 @@ class CandidateEntityOut(BaseModel):
     canonical_preferred_name: str | None = None
     resolved_name: str | None = None
     created_alias_id: uuid.UUID | None = None
+    assigned_domain_ids: list[str] = Field(default_factory=list)
+    created_alias_ids: list[uuid.UUID] = Field(default_factory=list)
     review_note: str | None = None
     submission_count: int = 1
     submitted_by: uuid.UUID | None = None
