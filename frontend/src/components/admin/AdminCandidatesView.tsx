@@ -1,18 +1,31 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
-import type { CandidateRelationshipItem, SkillItem, SnapshotMetadataItem, } from "@/lib/ssksApi";
+import Link from "next/link";
+import type {
+  CandidateEntityItem,
+  CandidateRelationshipItem,
+  DomainItem,
+  KnowledgeSourceItem,
+  SkillItem,
+  SnapshotMetadataItem,
+} from "@/lib/ssksApi";
 import { fetchSsksCandidateRelationships, fetchSsksSkillsAll, fetchSsksSnapshotMetadata, } from "@/lib/ssksApi";
-import { Clock, CheckCircle2, XCircle, ArrowRight, AlertCircle, Loader2, Filter, Search, RotateCcw, Sparkles, ChevronLeft, ChevronRight, ShieldCheck, ExternalLink, } from "lucide-react";
+import { Clock, CheckCircle2, XCircle, ArrowRight, AlertCircle, Loader2, Filter, Search, RotateCcw, ChevronLeft, ChevronRight, ShieldCheck, ExternalLink, } from "lucide-react";
 import {
   CandidateRefineModal, formatRelationshipType, getRelationshipBadgeColor,
 } from "./CandidateRefineModal";
+import { CandidateEntityReviewView } from "./CandidateEntityReviewView";
 
 export { formatRelationshipType, getRelationshipBadgeColor };
 
 interface AdminCandidatesViewProps {
   initialCandidates: CandidateRelationshipItem[];
   initialSkills?: SkillItem[];
+  initialEntityCandidates?: CandidateEntityItem[];
+  initialDomains?: DomainItem[];
+  initialSources?: KnowledgeSourceItem[];
+  initialTab?: CandidateTab;
   reviewerId?: string;
 }
 
@@ -56,10 +69,17 @@ function renderSkillBadge(skillId: string, skillsMap: Map<string, string>, isLoa
 export function AdminCandidatesView({
   initialCandidates,
   initialSkills,
+  initialEntityCandidates,
+  initialDomains,
+  initialSources,
+  initialTab = "RELATIONSHIPS",
   reviewerId = "admin-reviewer",
 }: AdminCandidatesViewProps) {
-  const [activeTab, setActiveTab] = useState<CandidateTab>("RELATIONSHIPS");
+  const [activeTab, setActiveTab] = useState<CandidateTab>(initialTab);
   const [candidates, setCandidates] = useState<CandidateRelationshipItem[]>(initialCandidates);
+  const [entityPendingCount, setEntityPendingCount] = useState<number>(
+    () => (initialEntityCandidates ?? []).filter((c) => c.review_status === "PENDING").length,
+  );
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
@@ -283,17 +303,31 @@ export function AdminCandidatesView({
               SSKS Admin Workbench
             </div>
             <h1 className="mt-2 text-2xl font-black text-ink sm:text-3xl">
-              Refine &amp; Verify Candidate Relationships
+              {activeTab === "ENTITIES"
+                ? "Candidate Entity Review"
+                : "Refine & Verify Candidate Relationships"}
             </h1>
             <p className="mt-1 text-xs text-muted sm:text-sm">
-              Inspect candidate relationships, refine types and directional hierarchy, record supporting evidence, and publish canonical ontology records.
+              {activeTab === "ENTITIES"
+                ? "Inspect unknown skill and role submissions, provenance, and resolve them as new canonical concepts, mappings, or rejections."
+                : "Inspect candidate relationships, refine types and directional hierarchy, record supporting evidence, and publish canonical ontology records."}
             </p>
           </div>
 
-          <button onClick={handleRefresh} disabled={isRefreshing} className="hard-shadow-sm flex shrink-0 items-center justify-center gap-2 whitespace-nowrap self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-4 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] disabled:opacity-50 cursor-pointer sm:self-auto">
-            <RotateCcw className={`size-3.5 shrink-0 ${isRefreshing ? "animate-spin" : ""}`} />
-            Refresh Queue
-          </button>
+          {activeTab === "RELATIONSHIPS" ? (
+            <button onClick={handleRefresh} disabled={isRefreshing} className="hard-shadow-sm flex shrink-0 items-center justify-center gap-2 whitespace-nowrap self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-4 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] disabled:opacity-50 cursor-pointer sm:self-auto">
+              <RotateCcw className={`size-3.5 shrink-0 ${isRefreshing ? "animate-spin" : ""}`} />
+              Refresh Queue
+            </button>
+          ) : (
+            <Link
+              href="/admin/candidates/entities"
+              className="hard-shadow-sm flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-3.5 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] sm:self-auto"
+            >
+              <span>Dedicated Entity View</span>
+              <ArrowRight className="size-3.5" />
+            </Link>
+          )}
         </div>
 
         {/* Tab Switcher */}
@@ -324,9 +358,11 @@ export function AdminCandidatesView({
               }`}
           >
             <span>Entity Candidates</span>
-            <span className="rounded bg-[#ffde4d] px-1.5 py-0.2 text-[10px] font-bold text-ink border border-ink/30">
-              Coming Soon
-            </span>
+            {entityPendingCount > 0 && (
+              <span className="rounded-full bg-[#eba0ff] px-1.5 py-0.2 text-[10px] font-extrabold text-ink border border-ink/30">
+                {entityPendingCount} Pending
+              </span>
+            )}
           </button>
         </div>
 
@@ -560,24 +596,12 @@ export function AdminCandidatesView({
 
       {/* TAB 2: ENTITY CANDIDATES */}
       {activeTab === "ENTITIES" && (
-        <div className="hard-shadow rounded-2xl border-2 border-ink bg-[#fff9f2] p-8 text-center sm:p-12">
-          <div className="mx-auto flex size-14 items-center justify-center rounded-2xl border-2 border-ink bg-[#ffde4d] hard-shadow-sm">
-            <Sparkles className="size-7 text-ink" />
-          </div>
-
-          <h3 className="mt-4 text-xl font-black text-ink sm:text-2xl">
-            Entity Candidates Workflow Coming Soon
-          </h3>
-          <p className="mx-auto mt-2 max-w-lg text-xs font-medium text-muted sm:text-sm">
-            Automated extraction and proposal review pipelines for new canonical skills and industry roles are currently in development.
-            In this release, canonical entities are managed directly via Shared Knowledge Management.
-          </p>
-
-          <div className="mt-6 inline-flex items-center gap-2 rounded-full border-2 border-ink bg-[#edddfc] px-4 py-1.5 text-xs font-bold text-ink hard-shadow-sm">
-            <span className="size-2 rounded-full bg-purple-600 animate-pulse" />
-            Scheduled for Next Milestone Release
-          </div>
-        </div>
+        <CandidateEntityReviewView
+          initialCandidates={initialEntityCandidates}
+          initialDomains={initialDomains}
+          initialSources={initialSources}
+          onPendingCountChange={setEntityPendingCount}
+        />
       )}
 
       {/* EXTRACTED MODAL COMPONENT (Separation of Concerns) */}

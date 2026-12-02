@@ -174,8 +174,13 @@ def generate_mapping_and_transformed_csvs(
         for idx, raw_row in enumerate(loaded_rows[table], start=1):
             new_row: dict[str, Any] = {}
             for col in v2_cols:
-                if table == "candidate_entities" and col == "reviewed_by" and col not in raw_row:
-                    new_row[col] = None
+                if table == "candidate_entities" and col not in raw_row:
+                    if col == "submission_count":
+                        new_row[col] = 1
+                    elif col == "updated_at":
+                        new_row[col] = raw_row.get("reviewed_at") or raw_row.get("created_at")
+                    else:
+                        new_row[col] = None
                 else:
                     new_row[col] = raw_row.get(col)
 

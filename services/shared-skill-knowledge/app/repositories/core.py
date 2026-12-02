@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Sequence
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import normalize_name
@@ -24,6 +24,13 @@ class DomainRepository:
 
     async def get_by_id(self, domain_id: str) -> Domain | None:
         return await self.session.get(Domain, domain_id)
+
+    async def get_by_ids(self, domain_ids: Sequence[str]) -> dict[str, Domain]:
+        if not domain_ids:
+            return {}
+        stmt = select(Domain).where(Domain.domain_id.in_(domain_ids))
+        result = await self.session.execute(stmt)
+        return {d.domain_id: d for d in result.scalars().all()}
 
     async def get_by_code(self, code: str) -> Domain | None:
         result = await self.session.execute(select(Domain).where(Domain.code == code))
@@ -92,17 +99,56 @@ class SkillRepository:
         return [(sid, name) for sid, name in result.all()]
 
     async def find_by_normalized_name(
-        self, normalized_target: str, exclude_skill_id: str | None = None
+        self,
+        normalized_target: str,
+        exclude_skill_id: str | None = None,
+        *,
+        active_only: bool = False,
     ) -> Skill | None:
-        for sid, preferred_name in await self.list_id_name_pairs():
+        for sid, preferred_name in await self.list_id_name_pairs(active_only=active_only):
             if exclude_skill_id and sid == exclude_skill_id:
                 continue
             if normalize_name(preferred_name) == normalized_target:
                 return await self.get_by_id(sid)
         return None
 
+    async def get_preferred_names_by_ids(self, skill_ids: set[str]) -> dict[str, str]:
+        if not skill_ids:
+            return {}
+        stmt = select(Skill.skill_id, Skill.preferred_name).where(Skill.skill_id.in_(skill_ids))
+        result = await self.session.execute(stmt)
+        return {sid: name for sid, name in result.all()}
+
     async def get_by_id(self, skill_id: str) -> Skill | None:
         return await self.session.get(Skill, skill_id)
+
+    async def stage_create(
+        self,
+        *,
+        preferred_name: str,
+        description: str | None,
+        skill_type: str,
+        skill_nature: str | None,
+    ) -> Skill:
+        # Serialize canonical SK-* sequence allocation in PostgreSQL without premature commit.
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": "ssks_skill_id_seq"},
+            )
+        skill_id = await generate_prefixed_sequence_id(self.session, Skill.skill_id, "SK-")
+        skill = Skill(
+            skill_id=skill_id,
+            preferred_name=preferred_name,
+            description=description,
+            skill_type=skill_type,
+            skill_nature=skill_nature,
+            status="ACTIVE",
+        )
+        self.session.add(skill)
+        await self.session.flush()
+        return skill
 
     async def create(self, data: SkillCreate) -> Skill:
         if data.skill_id and data.skill_id.strip():
@@ -174,17 +220,52 @@ class RoleRepository:
         return [(rid, name) for rid, name in result.all()]
 
     async def find_by_normalized_name(
-        self, normalized_target: str, exclude_role_id: str | None = None
+        self,
+        normalized_target: str,
+        exclude_role_id: str | None = None,
+        *,
+        active_only: bool = False,
     ) -> Role | None:
-        for rid, preferred_name in await self.list_id_name_pairs():
+        for rid, preferred_name in await self.list_id_name_pairs(active_only=active_only):
             if exclude_role_id and rid == exclude_role_id:
                 continue
             if normalize_name(preferred_name) == normalized_target:
                 return await self.get_by_id(rid)
         return None
 
+    async def get_preferred_names_by_ids(self, role_ids: set[str]) -> dict[str, str]:
+        if not role_ids:
+            return {}
+        stmt = select(Role.role_id, Role.preferred_name).where(Role.role_id.in_(role_ids))
+        result = await self.session.execute(stmt)
+        return {rid: name for rid, name in result.all()}
+
     async def get_by_id(self, role_id: str) -> Role | None:
         return await self.session.get(Role, role_id)
+
+    async def stage_create(
+        self,
+        *,
+        preferred_name: str,
+        description: str | None,
+    ) -> Role:
+        # Serialize canonical RL-* sequence allocation in PostgreSQL without premature commit.
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": "ssks_role_id_seq"},
+            )
+        role_id = await generate_prefixed_sequence_id(self.session, Role.role_id, "RL-")
+        role = Role(
+            role_id=role_id,
+            preferred_name=preferred_name,
+            description=description,
+            status="ACTIVE",
+        )
+        self.session.add(role)
+        await self.session.flush()
+        return role
 
     async def create(self, data: RoleCreate) -> Role:
         if data.role_id and data.role_id.strip():

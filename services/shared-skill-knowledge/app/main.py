@@ -1,6 +1,9 @@
 import contextlib
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.core.exceptions import StructuredHTTPException
 
 from app.api.routers import (
     aliases_router,
@@ -67,6 +70,14 @@ def create_app() -> FastAPI:
     ssks_router.include_router(embeddings_router)
 
     app.include_router(ssks_router)
+
+    @app.exception_handler(StructuredHTTPException)
+    async def structured_http_exception_handler(_request: Request, exc: StructuredHTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, **exc.extra},
+            headers=exc.headers,
+        )
 
     return app
 

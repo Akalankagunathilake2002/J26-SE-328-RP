@@ -151,7 +151,7 @@ async def require_hr_admin_or_service(
     service_key: Annotated[str | None, Depends(get_internal_service_key)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Principal | None:
-    """Allow hr/admin callers or verified internal services to submit candidate entities."""
+    """Allow hr/admin callers or verified internal services for candidate submission and reconciliation reads."""
     return await _authenticate_human_or_service(
         credentials,
         service_key,
@@ -179,6 +179,10 @@ def get_candidate_service(session: AsyncSession = Depends(get_session)) -> Candi
         role_alias_repo=RoleAliasRepository(session),
         source_repo=KnowledgeSourceRepository(session),
         taxonomy_cache=get_taxonomy_cache(),
+        domain_repo=DomainRepository(session),
+        domain_assoc_repo=DomainAssociationRepository(session),
+        skill_ext_repo=SkillExternalIdRepository(session),
+        role_ext_repo=RoleExternalIdRepository(session),
     )
 
 

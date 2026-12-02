@@ -1,10 +1,18 @@
 import { requireAdmin } from "@/lib/auth";
-import {
-  fetchSsksCandidateRelationships,
-  fetchSsksSkillsAll,
-  type CandidateRelationshipItem,
-  type SkillItem,
+import type {
+  CandidateEntityItem,
+  CandidateRelationshipItem,
+  DomainItem,
+  KnowledgeSourceItem,
+  SkillItem,
 } from "@/lib/ssksApi";
+import {
+  fetchServerSsksCandidateEntities,
+  fetchServerSsksCandidateRelationships,
+  fetchServerSsksDomains,
+  fetchServerSsksSkillsBatch,
+  fetchServerSsksSources,
+} from "@/lib/ssksServer";
 import { AdminCandidatesView } from "@/components/admin/AdminCandidatesView";
 
 export const metadata = {
@@ -12,27 +20,46 @@ export const metadata = {
   description: "Review, approve, and reject proposed skill relationships and entity submissions.",
 };
 
-export default async function AdminCandidatesPage() {
+type SearchParams = Promise<{ [key: string]: string | string[] | undefined }>;
+
+export default async function AdminCandidatesPage({
+  searchParams,
+}: {
+  searchParams?: SearchParams;
+}) {
   const user = await requireAdmin("/admin/candidates");
+  const params = searchParams ? await searchParams : {};
+  const tabParam = Array.isArray(params.tab) ? params.tab[0] : params.tab;
+  const initialTab = tabParam === "entities" ? "ENTITIES" : "RELATIONSHIPS";
 
   let candidates: CandidateRelationshipItem[] = [];
-  try {
-    candidates = await fetchSsksCandidateRelationships({ limit: 500 });
-  } catch (error) {
-    console.error("Failed to load candidate relationships:", error);
-  }
-
   let skills: SkillItem[] = [];
-  try {
-    skills = await fetchSsksSkillsAll();
-  } catch (error) {
-    console.error("Failed to load canonical skills for candidates:", error);
-  }
+  let entityCandidates: CandidateEntityItem[] = [];
+  let domains: DomainItem[] = [];
+  let sources: KnowledgeSourceItem[] = [];
+
+  const [relRes, skillsRes, entRes, domRes, srcRes] = await Promise.allSettled([
+    fetchServerSsksCandidateRelationships({ limit: 500 }),
+    fetchServerSsksSkillsBatch(500),
+    fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: 25, offset: 0 }),
+    fetchServerSsksDomains("ACTIVE"),
+    fetchServerSsksSources(),
+  ]);
+
+  if (relRes.status === "fulfilled") candidates = relRes.value;
+  if (skillsRes.status === "fulfilled") skills = skillsRes.value;
+  if (entRes.status === "fulfilled") entityCandidates = entRes.value;
+  if (domRes.status === "fulfilled") domains = domRes.value;
+  if (srcRes.status === "fulfilled") sources = srcRes.value;
 
   return (
     <AdminCandidatesView
       initialCandidates={candidates}
       initialSkills={skills}
+      initialEntityCandidates={entityCandidates}
+      initialDomains={domains}
+      initialSources={sources}
+      initialTab={initialTab}
       reviewerId={user.id || user.email || "admin-reviewer"}
     />
   );

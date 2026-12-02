@@ -3,7 +3,7 @@ import pytest
 
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.core import Role, Skill
-from tests.conftest import HR_UUID, TestingSessionLocal
+from tests.conftest import ADMIN_UUID, TestingSessionLocal
 
 
 async def seed_normalization_data():
@@ -343,20 +343,27 @@ async def test_candidate_review_authorization_check(client, hr_headers, user_hea
 
     res_unauth = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
-        json={"action": "APPROVE"},
+        json={"action": "APPROVE_NEW"},
     )
     assert res_unauth.status_code == 401
 
     res_user = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
         headers=user_headers,
-        json={"action": "APPROVE"},
+        json={"action": "APPROVE_NEW"},
     )
     assert res_user.status_code == 403
 
+    res_hr = await client.patch(
+        f"/ssks/candidates/entities/{cand_id}/review",
+        headers=hr_headers,
+        json={"action": "APPROVE_NEW"},
+    )
+    assert res_hr.status_code == 403
+
 
 @pytest.mark.anyio
-async def test_candidate_approval_workflow(client, hr_headers, user_headers):
+async def test_candidate_approval_workflow(client, hr_headers, admin_headers, user_headers):
     await seed_normalization_data()
 
     res_cand = await client.post(
@@ -374,17 +381,18 @@ async def test_candidate_approval_workflow(client, hr_headers, user_headers):
 
     approve_res = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
-        headers=hr_headers,
-        json={"action": "APPROVE", "review_note": "Approved by HR reviewer"},
+        headers=admin_headers,
+        json={"action": "APPROVE", "review_note": "Approved by admin reviewer"},
     )
     assert approve_res.status_code == 200
     cand_data = approve_res.json()
     assert cand_data["review_status"] == "APPROVED"
+    assert cand_data["resolution_outcome"] == "NEW_CANONICAL"
     assert cand_data["matched_entity_id"] is not None
     assert cand_data["matched_entity_id"].startswith("SK-")
-    assert cand_data["review_note"] == "Approved by HR reviewer"
+    assert cand_data["review_note"] == "Approved by admin reviewer"
     assert cand_data["reviewed_at"] is not None
-    assert cand_data["reviewed_by"] == str(HR_UUID)
+    assert cand_data["reviewed_by"] == str(ADMIN_UUID)
 
     canonical_id = cand_data["matched_entity_id"]
 
@@ -397,15 +405,15 @@ async def test_candidate_approval_workflow(client, hr_headers, user_headers):
 
     repeat_res = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
-        headers=hr_headers,
-        json={"action": "APPROVE"},
+        headers=admin_headers,
+        json={"action": "APPROVE_NEW"},
     )
     assert repeat_res.status_code == 409
     assert "already been reviewed" in repeat_res.json()["detail"]
 
 
 @pytest.mark.anyio
-async def test_candidate_rejection_workflow(client, hr_headers, user_headers):
+async def test_candidate_rejection_workflow(client, hr_headers, admin_headers, user_headers):
     res_cand = await client.post(
         "/ssks/candidates/entities",
         headers=hr_headers,
@@ -415,16 +423,17 @@ async def test_candidate_rejection_workflow(client, hr_headers, user_headers):
 
     reject_res = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
-        headers=hr_headers,
+        headers=admin_headers,
         json={"action": "REJECT", "review_note": "Spam entry"},
     )
     assert reject_res.status_code == 200
     data = reject_res.json()
     assert data["review_status"] == "REJECTED"
+    assert data["resolution_outcome"] == "REJECTED"
     assert data["matched_entity_id"] is None
     assert data["review_note"] == "Spam entry"
     assert data["reviewed_at"] is not None
-    assert data["reviewed_by"] == str(HR_UUID)
+    assert data["reviewed_by"] == str(ADMIN_UUID)
 
     roles_list = (await client.get("/ssks/roles/", headers=user_headers)).json()
     assert not any(r["preferred_name"] == "Temporary Typo Role" for r in roles_list)

@@ -188,7 +188,7 @@ async def test_original_auth_jwt_contract_without_role_iss_aud_works_via_auth_me
             await client.get("/ssks/candidates/entities", headers={"Authorization": f"Bearer {user_tok}"})
         ).status_code == 403
 
-        # 2. Original Auth hr token can submit/review candidates, gets 403 on admin taxonomy writes
+        # 2. Original Auth hr token can submit candidates, gets 403 on admin review and taxonomy writes
         cand_res = await client.post(
             "/ssks/candidates/entities",
             headers={"Authorization": f"Bearer {hr_tok}"},
@@ -201,13 +201,12 @@ async def test_original_auth_jwt_contract_without_role_iss_aud_works_via_auth_me
         assert cand_res.status_code == 201
         cand_id = cand_res.json()["candidate_entity_id"]
 
-        rev_res = await client.patch(
+        hr_rev_res = await client.patch(
             f"/ssks/candidates/entities/{cand_id}/review",
             headers={"Authorization": f"Bearer {hr_tok}"},
-            json={"action": "APPROVE"},
+            json={"action": "APPROVE_NEW"},
         )
-        assert rev_res.status_code == 200
-        assert rev_res.json()["reviewed_by"] == str(HR_UUID)
+        assert hr_rev_res.status_code == 403
 
         assert (
             await client.post(
@@ -217,7 +216,14 @@ async def test_original_auth_jwt_contract_without_role_iss_aud_works_via_auth_me
             )
         ).status_code == 403
 
-        # 3. Original Auth admin token can create canonical skills and access admin/service endpoints
+        # 3. Original Auth admin token can review candidates, create canonical skills, and access admin endpoints
+        admin_rev_res = await client.patch(
+            f"/ssks/candidates/entities/{cand_id}/review",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"action": "APPROVE_NEW"},
+        )
+        assert admin_rev_res.status_code == 200
+        assert admin_rev_res.json()["reviewed_by"] == str(ADMIN_UUID)
         sk_res = await client.post(
             "/ssks/skills/",
             headers={"Authorization": f"Bearer {admin_tok}"},
@@ -438,11 +444,18 @@ async def test_rbac_matrix_across_user_hr_admin(
         await client.patch(
             f"/ssks/candidates/entities/{hr_cand_id}/review",
             headers=hr_headers,
-            json={"action": "APPROVE"},
+            json={"action": "APPROVE_NEW"},
+        )
+    ).status_code == 403
+
+    # admin: full management permissions including candidate review, embeddings, and merge-as-alias
+    assert (
+        await client.patch(
+            f"/ssks/candidates/entities/{hr_cand_id}/review",
+            headers=admin_headers,
+            json={"action": "APPROVE_NEW"},
         )
     ).status_code == 200
-
-    # admin: full management permissions including embeddings and merge-as-alias
     assert (
         await client.put(
             "/ssks/embeddings/skills/SK-1",
@@ -505,9 +518,29 @@ async def test_internal_service_key_permissions_and_fail_closed(
     secret_val = service_headers["X-Internal-Service-Key"]
     assert secret_val not in cand_res.text
 
-    # 3. Internal credential cannot list/review candidates or merge aliases
-    assert (await client.get("/ssks/candidates/entities", headers=service_headers)).status_code == 403
-    assert (await client.get(f"/ssks/candidates/entities/{cand_id}", headers=service_headers)).status_code == 403
+    # 3. Internal credential can perform minimal reconciliation reads, but cannot review or merge aliases
+    svc_list = await client.get("/ssks/candidates/entities", headers=service_headers)
+    assert svc_list.status_code == 200
+    assert len(svc_list.json()) == 1
+    assert "reviewed_by" not in svc_list.json()[0]
+    assert "review_note" not in svc_list.json()[0]
+    assert "submissions" not in svc_list.json()[0]
+
+    svc_detail = await client.get(f"/ssks/candidates/entities/{cand_id}", headers=service_headers)
+    assert svc_detail.status_code == 200
+    assert svc_detail.json()["candidate_entity_id"] == cand_id
+    assert "reviewed_by" not in svc_detail.json()
+    assert "review_note" not in svc_detail.json()
+    assert "submissions" not in svc_detail.json()
+
+    svc_batch = await client.post(
+        "/ssks/candidates/entities/status",
+        headers=service_headers,
+        json={"candidate_entity_ids": [cand_id]},
+    )
+    assert svc_batch.status_code == 200
+    assert svc_batch.json()["results"][0]["candidate_entity_id"] == cand_id
+
     assert (
         await client.patch(
             f"/ssks/candidates/entities/{cand_id}/review",

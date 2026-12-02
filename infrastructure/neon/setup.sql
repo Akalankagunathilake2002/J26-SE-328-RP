@@ -135,7 +135,43 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_entities (
     created_at timestamptz DEFAULT now() NOT NULL,
     reviewed_at timestamptz,
     reviewed_by uuid,
-    CONSTRAINT pk_candidate_entities PRIMARY KEY (candidate_entity_id)
+    proposed_domain_ids jsonb,
+    submission_context text,
+    normalization_context jsonb,
+    resolution_outcome varchar(50),
+    resolved_name varchar(255),
+    created_alias_id uuid,
+    submission_count integer DEFAULT 1 NOT NULL,
+    submitted_by uuid,
+    updated_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_candidate_entities PRIMARY KEY (candidate_entity_id),
+    CONSTRAINT check_valid_candidate_entity_type CHECK (entity_type IN ('SKILL', 'ROLE')),
+    CONSTRAINT check_valid_candidate_review_status CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    CONSTRAINT check_valid_proposed_skill_type CHECK (proposed_skill_type IN ('PROGRAMMING_LANGUAGE', 'PROGRAMMING_SKILL', 'PROGRAMMING_PARADIGM', 'SOFTWARE_OR_TOOL', 'KNOWLEDGE', 'OTHER_SKILL') OR proposed_skill_type IS NULL),
+    CONSTRAINT check_valid_proposed_skill_nature CHECK (proposed_skill_nature IN ('TECHNICAL', 'BEHAVIOURAL', 'OTHER') OR proposed_skill_nature IS NULL),
+    CONSTRAINT check_candidate_role_no_skill_fields CHECK ((entity_type = 'SKILL') OR (proposed_skill_type IS NULL AND proposed_skill_nature IS NULL)),
+    CONSTRAINT check_valid_candidate_resolution_outcome CHECK (resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING', 'REJECTED') OR resolution_outcome IS NULL),
+    CONSTRAINT check_candidate_submission_count_positive CHECK (submission_count >= 1),
+    CONSTRAINT check_candidate_lifecycle_consistency CHECK ((review_status = 'PENDING' AND resolution_outcome IS NULL AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL) OR (review_status = 'APPROVED' AND matched_entity_id IS NOT NULL AND resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING') AND resolved_name IS NOT NULL) OR (review_status = 'REJECTED' AND resolution_outcome = 'REJECTED' AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS ssks.candidate_entity_submissions (
+    submission_id uuid NOT NULL,
+    candidate_entity_id uuid NOT NULL,
+    source_component varchar(50) NOT NULL,
+    source_reference varchar(255),
+    submission_context text,
+    normalization_context jsonb,
+    submission_method varchar(30) DEFAULT 'SERVICE' NOT NULL,
+    confidence_score double precision,
+    model_name varchar(150),
+    evidence_reference varchar(500),
+    submitted_by uuid,
+    created_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_candidate_entity_submissions PRIMARY KEY (submission_id),
+    CONSTRAINT fk_candidate_entity_submissions_candidate_entity_id FOREIGN KEY (candidate_entity_id) REFERENCES ssks.candidate_entities (candidate_entity_id) ON DELETE CASCADE,
+    CONSTRAINT check_valid_submission_method CHECK (submission_method IN ('MANUAL', 'SERVICE', 'LLM_PROPOSAL')),
+    CONSTRAINT check_valid_submission_confidence_score CHECK (confidence_score IS NULL OR (confidence_score >= 0.0 AND confidence_score <= 1.0))
 );
 
 CREATE TABLE IF NOT EXISTS ssks.knowledge_sources (
@@ -249,6 +285,13 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_skill_relationships (
 );
 
 CREATE INDEX IF NOT EXISTS idx_skill_embeddings_model ON ssks.skill_embeddings (embedding_model);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_normalized_name ON ssks.candidate_entities (normalized_name);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_review_status ON ssks.candidate_entities (review_status);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_source_component ON ssks.candidate_entities (source_component);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_matched_entity_id ON ssks.candidate_entities (matched_entity_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_entities_pending_type_norm ON ssks.candidate_entities (entity_type, normalized_name) WHERE review_status = 'PENDING';
+CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_candidate_entity_id ON ssks.candidate_entity_submissions (candidate_entity_id);
+CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_source_component ON ssks.candidate_entity_submissions (source_component);
 GRANT USAGE ON SCHEMA ssks TO readiness_svc;
 GRANT SELECT ON ssks.skills, ssks.roles, ssks.domains, ssks.skill_aliases, ssks.role_aliases, ssks.skill_domains, ssks.role_domains, ssks.skill_relationships, ssks.skill_embeddings TO readiness_svc;
 RESET ROLE;

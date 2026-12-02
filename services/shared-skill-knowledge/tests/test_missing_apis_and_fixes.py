@@ -244,7 +244,7 @@ async def test_candidate_merge_as_alias_for_pending_and_approved_candidates(
     norm = await client.post("/ssks/normalize/skills", headers=user_headers, json={"items": ["Postgres"]})
     assert norm.json()["results"][0]["canonical_id"] == sk["skill_id"]
 
-    # 2. Approved role candidate merged into canonical role -> retires redundant role
+    # 2. Approved role candidate cannot be retired or reassigned via merge-as-alias
     c_role = (
         await client.post(
             "/ssks/candidates/entities",
@@ -255,11 +255,11 @@ async def test_candidate_merge_as_alias_for_pending_and_approved_candidates(
     approved_role = (
         await client.patch(
             f"/ssks/candidates/entities/{c_role['candidate_entity_id']}/review",
-            headers=hr_headers,
-            json={"action": "APPROVE"},
+            headers=admin_headers,
+            json={"action": "APPROVE_NEW"},
         )
     ).json()
-    assert approved_role["reviewed_by"] == str(HR_UUID)
+    assert approved_role["reviewed_by"] == str(ADMIN_UUID)
     redundant_role_id = approved_role["matched_entity_id"]
 
     m2 = await client.post(
@@ -267,11 +267,9 @@ async def test_candidate_merge_as_alias_for_pending_and_approved_candidates(
         headers=admin_headers,
         json={"target_entity_id": rl["role_id"], "review_note": "Merge SWE into Software Engineer"},
     )
-    assert m2.status_code == 200
-    m2_data = m2.json()
-    assert m2_data["retired_entity_id"] == redundant_role_id
-    retired_role = (await client.get(f"/ssks/roles/{redundant_role_id}", headers=user_headers)).json()
-    assert retired_role["status"] == "RETIRED"
+    assert m2.status_code == 409
+    still_active_role = (await client.get(f"/ssks/roles/{redundant_role_id}", headers=user_headers)).json()
+    assert still_active_role["status"] == "ACTIVE"
 
     # 3. Rejected candidate cannot be merged as alias
     c_rej = (
@@ -281,11 +279,12 @@ async def test_candidate_merge_as_alias_for_pending_and_approved_candidates(
             json={"entity_type": "ROLE", "submitted_name": "Bogus Role"},
         )
     ).json()
-    await client.patch(
+    rej_res = await client.patch(
         f"/ssks/candidates/entities/{c_rej['candidate_entity_id']}/review",
-        headers=hr_headers,
-        json={"action": "REJECT"},
+        headers=admin_headers,
+        json={"action": "REJECT", "review_note": "Invalid placeholder role"},
     )
+    assert rej_res.status_code == 200
     assert (
         await client.post(
             f"/ssks/candidates/entities/{c_rej['candidate_entity_id']}/merge-as-alias",

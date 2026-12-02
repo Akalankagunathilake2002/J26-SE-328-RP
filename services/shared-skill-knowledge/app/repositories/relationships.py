@@ -268,6 +268,15 @@ class DomainAssociationRepository:
             return existing
         return await commit_or_conflict(self.session, SkillDomain(skill_id=skill_id, domain_id=domain_id))
 
+    async def stage_skill_domain(self, skill_id: str, domain_id: str) -> SkillDomain:
+        existing = await self.get_skill_domain(skill_id, domain_id)
+        if existing:
+            return existing
+        assoc = SkillDomain(skill_id=skill_id, domain_id=domain_id)
+        self.session.add(assoc)
+        await self.session.flush()
+        return assoc
+
     async def delete_skill_domain(self, assoc: SkillDomain) -> None:
         await delete_and_commit(self.session, assoc)
 
@@ -294,6 +303,15 @@ class DomainAssociationRepository:
         if existing:
             return existing
         return await commit_or_conflict(self.session, RoleDomain(role_id=role_id, domain_id=domain_id))
+
+    async def stage_role_domain(self, role_id: str, domain_id: str) -> RoleDomain:
+        existing = await self.get_role_domain(role_id, domain_id)
+        if existing:
+            return existing
+        assoc = RoleDomain(role_id=role_id, domain_id=domain_id)
+        self.session.add(assoc)
+        await self.session.flush()
+        return assoc
 
     async def delete_role_domain(self, assoc: RoleDomain) -> None:
         await delete_and_commit(self.session, assoc)

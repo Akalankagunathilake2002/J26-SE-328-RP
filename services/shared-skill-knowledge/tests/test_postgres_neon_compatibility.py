@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 
 import app.models  # noqa: F401
 from app.db.base import Base
+from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.embeddings import SkillEmbedding
 from app.models.relationships import SkillRelationship
 from scripts.migration.common import EXPECTED_NEON_V2_SCHEMA, TABLE_PRIMARY_KEYS
@@ -50,6 +51,40 @@ def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():
     )
     compiled_search = str(search_stmt.compile(dialect=postgresql.dialect()))
     assert "CAST(skill_relationships.relationship_id AS VARCHAR)" in compiled_search
+
+    cand_insert = sa.insert(CandidateEntity).values(
+        candidate_entity_id=uuid.uuid4(),
+        entity_type="SKILL",
+        submitted_name="LangGraph",
+        normalized_name="langgraph",
+        proposed_domain_ids=["DOM-IT"],
+        normalization_context={"status": "UNMATCHED", "matching_method": None, "suggestions": []},
+        submission_count=1,
+    )
+    compiled_cand = str(cand_insert.compile(dialect=postgresql.dialect()))
+    assert "candidate_entities" in compiled_cand
+    assert "JSONB" in str(CandidateEntity.__table__.c.proposed_domain_ids.type.compile(dialect=postgresql.dialect()))
+
+    sub_insert = sa.insert(CandidateEntitySubmission).values(
+        submission_id=uuid.uuid4(),
+        candidate_entity_id=uuid.uuid4(),
+        source_component="C01",
+        submission_method="SERVICE",
+        confidence_score=0.9,
+    )
+    compiled_sub = str(sub_insert.compile(dialect=postgresql.dialect()))
+    assert "candidate_entity_submissions" in compiled_sub
+
+    constraint_names = {c.name for c in CandidateEntity.__table__.constraints}
+    assert "check_candidate_lifecycle_consistency" in constraint_names
+
+    lock_stmt = (
+        select(CandidateEntity)
+        .where(CandidateEntity.candidate_entity_id == uuid.uuid4())
+        .with_for_update()
+    )
+    compiled_lock = str(lock_stmt.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in compiled_lock
 
 
 @pytest.mark.anyio

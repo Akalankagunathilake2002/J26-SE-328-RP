@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
 from typing import Sequence
 import uuid
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from app.models.candidates import CandidateEntity
+from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.core import Skill, Role
 from app.repositories.base import ConflictError, commit_or_conflict, generate_prefixed_sequence_id
 from app.schemas.candidates import CandidateEntityCreate
@@ -14,16 +16,110 @@ class CandidateRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_id(self, candidate_entity_id: uuid.UUID) -> CandidateEntity | None:
-        return await self.session.get(CandidateEntity, candidate_entity_id)
+    def _is_postgres(self) -> bool:
+        bind = self.session.get_bind()
+        return bind is not None and bind.dialect.name == "postgresql"
+
+    async def get_by_id(
+        self, candidate_entity_id: uuid.UUID, *, include_submissions: bool = True
+    ) -> CandidateEntity | None:
+        stmt = (
+            select(CandidateEntity)
+            .execution_options(populate_existing=True)
+            .where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        )
+        if include_submissions:
+            stmt = stmt.options(selectinload(CandidateEntity.submissions))
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def get_by_id_for_update(
+        self, candidate_entity_id: uuid.UUID, *, include_submissions: bool = True
+    ) -> CandidateEntity | None:
+        # Acquire a row lock on PostgreSQL inside the active transaction before status checks.
+        stmt = (
+            select(CandidateEntity)
+            .execution_options(populate_existing=True)
+            .where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        )
+        if self._is_postgres():
+            stmt = stmt.with_for_update()
+        if include_submissions:
+            stmt = stmt.options(selectinload(CandidateEntity.submissions))
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def stage_pending_resolution(
+        self,
+        candidate: CandidateEntity,
+        *,
+        review_status: str,
+        resolution_outcome: str,
+        matched_entity_id: str | None,
+        resolved_name: str | None,
+        created_alias_id: uuid.UUID | None,
+        review_note: str | None,
+        reviewed_by: uuid.UUID,
+        reviewed_at: datetime,
+    ) -> None:
+        # Conditional update guarantees only one concurrent transaction claims PENDING -> terminal state.
+        stmt = (
+            update(CandidateEntity)
+            .where(
+                CandidateEntity.candidate_entity_id == candidate.candidate_entity_id,
+                CandidateEntity.review_status == "PENDING",
+            )
+            .values(
+                review_status=review_status,
+                resolution_outcome=resolution_outcome,
+                matched_entity_id=matched_entity_id,
+                resolved_name=resolved_name,
+                created_alias_id=created_alias_id,
+                review_note=review_note,
+                reviewed_by=reviewed_by,
+                reviewed_at=reviewed_at,
+                updated_at=reviewed_at,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if result.rowcount != 1:
+            raise ConflictError("Candidate has already been reviewed or modified concurrently")
+        await self.session.flush()
+
+    async def get_by_ids(self, candidate_entity_ids: Sequence[uuid.UUID]) -> Sequence[CandidateEntity]:
+        if not candidate_entity_ids:
+            return []
+        stmt = select(CandidateEntity).where(CandidateEntity.candidate_entity_id.in_(candidate_entity_ids))
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
 
     async def get_pending_by_normalized_name(
         self, entity_type: str, normalized_name: str
     ) -> CandidateEntity | None:
-        stmt = select(CandidateEntity).where(
-            CandidateEntity.entity_type == entity_type,
-            CandidateEntity.normalized_name == normalized_name,
-            CandidateEntity.review_status == "PENDING",
+        stmt = (
+            select(CandidateEntity)
+            .options(selectinload(CandidateEntity.submissions))
+            .where(
+                CandidateEntity.entity_type == entity_type,
+                CandidateEntity.normalized_name == normalized_name,
+                CandidateEntity.review_status == "PENDING",
+            )
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def get_approved_by_normalized_name(
+        self, entity_type: str, normalized_name: str
+    ) -> CandidateEntity | None:
+        stmt = (
+            select(CandidateEntity)
+            .where(
+                CandidateEntity.entity_type == entity_type,
+                CandidateEntity.normalized_name == normalized_name,
+                CandidateEntity.review_status == "APPROVED",
+                CandidateEntity.matched_entity_id.is_not(None),
+            )
+            .order_by(CandidateEntity.reviewed_at.desc(), CandidateEntity.created_at.desc())
         )
         result = await self.session.execute(stmt)
         return result.scalars().first()
@@ -34,12 +130,35 @@ class CandidateRepository:
         offset: int = 0,
         entity_type: str | None = None,
         review_status: str | None = None,
+        resolution_outcome: str | None = None,
+        source_component: str | None = None,
+        search: str | None = None,
+        reviewed_after: datetime | None = None,
+        include_submissions: bool = True,
     ) -> Sequence[CandidateEntity]:
         stmt = select(CandidateEntity)
+        if include_submissions:
+            stmt = stmt.options(selectinload(CandidateEntity.submissions))
         if entity_type:
             stmt = stmt.where(CandidateEntity.entity_type == entity_type)
         if review_status:
             stmt = stmt.where(CandidateEntity.review_status == review_status)
+        if resolution_outcome:
+            stmt = stmt.where(CandidateEntity.resolution_outcome == resolution_outcome)
+        if source_component and source_component.strip():
+            stmt = stmt.where(CandidateEntity.source_component == source_component.strip())
+        if reviewed_after is not None:
+            stmt = stmt.where(CandidateEntity.reviewed_at >= reviewed_after)
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    CandidateEntity.submitted_name.ilike(term),
+                    CandidateEntity.normalized_name.ilike(term),
+                    CandidateEntity.matched_entity_id.ilike(term),
+                    cast(CandidateEntity.candidate_entity_id, String).ilike(term),
+                )
+            )
         stmt = (
             stmt.order_by(CandidateEntity.created_at.desc(), CandidateEntity.candidate_entity_id)
             .limit(limit)
@@ -48,20 +167,137 @@ class CandidateRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def create(self, data: CandidateEntityCreate, normalized_name: str) -> CandidateEntity:
+    async def create_with_submission(
+        self,
+        data: CandidateEntityCreate,
+        *,
+        normalized_name: str,
+        source_component: str,
+        submission_method: str,
+        submitted_by: uuid.UUID | None,
+        normalization_context_payload: dict | None,
+    ) -> CandidateEntity:
+        now = datetime.now(timezone.utc)
+        candidate_id = uuid.uuid4()
         candidate = CandidateEntity(
-            candidate_entity_id=uuid.uuid4(),
+            candidate_entity_id=candidate_id,
             entity_type=data.entity_type,
             submitted_name=data.submitted_name,
             normalized_name=normalized_name,
             description=data.description,
             proposed_skill_type=data.proposed_skill_type,
             proposed_skill_nature=data.proposed_skill_nature,
-            source_component=data.source_component,
+            proposed_domain_ids=list(data.proposed_domain_ids),
+            source_component=source_component,
             source_reference=data.source_reference,
+            submission_context=data.submission_context,
+            normalization_context=normalization_context_payload,
             review_status="PENDING",
+            submission_count=1,
+            submitted_by=submitted_by,
+            created_at=now,
+            updated_at=now,
         )
-        return await commit_or_conflict(self.session, candidate, refresh_targets=(candidate,))
+        submission = CandidateEntitySubmission(
+            submission_id=uuid.uuid4(),
+            candidate_entity_id=candidate_id,
+            source_component=source_component,
+            source_reference=data.source_reference,
+            submission_context=data.submission_context,
+            normalization_context=normalization_context_payload,
+            submission_method=submission_method,
+            confidence_score=data.confidence_score,
+            model_name=data.model_name,
+            evidence_reference=data.evidence_reference,
+            submitted_by=submitted_by,
+            created_at=now,
+        )
+        self.session.add(candidate)
+        try:
+            await self.session.flush()
+            self.session.add(submission)
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError from exc
+        except Exception:
+            await self.session.rollback()
+            raise
+
+        loaded = await self.get_by_id(candidate_id, include_submissions=True)
+        assert loaded is not None
+        return loaded
+
+    async def append_submission_if_new(
+        self,
+        candidate_entity_id: uuid.UUID,
+        *,
+        data: CandidateEntityCreate,
+        source_component: str,
+        submission_method: str,
+        submitted_by: uuid.UUID | None,
+        normalization_context_payload: dict | None,
+    ) -> tuple[CandidateEntity, bool]:
+        """Atomically append a provenance record to a pending candidate unless an identical retry exists."""
+        stmt = select(CandidateEntity).where(CandidateEntity.candidate_entity_id == candidate_entity_id)
+        if self._is_postgres():
+            stmt = stmt.with_for_update()
+        result = await self.session.execute(stmt)
+        candidate = result.scalars().first()
+        if candidate is None:
+            raise ConflictError("Pending candidate disappeared before provenance update")
+
+        existing_stmt = select(CandidateEntitySubmission).where(
+            CandidateEntitySubmission.candidate_entity_id == candidate_entity_id
+        )
+        existing_rows = (await self.session.execute(existing_stmt)).scalars().all()
+        for existing in existing_rows:
+            if (
+                existing.source_component == source_component
+                and existing.source_reference == data.source_reference
+                and existing.submission_context == data.submission_context
+                and existing.normalization_context == normalization_context_payload
+                and existing.submission_method == submission_method
+                and existing.confidence_score == data.confidence_score
+                and existing.model_name == data.model_name
+                and existing.evidence_reference == data.evidence_reference
+                and existing.submitted_by == submitted_by
+            ):
+                loaded = await self.get_by_id(candidate_entity_id, include_submissions=True)
+                assert loaded is not None
+                return loaded, False
+
+        now = datetime.now(timezone.utc)
+        submission = CandidateEntitySubmission(
+            submission_id=uuid.uuid4(),
+            candidate_entity_id=candidate_entity_id,
+            source_component=source_component,
+            source_reference=data.source_reference,
+            submission_context=data.submission_context,
+            normalization_context=normalization_context_payload,
+            submission_method=submission_method,
+            confidence_score=data.confidence_score,
+            model_name=data.model_name,
+            evidence_reference=data.evidence_reference,
+            submitted_by=submitted_by,
+            created_at=now,
+        )
+        candidate.submission_count = (candidate.submission_count or 1) + 1
+        candidate.updated_at = now
+        self.session.add(submission)
+        self.session.add(candidate)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError from exc
+        except Exception:
+            await self.session.rollback()
+            raise
+
+        loaded = await self.get_by_id(candidate_entity_id, include_submissions=True)
+        assert loaded is not None
+        return loaded, True
 
     async def approve_skill(
         self,
@@ -86,13 +322,18 @@ class CandidateRepository:
                 status="ACTIVE",
             )
             candidate.review_status = "APPROVED"
+            candidate.resolution_outcome = "NEW_CANONICAL"
             candidate.matched_entity_id = skill_id
+            candidate.resolved_name = skill.preferred_name
             candidate.review_note = review_note
             candidate.reviewed_at = now
             candidate.reviewed_by = reviewed_by
+            candidate.updated_at = now
             try:
-                await commit_or_conflict(self.session, skill, candidate, refresh_targets=(candidate,))
-                return candidate
+                await commit_or_conflict(self.session, skill, candidate)
+                loaded = await self.get_by_id(candidate.candidate_entity_id, include_submissions=True)
+                assert loaded is not None
+                return loaded
             except ConflictError:
                 if attempt == 9:
                     raise ConflictError("Could not safely generate unique skill ID after retries")
@@ -118,13 +359,18 @@ class CandidateRepository:
                 status="ACTIVE",
             )
             candidate.review_status = "APPROVED"
+            candidate.resolution_outcome = "NEW_CANONICAL"
             candidate.matched_entity_id = role_id
+            candidate.resolved_name = role.preferred_name
             candidate.review_note = review_note
             candidate.reviewed_at = now
             candidate.reviewed_by = reviewed_by
+            candidate.updated_at = now
             try:
-                await commit_or_conflict(self.session, role, candidate, refresh_targets=(candidate,))
-                return candidate
+                await commit_or_conflict(self.session, role, candidate)
+                loaded = await self.get_by_id(candidate.candidate_entity_id, include_submissions=True)
+                assert loaded is not None
+                return loaded
             except ConflictError:
                 if attempt == 9:
                     raise ConflictError("Could not safely generate unique role ID after retries")
@@ -137,11 +383,20 @@ class CandidateRepository:
         review_note: str | None,
         reviewed_by: uuid.UUID,
     ) -> CandidateEntity:
+        now = datetime.now(timezone.utc)
         candidate.review_status = "REJECTED"
+        candidate.resolution_outcome = "REJECTED"
+        candidate.matched_entity_id = None
+        candidate.resolved_name = None
+        candidate.created_alias_id = None
         candidate.review_note = review_note
-        candidate.reviewed_at = datetime.now(timezone.utc)
+        candidate.reviewed_at = now
         candidate.reviewed_by = reviewed_by
-        return await commit_or_conflict(self.session, candidate, refresh_targets=(candidate,))
+        candidate.updated_at = now
+        await commit_or_conflict(self.session, candidate)
+        loaded = await self.get_by_id(candidate.candidate_entity_id, include_submissions=True)
+        assert loaded is not None
+        return loaded
 
     async def merge_as_alias(
         self,
@@ -159,6 +414,7 @@ class CandidateRepository:
             candidate.review_note = review_note
         candidate.reviewed_at = now
         candidate.reviewed_by = reviewed_by
+        candidate.updated_at = now
 
         objs = [alias_obj, candidate]
         if retire_entity is not None:
@@ -169,6 +425,8 @@ class CandidateRepository:
         await commit_or_conflict(
             self.session,
             *objs,
-            refresh_targets=(candidate, alias_obj),
+            refresh_targets=(alias_obj,),
         )
-        return candidate, alias_obj
+        loaded = await self.get_by_id(candidate.candidate_entity_id, include_submissions=True)
+        assert loaded is not None
+        return loaded, alias_obj
