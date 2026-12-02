@@ -1,3 +1,4 @@
+from datetime import datetime
 import uuid
 from fastapi import APIRouter, Depends, Query, status
 
@@ -9,13 +10,17 @@ from app.api.dependencies import (
 )
 from app.core.security import Principal
 from app.schemas.candidates import (
+    CandidateBatchStatusRequest,
+    CandidateBatchStatusResponse,
     CandidateEntityCreate,
     CandidateEntityOut,
     CandidateEntityReview,
     CandidateEntityType,
     CandidateMergeAsAliasRequest,
     CandidateMergeAsAliasResponse,
+    CandidateResolutionOutcome,
     CandidateReviewStatus,
+    CandidateServiceReadOut,
 )
 from app.services.candidates import CandidateService
 
@@ -31,14 +36,15 @@ router = APIRouter(prefix="/candidates", tags=["candidates"])
 async def submit_candidate_entity(
     data: CandidateEntityCreate,
     service: CandidateService = Depends(get_candidate_service),
-    _=Depends(require_hr_admin_or_service),
+    caller: Principal | None = Depends(require_hr_admin_or_service),
 ):
-    return await service.create_candidate(data)
+    return await service.create_candidate(data, caller=caller)
 
 
 @router.get(
     "/entities",
-    response_model=list[CandidateEntityOut],
+    response_model=None,
+    responses={200: {"model": list[CandidateEntityOut] | list[CandidateServiceReadOut]}},
     summary="List candidate entities",
 )
 async def list_candidate_entities(
@@ -46,28 +52,51 @@ async def list_candidate_entities(
     offset: int = Query(0, ge=0),
     entity_type: CandidateEntityType | None = None,
     review_status: CandidateReviewStatus | None = None,
+    resolution_outcome: CandidateResolutionOutcome | None = None,
+    source_component: str | None = None,
+    search: str | None = None,
+    reviewed_after: datetime | None = None,
     service: CandidateService = Depends(get_candidate_service),
-    _=Depends(require_hr_or_admin),
+    caller: Principal | None = Depends(require_hr_admin_or_service),
 ):
     return await service.list_candidates(
+        is_service=(caller is None),
         limit=limit,
         offset=offset,
         entity_type=entity_type,
         review_status=review_status,
+        resolution_outcome=resolution_outcome,
+        source_component=source_component,
+        search=search,
+        reviewed_after=reviewed_after,
     )
+
+
+@router.post(
+    "/entities/status",
+    response_model=CandidateBatchStatusResponse,
+    summary="Batch lookup candidate entity resolution status",
+)
+async def batch_candidate_entity_status(
+    request: CandidateBatchStatusRequest,
+    service: CandidateService = Depends(get_candidate_service),
+    _=Depends(require_hr_admin_or_service),
+):
+    return await service.get_batch_status(request)
 
 
 @router.get(
     "/entities/{candidate_entity_id}",
-    response_model=CandidateEntityOut,
+    response_model=None,
+    responses={200: {"model": CandidateEntityOut | CandidateServiceReadOut}},
     summary="Get candidate entity by ID",
 )
 async def get_candidate_entity(
     candidate_entity_id: uuid.UUID,
     service: CandidateService = Depends(get_candidate_service),
-    _=Depends(require_hr_or_admin),
+    caller: Principal | None = Depends(require_hr_admin_or_service),
 ):
-    return await service.get_candidate(candidate_entity_id)
+    return await service.get_candidate(candidate_entity_id, is_service=(caller is None))
 
 
 @router.patch(

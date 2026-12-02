@@ -92,14 +92,25 @@ class SkillRepository:
         return [(sid, name) for sid, name in result.all()]
 
     async def find_by_normalized_name(
-        self, normalized_target: str, exclude_skill_id: str | None = None
+        self,
+        normalized_target: str,
+        exclude_skill_id: str | None = None,
+        *,
+        active_only: bool = False,
     ) -> Skill | None:
-        for sid, preferred_name in await self.list_id_name_pairs():
+        for sid, preferred_name in await self.list_id_name_pairs(active_only=active_only):
             if exclude_skill_id and sid == exclude_skill_id:
                 continue
             if normalize_name(preferred_name) == normalized_target:
                 return await self.get_by_id(sid)
         return None
+
+    async def get_preferred_names_by_ids(self, skill_ids: set[str]) -> dict[str, str]:
+        if not skill_ids:
+            return {}
+        stmt = select(Skill.skill_id, Skill.preferred_name).where(Skill.skill_id.in_(skill_ids))
+        result = await self.session.execute(stmt)
+        return {sid: name for sid, name in result.all()}
 
     async def get_by_id(self, skill_id: str) -> Skill | None:
         return await self.session.get(Skill, skill_id)
@@ -174,14 +185,25 @@ class RoleRepository:
         return [(rid, name) for rid, name in result.all()]
 
     async def find_by_normalized_name(
-        self, normalized_target: str, exclude_role_id: str | None = None
+        self,
+        normalized_target: str,
+        exclude_role_id: str | None = None,
+        *,
+        active_only: bool = False,
     ) -> Role | None:
-        for rid, preferred_name in await self.list_id_name_pairs():
+        for rid, preferred_name in await self.list_id_name_pairs(active_only=active_only):
             if exclude_role_id and rid == exclude_role_id:
                 continue
             if normalize_name(preferred_name) == normalized_target:
                 return await self.get_by_id(rid)
         return None
+
+    async def get_preferred_names_by_ids(self, role_ids: set[str]) -> dict[str, str]:
+        if not role_ids:
+            return {}
+        stmt = select(Role.role_id, Role.preferred_name).where(Role.role_id.in_(role_ids))
+        result = await self.session.execute(stmt)
+        return {rid: name for rid, name in result.all()}
 
     async def get_by_id(self, role_id: str) -> Role | None:
         return await self.session.get(Role, role_id)

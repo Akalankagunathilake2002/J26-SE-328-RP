@@ -95,6 +95,18 @@ class _BaseAliasRepository:
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    async def find_all_verified_by_normalized(self, normalized_alias: str) -> Sequence:
+        stmt = (
+            select(self.model_cls)
+            .where(
+                self.model_cls.normalized_alias == normalized_alias,
+                self.model_cls.verification_status == "VERIFIED",
+            )
+            .order_by(self._entity_col, self.model_cls.alias_id)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
     async def create(
         self,
         entity_id: str,

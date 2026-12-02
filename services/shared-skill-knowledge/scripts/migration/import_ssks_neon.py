@@ -104,6 +104,10 @@ def coerce_field_value(raw: str | None, udt_name: str, *, table: str, column: st
         return float(raw)
     if udt_name == "int2":
         return int(raw)
+    if udt_name == "int4":
+        return int(raw)
+    if udt_name == "jsonb":
+        return json.loads(raw)
     if udt_name == "vector":
         vec = _parse_vector_text(raw)
         return "[" + ",".join(repr(v) for v in vec) + "]"
@@ -261,6 +265,9 @@ def load_mapped_dataset(
         expected_specs = EXPECTED_NEON_V2_SCHEMA[table]
         expected_cols = [c.name for c in expected_specs]
         if headers != expected_cols:
+            if table == "candidate_entities" and not raw_rows and set(headers).issubset(set(expected_cols)):
+                rows_by_table[table] = []
+                continue
             blocking.append(f"{table}.csv header mismatch: expected {expected_cols}, got {headers}")
             rows_by_table[table] = []
             continue

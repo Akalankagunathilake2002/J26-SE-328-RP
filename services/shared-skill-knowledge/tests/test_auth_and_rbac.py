@@ -505,9 +505,29 @@ async def test_internal_service_key_permissions_and_fail_closed(
     secret_val = service_headers["X-Internal-Service-Key"]
     assert secret_val not in cand_res.text
 
-    # 3. Internal credential cannot list/review candidates or merge aliases
-    assert (await client.get("/ssks/candidates/entities", headers=service_headers)).status_code == 403
-    assert (await client.get(f"/ssks/candidates/entities/{cand_id}", headers=service_headers)).status_code == 403
+    # 3. Internal credential can perform minimal reconciliation reads, but cannot review or merge aliases
+    svc_list = await client.get("/ssks/candidates/entities", headers=service_headers)
+    assert svc_list.status_code == 200
+    assert len(svc_list.json()) == 1
+    assert "reviewed_by" not in svc_list.json()[0]
+    assert "review_note" not in svc_list.json()[0]
+    assert "submissions" not in svc_list.json()[0]
+
+    svc_detail = await client.get(f"/ssks/candidates/entities/{cand_id}", headers=service_headers)
+    assert svc_detail.status_code == 200
+    assert svc_detail.json()["candidate_entity_id"] == cand_id
+    assert "reviewed_by" not in svc_detail.json()
+    assert "review_note" not in svc_detail.json()
+    assert "submissions" not in svc_detail.json()
+
+    svc_batch = await client.post(
+        "/ssks/candidates/entities/status",
+        headers=service_headers,
+        json={"candidate_entity_ids": [cand_id]},
+    )
+    assert svc_batch.status_code == 200
+    assert svc_batch.json()["results"][0]["candidate_entity_id"] == cand_id
+
     assert (
         await client.patch(
             f"/ssks/candidates/entities/{cand_id}/review",
