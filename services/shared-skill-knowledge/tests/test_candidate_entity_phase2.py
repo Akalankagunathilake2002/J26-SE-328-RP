@@ -795,3 +795,200 @@ async def test_phase2_batch_status_lookup_cases_limits_and_no_n_plus_one(
 
     # 1 query for candidate_entities + 1 query for skills (0 for roles since none matched) = 2 SELECTs
     assert len(select_statements) <= 3, f"Expected <=3 SELECT queries, saw {len(select_statements)}: {select_statements}"
+
+
+@pytest.mark.anyio
+async def test_phase4_1_legacy_pre_004_schema_read_compatibility_and_write_503(
+    client: AsyncClient, admin_headers, service_headers, user_headers
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.db.session import get_session
+    from app.main import app as ssks_app
+    from tests.conftest import override_get_session
+
+    legacy_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    legacy_session_factory = async_sessionmaker(legacy_engine, expire_on_commit=False)
+
+    async def _legacy_get_session():
+        async with legacy_session_factory() as s:
+            yield s
+
+    pending_id = uuid.uuid4()
+    approved_id = uuid.uuid4()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    async with legacy_engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                """
+                CREATE TABLE skills (
+                    skill_id VARCHAR(50) PRIMARY KEY,
+                    preferred_name VARCHAR(255) NOT NULL,
+                    skill_type VARCHAR(100) NOT NULL,
+                    skill_nature VARCHAR(50),
+                    description TEXT,
+                    status VARCHAR(50) NOT NULL,
+                    created_at DATETIME,
+                    updated_at DATETIME,
+                    retired_at DATETIME
+                )
+                """
+            )
+        )
+        await conn.execute(
+            sa.text(
+                """
+                CREATE TABLE roles (
+                    role_id VARCHAR(50) PRIMARY KEY,
+                    preferred_name VARCHAR(255) NOT NULL,
+                    description TEXT,
+                    status VARCHAR(50) NOT NULL,
+                    created_at DATETIME,
+                    updated_at DATETIME,
+                    retired_at DATETIME
+                )
+                """
+            )
+        )
+        await conn.execute(
+            sa.text(
+                """
+                CREATE TABLE candidate_entities (
+                    candidate_entity_id CHAR(32) PRIMARY KEY,
+                    entity_type VARCHAR(20) NOT NULL,
+                    submitted_name VARCHAR(255) NOT NULL,
+                    normalized_name VARCHAR(255) NOT NULL,
+                    description TEXT,
+                    proposed_skill_type VARCHAR(100),
+                    proposed_skill_nature VARCHAR(50),
+                    source_component VARCHAR(50),
+                    source_reference VARCHAR(255),
+                    review_status VARCHAR(50) NOT NULL,
+                    review_note TEXT,
+                    matched_entity_id VARCHAR(50),
+                    created_at DATETIME NOT NULL,
+                    reviewed_at DATETIME,
+                    reviewed_by CHAR(32)
+                )
+                """
+            )
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO skills (skill_id, preferred_name, skill_type, status) VALUES ('SK-000001', 'Python', 'PROGRAMMING_LANGUAGE', 'ACTIVE')"
+            )
+        )
+
+    ssks_app.dependency_overrides[get_session] = _legacy_get_session
+    try:
+        # Empty legacy table returns 200 [] instead of 500 ProgrammingError
+        res_empty = await client.get(
+            "/ssks/candidates/entities?limit=25&offset=0&review_status=PENDING",
+            headers=admin_headers,
+        )
+        assert res_empty.status_code == 200
+        assert res_empty.json() == []
+
+        # Seed 1 PENDING and 1 APPROVED row with only the 15 legacy columns
+        async with legacy_engine.begin() as conn:
+            await conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO candidate_entities (
+                        candidate_entity_id, entity_type, submitted_name, normalized_name,
+                        source_component, source_reference, review_status, created_at
+                    ) VALUES (
+                        :cid, 'SKILL', 'Polars', 'polars', 'C01', 'tj-legacy', 'PENDING', :now
+                    )
+                    """
+                ),
+                {"cid": pending_id.hex, "now": now_iso},
+            )
+            await conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO candidate_entities (
+                        candidate_entity_id, entity_type, submitted_name, normalized_name,
+                        source_component, review_status, review_note, matched_entity_id, created_at, reviewed_at
+                    ) VALUES (
+                        :cid, 'SKILL', 'Python3', 'python3', 'C02', 'APPROVED', 'Legacy approved', 'SK-000001', :now, :now
+                    )
+                    """
+                ),
+                {"cid": approved_id.hex, "now": now_iso},
+            )
+
+        res_pending = await client.get(
+            "/ssks/candidates/entities?limit=25&offset=0&review_status=PENDING",
+            headers=admin_headers,
+        )
+        assert res_pending.status_code == 200
+        pending_rows = res_pending.json()
+        assert len(pending_rows) == 1
+        assert pending_rows[0]["candidate_entity_id"] == str(pending_id)
+        assert pending_rows[0]["submitted_name"] == "Polars"
+        assert pending_rows[0]["proposed_domain_ids"] == []
+        assert pending_rows[0]["submissions"] == []
+        assert pending_rows[0]["submission_count"] == 1
+        assert pending_rows[0]["resolution_outcome"] is None
+
+        res_approved = await client.get(
+            "/ssks/candidates/entities?review_status=APPROVED",
+            headers=admin_headers,
+        )
+        assert res_approved.status_code == 200
+        approved_rows = res_approved.json()
+        assert len(approved_rows) == 1
+        assert approved_rows[0]["canonical_id"] == "SK-000001"
+        assert approved_rows[0]["canonical_preferred_name"] == "Python"
+
+        # Filtering by resolution_outcome on legacy schema returns 200 [] cleanly
+        res_outcome = await client.get(
+            "/ssks/candidates/entities?resolution_outcome=NEW_CANONICAL",
+            headers=admin_headers,
+        )
+        assert res_outcome.status_code == 200
+        assert res_outcome.json() == []
+
+        # Single-item detail + service read + batch status all return 200
+        res_detail = await client.get(f"/ssks/candidates/entities/{pending_id}", headers=admin_headers)
+        assert res_detail.status_code == 200
+        assert res_detail.json()["submitted_name"] == "Polars"
+
+        res_svc = await client.get(f"/ssks/candidates/entities/{approved_id}", headers=service_headers)
+        assert res_svc.status_code == 200
+        assert res_svc.json()["canonical_preferred_name"] == "Python"
+
+        res_batch = await client.post(
+            "/ssks/candidates/entities/status",
+            headers=service_headers,
+            json={"candidate_entity_ids": [str(pending_id), str(approved_id)]},
+        )
+        assert res_batch.status_code == 200
+        assert len(res_batch.json()["results"]) == 2
+
+        # RBAC still enforced
+        assert (await client.get("/ssks/candidates/entities")).status_code == 401
+        assert (await client.get("/ssks/candidates/entities", headers=user_headers)).status_code == 403
+
+        # Writes fail cleanly with 503 instead of 500 ProgrammingError on unmigrated schema
+        res_create = await client.post(
+            "/ssks/candidates/entities",
+            headers=service_headers,
+            json={
+                "entity_type": "SKILL",
+                "submitted_name": "DuckDB",
+                "source_component": "C01",
+            },
+        )
+        assert res_create.status_code == 503
+
+        res_review = await client.patch(
+            f"/ssks/candidates/entities/{pending_id}/review",
+            headers=admin_headers,
+            json={"action": "REJECT", "review_note": "Wait for migration"},
+        )
+        assert res_review.status_code == 503
+    finally:
+        ssks_app.dependency_overrides[get_session] = override_get_session
+        await legacy_engine.dispose()

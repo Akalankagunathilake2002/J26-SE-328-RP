@@ -34,7 +34,8 @@ export default async function AdminCandidatesPage({
 
   let candidates: CandidateRelationshipItem[] = [];
   let skills: SkillItem[] = [];
-  let entityCandidates: CandidateEntityItem[] = [];
+  let entityCandidates: CandidateEntityItem[] | undefined = undefined;
+  let entityCandidatesError: string | null = null;
   let domains: DomainItem[] = [];
   let sources: KnowledgeSourceItem[] = [];
 
@@ -48,7 +49,14 @@ export default async function AdminCandidatesPage({
 
   if (relRes.status === "fulfilled") candidates = relRes.value;
   if (skillsRes.status === "fulfilled") skills = skillsRes.value;
-  if (entRes.status === "fulfilled") entityCandidates = entRes.value;
+  if (entRes.status === "fulfilled") {
+    entityCandidates = entRes.value;
+  } else {
+    entityCandidatesError =
+      entRes.reason instanceof Error
+        ? entRes.reason.message
+        : "Failed to load candidate entities from SSKS.";
+  }
   if (domRes.status === "fulfilled") domains = domRes.value;
   if (srcRes.status === "fulfilled") sources = srcRes.value;
 
@@ -57,6 +65,7 @@ export default async function AdminCandidatesPage({
       initialCandidates={candidates}
       initialSkills={skills}
       initialEntityCandidates={entityCandidates}
+      initialEntityCandidatesError={entityCandidatesError}
       initialDomains={domains}
       initialSources={sources}
       initialTab={initialTab}

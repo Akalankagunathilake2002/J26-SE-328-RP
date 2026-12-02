@@ -652,3 +652,39 @@ test("Review forms render entity-appropriate fields (SKILL vs ROLE) and explicit
   assert.match(rejectHtml, /Rejection Reason/);
   assert.match(rejectHtml, /submission provenance remain preserved/);
 });
+
+test("ReviewView error states format 500/503 cleanly and suppress false empty-state message", () => {
+  const { SsksApiError } = mods.ssksApi;
+  const { formatSsksReviewError } = mods.helpers;
+
+  const formatted500 = formatSsksReviewError(
+    new SsksApiError("Internal Server Error (HTTP 500)", {
+      status: 500,
+      detail: "Internal Server Error",
+    }),
+  );
+  assert.equal(formatted500.title, "Server Error (HTTP 500)");
+  assert.match(formatted500.message, /SSKS encountered a backend error/);
+
+  const formatted503 = formatSsksReviewError(
+    new SsksApiError("Service Unavailable (HTTP 503)", {
+      status: 503,
+      detail: "Migrations 004/005 pending",
+    }),
+  );
+  assert.equal(formatted503.title, "Service Unavailable (HTTP 503)");
+  assert.equal(formatted503.message, "Migrations 004/005 pending");
+
+  const errorViewHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReviewView, {
+      initialCandidates: undefined,
+      initialError: "SSKS SSR request failed (500) for /ssks/candidates/entities?review_status=PENDING",
+      initialDomains: SAMPLE_DOMAINS,
+      initialSources: SAMPLE_SOURCES,
+    }),
+  );
+  assert.match(errorViewHtml, /Failed to Load Candidate Entities/);
+  assert.match(errorViewHtml, /SSKS SSR request failed \(500\)/);
+  assert.match(errorViewHtml, /Retry/);
+  assert.doesNotMatch(errorViewHtml, /No pending candidate entities found/);
+});

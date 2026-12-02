@@ -19,7 +19,8 @@ export const metadata = {
 export default async function AdminCandidateEntitiesPage() {
   await requireAdmin("/admin/candidates/entities");
 
-  let initialCandidates: CandidateEntityItem[] = [];
+  let initialCandidates: CandidateEntityItem[] | undefined = undefined;
+  let initialError: string | null = null;
   let initialDomains: DomainItem[] = [];
   let initialSources: KnowledgeSourceItem[] = [];
 
@@ -29,7 +30,14 @@ export default async function AdminCandidateEntitiesPage() {
     fetchServerSsksSources(),
   ]);
 
-  if (candRes.status === "fulfilled") initialCandidates = candRes.value;
+  if (candRes.status === "fulfilled") {
+    initialCandidates = candRes.value;
+  } else {
+    initialError =
+      candRes.reason instanceof Error
+        ? candRes.reason.message
+        : "Failed to load candidate entities from SSKS.";
+  }
   if (domRes.status === "fulfilled") initialDomains = domRes.value;
   if (srcRes.status === "fulfilled") initialSources = srcRes.value;
 
@@ -53,6 +61,7 @@ export default async function AdminCandidateEntitiesPage() {
         initialCandidates={initialCandidates}
         initialDomains={initialDomains}
         initialSources={initialSources}
+        initialError={initialError}
       />
     </div>
   );
