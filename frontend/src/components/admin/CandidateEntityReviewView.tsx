@@ -42,6 +42,7 @@ export interface CandidateEntityReviewViewProps {
   initialCandidates?: CandidateEntityItem[];
   initialDomains?: DomainItem[];
   initialSources?: KnowledgeSourceItem[];
+  initialError?: string | null;
   onPendingCountChange?: (count: number) => void;
 }
 
@@ -51,6 +52,7 @@ export function CandidateEntityReviewView({
   initialCandidates,
   initialDomains,
   initialSources,
+  initialError = null,
   onPendingCountChange,
 }: CandidateEntityReviewViewProps) {
   const [statusTab, setStatusTab] = useState<StatusSectionFilter>("PENDING");
@@ -65,12 +67,19 @@ export function CandidateEntityReviewView({
   const [candidates, setCandidates] = useState<CandidateEntityItem[]>(initialCandidates ?? []);
   const [domains, setDomains] = useState<DomainItem[]>(initialDomains ?? []);
   const [sources, setSources] = useState<KnowledgeSourceItem[]>(initialSources ?? []);
-  const [isLoading, setIsLoading] = useState<boolean>(!initialCandidates);
+  const [isLoading, setIsLoading] = useState<boolean>(!initialCandidates && !initialError);
   const [errorInfo, setErrorInfo] = useState<{
     title: string;
     message: string;
     requiresRelogin?: boolean;
-  } | null>(null);
+  } | null>(() =>
+    initialError
+      ? {
+          title: "Failed to Load Candidate Entities",
+          message: initialError,
+        }
+      : null,
+  );
   const [notification, setNotification] = useState<{
     type: "success" | "error";
     message: string;
@@ -140,11 +149,21 @@ export function CandidateEntityReviewView({
     try {
       const rows = await fetchQueue();
       setCandidates(rows);
-      if (statusTab === "PENDING" && page === 1 && !entityTypeFilter && !sourceFilter && !debouncedSearch && onPendingCountChange) {
+      if (
+        statusTab === "PENDING" &&
+        page === 1 &&
+        !entityTypeFilter &&
+        !outcomeFilter &&
+        !sourceFilter &&
+        !debouncedSearch &&
+        !reviewedAfter &&
+        onPendingCountChange
+      ) {
         onPendingCountChange(rows.length);
       }
     } catch (caught) {
       const formatted = formatSsksReviewError(caught);
+      setCandidates([]);
       setErrorInfo({
         title: formatted.title,
         message: formatted.message,
@@ -158,8 +177,10 @@ export function CandidateEntityReviewView({
     statusTab,
     page,
     entityTypeFilter,
+    outcomeFilter,
     sourceFilter,
     debouncedSearch,
+    reviewedAfter,
     onPendingCountChange,
   ]);
 
@@ -178,8 +199,10 @@ export function CandidateEntityReviewView({
           statusTab === "PENDING" &&
           page === 1 &&
           !entityTypeFilter &&
+          !outcomeFilter &&
           !sourceFilter &&
           !debouncedSearch &&
+          !reviewedAfter &&
           onPendingCountChange
         ) {
           onPendingCountChange(rows.length);
@@ -187,6 +210,7 @@ export function CandidateEntityReviewView({
       } catch (caught) {
         if (!active) return;
         const formatted = formatSsksReviewError(caught);
+        setCandidates([]);
         setErrorInfo({
           title: formatted.title,
           message: formatted.message,
@@ -205,8 +229,10 @@ export function CandidateEntityReviewView({
     statusTab,
     page,
     entityTypeFilter,
+    outcomeFilter,
     sourceFilter,
     debouncedSearch,
+    reviewedAfter,
     onPendingCountChange,
   ]);
 
@@ -456,6 +482,19 @@ export function CandidateEntityReviewView({
           <div className="flex items-center justify-center gap-2 p-10 text-xs font-bold text-muted">
             <Loader2 className="size-4 animate-spin text-ink" />
             <span>Loading candidate entities...</span>
+          </div>
+        ) : errorInfo ? (
+          <div className="p-10 text-center space-y-2">
+            <p className="text-sm font-black text-ink">{errorInfo.title}</p>
+            <p className="text-xs text-muted">{errorInfo.message}</p>
+            <button
+              type="button"
+              onClick={() => void loadCandidates()}
+              className="mt-2 inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-[#fff9f2] px-3 py-1.5 text-xs font-bold text-ink hover:bg-[#ffefdc] cursor-pointer"
+            >
+              <RotateCcw className="size-3.5" />
+              Retry
+            </button>
           </div>
         ) : candidates.length === 0 ? (
           <div className="p-10 text-center space-y-2">

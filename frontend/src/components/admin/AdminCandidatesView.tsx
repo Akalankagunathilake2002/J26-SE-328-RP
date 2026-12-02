@@ -23,6 +23,7 @@ interface AdminCandidatesViewProps {
   initialCandidates: CandidateRelationshipItem[];
   initialSkills?: SkillItem[];
   initialEntityCandidates?: CandidateEntityItem[];
+  initialEntityCandidatesError?: string | null;
   initialDomains?: DomainItem[];
   initialSources?: KnowledgeSourceItem[];
   initialTab?: CandidateTab;
@@ -70,6 +71,7 @@ export function AdminCandidatesView({
   initialCandidates,
   initialSkills,
   initialEntityCandidates,
+  initialEntityCandidatesError = null,
   initialDomains,
   initialSources,
   initialTab = "RELATIONSHIPS",
@@ -600,6 +602,7 @@ export function AdminCandidatesView({
           initialCandidates={initialEntityCandidates}
           initialDomains={initialDomains}
           initialSources={initialSources}
+          initialError={initialEntityCandidatesError}
           onPendingCountChange={setEntityPendingCount}
         />
       )}

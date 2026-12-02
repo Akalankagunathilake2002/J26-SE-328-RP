@@ -192,6 +192,30 @@ export function formatSsksReviewError(err: unknown): FormattedReviewError {
         isValidation: false,
       };
     }
+    if (err.status === 503) {
+      return {
+        title: "Service Unavailable (HTTP 503)",
+        message: err.detail || "SSKS is temporarily unavailable. Please retry in a moment.",
+        requiresRelogin: false,
+        isForbidden: false,
+        isConflict: false,
+        isValidation: false,
+      };
+    }
+    if (err.status >= 500) {
+      const hasSpecificDetail =
+        err.detail && err.detail.trim().toLowerCase() !== "internal server error";
+      return {
+        title: `Server Error (HTTP ${err.status})`,
+        message: hasSpecificDetail
+          ? err.detail
+          : "SSKS encountered a backend error while processing candidate entities. Check SSKS logs and retry.",
+        requiresRelogin: false,
+        isForbidden: false,
+        isConflict: false,
+        isValidation: false,
+      };
+    }
     if (err.status === 0) {
       return {
         title: "Network Connection Error",

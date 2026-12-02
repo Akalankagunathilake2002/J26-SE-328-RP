@@ -1,15 +1,53 @@
 from datetime import datetime, timezone
+import time
 from typing import Sequence
 import uuid
-from sqlalchemy import String, cast, or_, select, update
+from weakref import WeakKeyDictionary
+from sqlalchemy import String, cast, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.core import Skill, Role
 from app.repositories.base import ConflictError, commit_or_conflict, generate_prefixed_sequence_id
 from app.schemas.candidates import CandidateEntityCreate
+
+_LEGACY_CANDIDATE_COLUMNS = (
+    CandidateEntity.candidate_entity_id,
+    CandidateEntity.entity_type,
+    CandidateEntity.submitted_name,
+    CandidateEntity.normalized_name,
+    CandidateEntity.description,
+    CandidateEntity.proposed_skill_type,
+    CandidateEntity.proposed_skill_nature,
+    CandidateEntity.source_component,
+    CandidateEntity.source_reference,
+    CandidateEntity.review_status,
+    CandidateEntity.review_note,
+    CandidateEntity.matched_entity_id,
+    CandidateEntity.created_at,
+    CandidateEntity.reviewed_at,
+    CandidateEntity.reviewed_by,
+)
+
+_PHASE2_COLUMN_NAMES = frozenset(
+    {
+        "proposed_domain_ids",
+        "submission_context",
+        "normalization_context",
+        "resolution_outcome",
+        "resolved_name",
+        "created_alias_id",
+        "submission_count",
+        "submitted_by",
+        "updated_at",
+    }
+)
+
+# Cache False briefly so live schema migrations take effect without a restart, while True is sticky per bind.
+_SCHEMA_CACHE_TTL_FALSE_SECONDS = 15.0
+_PHASE2_SCHEMA_CACHE: WeakKeyDictionary[object, tuple[float, bool]] = WeakKeyDictionary()
 
 
 class CandidateRepository:
@@ -20,15 +58,91 @@ class CandidateRepository:
         bind = self.session.get_bind()
         return bind is not None and bind.dialect.name == "postgresql"
 
+    async def has_phase2_schema(self) -> bool:
+        bind = self.session.get_bind()
+        if bind is None:
+            return True
+
+        try:
+            cached = _PHASE2_SCHEMA_CACHE.get(bind)
+        except TypeError:
+            cached = None
+
+        if cached is not None:
+            cached_at, has_phase2 = cached
+            if has_phase2 or (time.monotonic() - cached_at) < _SCHEMA_CACHE_TTL_FALSE_SECONDS:
+                return has_phase2
+
+        dialect_name = bind.dialect.name
+        if dialect_name == "sqlite":
+            col_res = await self.session.execute(text("PRAGMA table_info(candidate_entities)"))
+            cols = {row[1] for row in col_res.fetchall()}
+            sub_res = await self.session.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidate_entity_submissions'")
+            )
+            has_phase2 = _PHASE2_COLUMN_NAMES.issubset(cols) and (sub_res.first() is not None)
+        elif dialect_name == "postgresql":
+            res = await self.session.execute(
+                text(
+                    """
+                    SELECT
+                      (SELECT COUNT(DISTINCT column_name)
+                       FROM information_schema.columns
+                       WHERE table_schema = ANY (current_schemas(false))
+                         AND table_name = 'candidate_entities'
+                         AND column_name IN (
+                           'proposed_domain_ids',
+                           'submission_context',
+                           'normalization_context',
+                           'resolution_outcome',
+                           'resolved_name',
+                           'created_alias_id',
+                           'submission_count',
+                           'submitted_by',
+                           'updated_at'
+                         )) AS col_count,
+                      (SELECT COUNT(*)
+                       FROM information_schema.tables
+                       WHERE table_schema = ANY (current_schemas(false))
+                         AND table_name = 'candidate_entity_submissions') AS sub_count,
+                      (SELECT COUNT(*)
+                       FROM pg_constraint c
+                       JOIN pg_class r ON r.oid = c.conrelid
+                       JOIN pg_namespace n ON n.oid = r.relnamespace
+                       WHERE n.nspname = ANY (current_schemas(false))
+                         AND r.relname = 'candidate_entities'
+                         AND c.conname = 'check_candidate_lifecycle_consistency') AS lifecycle_chk_count
+                    """
+                )
+            )
+            row = res.first()
+            has_phase2 = bool(
+                row is not None
+                and row[0] == len(_PHASE2_COLUMN_NAMES)
+                and row[1] >= 1
+                and row[2] >= 1
+            )
+        else:
+            has_phase2 = True
+
+        try:
+            _PHASE2_SCHEMA_CACHE[bind] = (time.monotonic(), has_phase2)
+        except TypeError:
+            pass
+        return has_phase2
+
     async def get_by_id(
         self, candidate_entity_id: uuid.UUID, *, include_submissions: bool = True
     ) -> CandidateEntity | None:
+        has_phase2 = await self.has_phase2_schema()
         stmt = (
             select(CandidateEntity)
             .execution_options(populate_existing=True)
             .where(CandidateEntity.candidate_entity_id == candidate_entity_id)
         )
-        if include_submissions:
+        if not has_phase2:
+            stmt = stmt.options(load_only(*_LEGACY_CANDIDATE_COLUMNS))
+        elif include_submissions:
             stmt = stmt.options(selectinload(CandidateEntity.submissions))
         result = await self.session.execute(stmt)
         return result.scalars().first()
@@ -89,7 +203,10 @@ class CandidateRepository:
     async def get_by_ids(self, candidate_entity_ids: Sequence[uuid.UUID]) -> Sequence[CandidateEntity]:
         if not candidate_entity_ids:
             return []
+        has_phase2 = await self.has_phase2_schema()
         stmt = select(CandidateEntity).where(CandidateEntity.candidate_entity_id.in_(candidate_entity_ids))
+        if not has_phase2:
+            stmt = stmt.options(load_only(*_LEGACY_CANDIDATE_COLUMNS))
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
@@ -136,14 +253,19 @@ class CandidateRepository:
         reviewed_after: datetime | None = None,
         include_submissions: bool = True,
     ) -> Sequence[CandidateEntity]:
+        has_phase2 = await self.has_phase2_schema()
+        if not has_phase2 and resolution_outcome:
+            return []
         stmt = select(CandidateEntity)
-        if include_submissions:
+        if not has_phase2:
+            stmt = stmt.options(load_only(*_LEGACY_CANDIDATE_COLUMNS))
+        elif include_submissions:
             stmt = stmt.options(selectinload(CandidateEntity.submissions))
         if entity_type:
             stmt = stmt.where(CandidateEntity.entity_type == entity_type)
         if review_status:
             stmt = stmt.where(CandidateEntity.review_status == review_status)
-        if resolution_outcome:
+        if resolution_outcome and has_phase2:
             stmt = stmt.where(CandidateEntity.resolution_outcome == resolution_outcome)
         if source_component and source_component.strip():
             stmt = stmt.where(CandidateEntity.source_component == source_component.strip())
