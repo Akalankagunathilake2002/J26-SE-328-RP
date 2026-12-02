@@ -285,3 +285,63 @@ async def test_auto_generated_ids_and_search(client, admin_headers, user_headers
     assert rel_search.status_code == 200
     assert len(rel_search.json()) == 1
     assert rel_search.json()[0]["relationship_id"] == rel_data["relationship_id"]
+
+
+@pytest.mark.anyio
+async def test_canonical_collection_routes_avoid_307_redirects_without_trailing_slash(
+    client, admin_headers, user_headers
+):
+    from app.models.core import Domain, Role, Skill
+
+    async with TestingSessionLocal() as session:
+        session.add_all(
+            [
+                Domain(domain_id="DOM-SEARCH", name="Search Domain", code="SRCH", status="ACTIVE"),
+                Skill(
+                    skill_id="SK-SRCH1",
+                    preferred_name="Python",
+                    skill_type="PROGRAMMING_LANGUAGE",
+                    status="ACTIVE",
+                ),
+                Skill(
+                    skill_id="SK-SRCH2",
+                    preferred_name="RetiredSkill",
+                    skill_type="KNOWLEDGE",
+                    status="RETIRED",
+                ),
+                Role(role_id="RL-SRCH1", preferred_name="AI Engineer", status="ACTIVE"),
+                Role(role_id="RL-SRCH2", preferred_name="Retired Role", status="RETIRED"),
+            ]
+        )
+        await session.commit()
+
+    # Unauthorized request is rejected with 401
+    assert (await client.get("/ssks/skills?status=ACTIVE")).status_code == 401
+    assert (await client.get("/ssks/roles?status=ACTIVE")).status_code == 401
+
+    # Routes without trailing slash return 200 directly (never 307)
+    r_skill = await client.get(
+        "/ssks/skills?limit=30&offset=0&status=ACTIVE&search=Pyt", headers=admin_headers
+    )
+    assert r_skill.status_code == 200
+    assert [s["skill_id"] for s in r_skill.json()] == ["SK-SRCH1"]
+
+    r_none = await client.get(
+        "/ssks/skills?limit=30&offset=0&status=ACTIVE&search=LangGraph", headers=admin_headers
+    )
+    assert r_none.status_code == 200
+    assert r_none.json() == []
+
+    r_empty_q = await client.get("/ssks/skills?limit=30&offset=0&status=ACTIVE", headers=admin_headers)
+    assert r_empty_q.status_code == 200
+    assert [s["skill_id"] for s in r_empty_q.json()] == ["SK-SRCH1"]
+
+    r_role = await client.get(
+        "/ssks/roles?limit=30&offset=0&status=ACTIVE&search=Eng", headers=admin_headers
+    )
+    assert r_role.status_code == 200
+    assert [r["role_id"] for r in r_role.json()] == ["RL-SRCH1"]
+
+    r_dom = await client.get("/ssks/domains?status=ACTIVE", headers=user_headers)
+    assert r_dom.status_code == 200
+    assert [d["domain_id"] for d in r_dom.json()] == ["DOM-SEARCH"]

@@ -367,7 +367,7 @@ async function handleApiError(res: Response, defaultMessage: string): Promise<ne
 // Fetches all canonical domains from the SSKS service.
 export async function fetchSsksDomains(params?: { status?: string }): Promise<DomainItem[]> {
   const query = params?.status ? `?status=${encodeURIComponent(params.status)}` : "";
-  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${query}`), { cache: "no-store" });
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains${query}`), { cache: "no-store" });
   if (!res.ok) {
     await handleApiError(res, `Failed to fetch domains (${res.status})`);
   }
@@ -433,7 +433,7 @@ export async function fetchSsksRoles(params?: {
   if (params?.search) searchParams.set("search", params.search);
 
   const query = searchParams.toString();
-  const url = resolveSsksUrl(`/ssks/roles/${query ? `?${query}` : ""}`);
+  const url = resolveSsksUrl(`/ssks/roles${query ? `?${query}` : ""}`);
 
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
@@ -513,7 +513,7 @@ export async function fetchSsksSkills(params?: {
   if (params?.search) searchParams.set("search", params.search);
 
   const query = searchParams.toString();
-  const url = resolveSsksUrl(`/ssks/skills/${query ? `?${query}` : ""}`);
+  const url = resolveSsksUrl(`/ssks/skills${query ? `?${query}` : ""}`);
 
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {

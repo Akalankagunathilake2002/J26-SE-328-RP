@@ -12,6 +12,7 @@ router = APIRouter(prefix="/domains", tags=["domains"])
 
 
 @router.get("/", response_model=list[DomainOut])
+@router.get("", response_model=list[DomainOut], include_in_schema=False)
 async def list_domains(
     status: EntityStatus | None = None,
     service: CoreService = Depends(get_core_service),
@@ -30,6 +31,7 @@ async def get_domain(
 
 
 @router.post("/", response_model=DomainOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=DomainOut, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_domain(
     data: DomainCreate,
     service: CoreService = Depends(get_core_service),

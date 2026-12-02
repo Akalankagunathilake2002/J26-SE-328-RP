@@ -12,6 +12,7 @@ router = APIRouter(prefix="/roles", tags=["roles"])
 
 
 @router.get("/", response_model=list[RoleOut])
+@router.get("", response_model=list[RoleOut], include_in_schema=False)
 async def list_roles(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -40,6 +41,7 @@ async def get_role(
 
 
 @router.post("/", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=RoleOut, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_role(
     data: RoleCreate,
     service: CoreService = Depends(get_core_service),
