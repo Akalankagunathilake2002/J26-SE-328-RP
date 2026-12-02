@@ -704,11 +704,11 @@ test("ReviewView error states format 500/503 cleanly and suppress false empty-st
   const formatted503 = formatSsksReviewError(
     new SsksApiError("Service Unavailable (HTTP 503)", {
       status: 503,
-      detail: "Migrations 004/005 pending",
+      detail: "SSKS service temporarily unavailable",
     }),
   );
   assert.equal(formatted503.title, "Service Unavailable (HTTP 503)");
-  assert.equal(formatted503.message, "Migrations 004/005 pending");
+  assert.equal(formatted503.message, "SSKS service temporarily unavailable");
 
   const errorViewHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReviewView, {

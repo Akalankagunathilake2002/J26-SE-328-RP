@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 from typing import Sequence
 import uuid
 from fastapi import HTTPException
-from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 
 from app.core.cache import TaxonomyCache
@@ -89,69 +88,26 @@ class CandidateService:
             name_map.update(await self.role_repo.get_preferred_names_by_ids(role_ids))
         return name_map
 
-    @staticmethod
-    def _is_legacy_row(candidate: CandidateEntity) -> bool:
-        try:
-            unloaded = sa_inspect(candidate).unloaded
-        except Exception:
-            return False
-        return "updated_at" in unloaded or "resolution_outcome" in unloaded
-
-    async def _ensure_phase2_schema_ready(self) -> None:
-        has_schema_fn = getattr(self.candidate_repo, "has_phase2_schema", None)
+    async def _ensure_candidate_pipeline_schema_ready(self) -> None:
+        # Fail closed with HTTP 503 if running against an incomplete or unmigrated schema.
+        has_schema_fn = getattr(self.candidate_repo, "has_candidate_pipeline_schema", None)
         if has_schema_fn is not None and not await has_schema_fn():
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "Candidate entity storage is awaiting Phase 2/3 database migrations (004/005). "
-                    "Submissions and reviews are temporarily unavailable."
+                    "Candidate entity database schema is incomplete; "
+                    "required migrations (004 and 005) must be applied."
                 ),
             )
 
-    @classmethod
+    @staticmethod
     def _to_entity_out(
-        cls,
         candidate: CandidateEntity,
         name_map: dict[str, str],
         *,
         assigned_domain_ids: list[str] | None = None,
         created_alias_ids: list[uuid.UUID] | None = None,
     ) -> CandidateEntityOut:
-        if cls._is_legacy_row(candidate):
-            # Read only pre-004 columns so SQLAlchemy never lazy-loads missing columns on unmigrated DBs.
-            return CandidateEntityOut(
-                candidate_entity_id=candidate.candidate_entity_id,
-                entity_type=candidate.entity_type,  # type: ignore[arg-type]
-                submitted_name=candidate.submitted_name,
-                normalized_name=candidate.normalized_name,
-                description=candidate.description,
-                proposed_skill_type=candidate.proposed_skill_type,
-                proposed_skill_nature=candidate.proposed_skill_nature,
-                proposed_domain_ids=[],
-                source_component=candidate.source_component,
-                source_reference=candidate.source_reference,
-                submission_context=None,
-                normalization_context=None,
-                review_status=candidate.review_status,  # type: ignore[arg-type]
-                resolution_outcome=None,
-                canonical_id=candidate.matched_entity_id,
-                matched_entity_id=candidate.matched_entity_id,
-                canonical_preferred_name=(
-                    name_map.get(candidate.matched_entity_id) if candidate.matched_entity_id else None
-                ),
-                resolved_name=None,
-                created_alias_id=None,
-                assigned_domain_ids=assigned_domain_ids if assigned_domain_ids is not None else [],
-                created_alias_ids=created_alias_ids if created_alias_ids is not None else [],
-                review_note=candidate.review_note,
-                submission_count=1,
-                submitted_by=None,
-                created_at=candidate.created_at,
-                updated_at=candidate.reviewed_at or candidate.created_at,
-                reviewed_at=candidate.reviewed_at,
-                reviewed_by=candidate.reviewed_by,
-                submissions=[],
-            )
         out = CandidateEntityOut.model_validate(candidate)
         updates: dict = {}
         if candidate.matched_entity_id:
@@ -164,25 +120,8 @@ class CandidateService:
             out = out.model_copy(update=updates)
         return out
 
-    @classmethod
-    def _to_service_read_out(cls, candidate: CandidateEntity, name_map: dict[str, str]) -> CandidateServiceReadOut:
-        if cls._is_legacy_row(candidate):
-            return CandidateServiceReadOut(
-                candidate_entity_id=candidate.candidate_entity_id,
-                entity_type=candidate.entity_type,  # type: ignore[arg-type]
-                submitted_name=candidate.submitted_name,
-                normalized_name=candidate.normalized_name,
-                review_status=candidate.review_status,  # type: ignore[arg-type]
-                resolution_outcome=None,
-                canonical_id=candidate.matched_entity_id,
-                matched_entity_id=candidate.matched_entity_id,
-                canonical_preferred_name=(
-                    name_map.get(candidate.matched_entity_id) if candidate.matched_entity_id else None
-                ),
-                created_at=candidate.created_at,
-                updated_at=candidate.reviewed_at or candidate.created_at,
-                reviewed_at=candidate.reviewed_at,
-            )
+    @staticmethod
+    def _to_service_read_out(candidate: CandidateEntity, name_map: dict[str, str]) -> CandidateServiceReadOut:
         out = CandidateServiceReadOut.model_validate(candidate)
         if candidate.matched_entity_id:
             out = out.model_copy(
@@ -203,6 +142,7 @@ class CandidateService:
         search: str | None = None,
         reviewed_after: datetime | None = None,
     ) -> list[CandidateEntityOut] | list[CandidateServiceReadOut]:
+        await self._ensure_candidate_pipeline_schema_ready()
         candidates = await self.candidate_repo.get_all(
             limit=limit,
             offset=offset,
@@ -222,6 +162,7 @@ class CandidateService:
     async def get_candidate(
         self, candidate_entity_id: uuid.UUID, *, is_service: bool = False
     ) -> CandidateEntityOut | CandidateServiceReadOut:
+        await self._ensure_candidate_pipeline_schema_ready()
         candidate = await self.candidate_repo.get_by_id(
             candidate_entity_id, include_submissions=not is_service
         )
@@ -241,6 +182,7 @@ class CandidateService:
     async def get_batch_status(
         self, request: CandidateBatchStatusRequest
     ) -> CandidateBatchStatusResponse:
+        await self._ensure_candidate_pipeline_schema_ready()
         unique_ids = list(dict.fromkeys(request.candidate_entity_ids))
         rows = await self.candidate_repo.get_by_ids(unique_ids)
         by_id = {c.candidate_entity_id: c for c in rows}
@@ -251,20 +193,19 @@ class CandidateService:
             cand = by_id.get(cid)
             if cand is None:
                 continue
-            is_legacy = self._is_legacy_row(cand)
             results.append(
                 CandidateBatchStatusItem(
                     candidate_entity_id=cand.candidate_entity_id,
                     entity_type=cand.entity_type,  # type: ignore[arg-type]
                     submitted_name=cand.submitted_name,
                     review_status=cand.review_status,  # type: ignore[arg-type]
-                    resolution_outcome=None if is_legacy else cand.resolution_outcome,  # type: ignore[arg-type]
+                    resolution_outcome=cand.resolution_outcome,  # type: ignore[arg-type]
                     canonical_id=cand.matched_entity_id,
                     matched_entity_id=cand.matched_entity_id,
                     canonical_preferred_name=name_map.get(cand.matched_entity_id)
                     if cand.matched_entity_id
                     else None,
-                    updated_at=(cand.reviewed_at or cand.created_at) if is_legacy else cand.updated_at,
+                    updated_at=cand.updated_at,
                     reviewed_at=cand.reviewed_at,
                 )
             )
@@ -341,7 +282,7 @@ class CandidateService:
     async def create_candidate(
         self, data: CandidateEntityCreate, *, caller: Principal | None = None
     ) -> CandidateEntityOut:
-        await self._ensure_phase2_schema_ready()
+        await self._ensure_candidate_pipeline_schema_ready()
         if caller is None:
             if not data.source_component:
                 raise HTTPException(
@@ -588,7 +529,7 @@ class CandidateService:
         review_data: CandidateEntityReview,
         reviewer_id: uuid.UUID,
     ) -> CandidateEntityOut:
-        await self._ensure_phase2_schema_ready()
+        await self._ensure_candidate_pipeline_schema_ready()
         session = self.candidate_repo.session
         candidate = await self.candidate_repo.get_by_id_for_update(
             candidate_entity_id, include_submissions=True
@@ -902,7 +843,7 @@ class CandidateService:
         data: CandidateMergeAsAliasRequest,
         reviewer_id: uuid.UUID,
     ) -> CandidateMergeAsAliasResponse:
-        await self._ensure_phase2_schema_ready()
+        await self._ensure_candidate_pipeline_schema_ready()
         session = self.candidate_repo.session
         candidate = await self.candidate_repo.get_by_id_for_update(
             candidate_entity_id, include_submissions=True
