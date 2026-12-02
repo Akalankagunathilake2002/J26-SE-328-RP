@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping
 import logging
 import math
@@ -16,6 +17,7 @@ from app.schemas.normalization import (
 )
 
 logger = logging.getLogger(__name__)
+_FUZZY_OFFLOAD_THRESHOLD = 8
 
 
 class NormalizationService:
@@ -225,6 +227,7 @@ class NormalizationService:
             ) = await self._load_uncached_snapshot(entity_repo, alias_repo, id_attr, query_norms)
 
         cached_results: dict[str, NormalizeResultItem] = {}
+        fuzzy_pending: list[str] = []
 
         for item in unique_inputs:
             norm = norm_map[item]
@@ -242,14 +245,33 @@ class NormalizationService:
             if resolved is not None:
                 cached_results[item] = resolved
             else:
-                cached_results[item] = self._resolve_fuzzy(
-                    item=item,
-                    norm=norm,
-                    id_attr=id_attr,
-                    canonical_by_id=canonical_by_id,
-                    fuzzy_targets_by_key=fuzzy_targets_by_key,
-                    fuzzy_keys_by_len=fuzzy_keys_by_len,
-                )
+                fuzzy_pending.append(item)
+
+        if fuzzy_pending:
+            def _resolve_fuzzy_batch() -> list[tuple[str, NormalizeResultItem]]:
+                return [
+                    (
+                        item,
+                        self._resolve_fuzzy(
+                            item=item,
+                            norm=norm_map[item],
+                            id_attr=id_attr,
+                            canonical_by_id=canonical_by_id,
+                            fuzzy_targets_by_key=fuzzy_targets_by_key,
+                            fuzzy_keys_by_len=fuzzy_keys_by_len,
+                        ),
+                    )
+                    for item in fuzzy_pending
+                ]
+
+            if len(fuzzy_pending) >= _FUZZY_OFFLOAD_THRESHOLD:
+                # Offload large RapidFuzz scans so the asyncio event loop stays responsive.
+                fuzzy_results = await asyncio.to_thread(_resolve_fuzzy_batch)
+            else:
+                fuzzy_results = _resolve_fuzzy_batch()
+
+            for item, result in fuzzy_results:
+                cached_results[item] = result
 
         return BulkNormalizeResponse(results=[cached_results[item] for item in items])
 
