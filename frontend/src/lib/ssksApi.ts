@@ -241,7 +241,6 @@ export interface CandidateRelationshipItem {
   reviewed_by?: string | null;
   canonical_relationship_id?: string | null;
   canonical_relationship?: SkillRelationshipItem | null;
-  published_snapshot_version?: string | null;
   created_at: string;
   reviewed_at: string | null;
 }
@@ -254,24 +253,6 @@ export interface ReviewCandidatePayload {
   review_note?: string;
   evidence_description?: string;
   evidence_url?: string;
-}
-
-export interface SnapshotCounts {
-  skills: number;
-  aliases: number;
-  relationships: number;
-  domains: number;
-  external_ids: number;
-  sources: number;
-}
-
-export interface SnapshotMetadataItem {
-  snapshot_id: string;
-  consumer: string;
-  version: string;
-  generated_at: string;
-  status: string;
-  counts: SnapshotCounts;
 }
 
 export interface CreateDomainPayload {
@@ -702,20 +683,6 @@ export async function reviewCandidateRelationship(
     await handleApiError(res, `Failed to review candidate relationship (${res.status})`);
   }
 
-  return res.json();
-}
-
-// Fetches current published snapshot metadata and entity counts.
-export async function fetchSsksSnapshotMetadata(
-  consumer: string = "SkillGap",
-): Promise<SnapshotMetadataItem> {
-  const query = new URLSearchParams({ consumer }).toString();
-  const res = await safeFetch(resolveSsksUrl(`/ssks/snapshots/metadata?${query}`), {
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    await handleApiError(res, `Failed to fetch snapshot metadata (${res.status})`);
-  }
   return res.json();
 }
 
