@@ -241,7 +241,6 @@ export interface CandidateRelationshipItem {
   reviewed_by?: string | null;
   canonical_relationship_id?: string | null;
   canonical_relationship?: SkillRelationshipItem | null;
-  published_snapshot_version?: string | null;
   created_at: string;
   reviewed_at: string | null;
 }
@@ -254,24 +253,6 @@ export interface ReviewCandidatePayload {
   review_note?: string;
   evidence_description?: string;
   evidence_url?: string;
-}
-
-export interface SnapshotCounts {
-  skills: number;
-  aliases: number;
-  relationships: number;
-  domains: number;
-  external_ids: number;
-  sources: number;
-}
-
-export interface SnapshotMetadataItem {
-  snapshot_id: string;
-  consumer: string;
-  version: string;
-  generated_at: string;
-  status: string;
-  counts: SnapshotCounts;
 }
 
 export interface CreateDomainPayload {
@@ -378,7 +359,7 @@ export async function fetchSsksDomains(params?: { status?: string }): Promise<Do
 export async function createSsksDomain(payload: CreateDomainPayload): Promise<DomainItem> {
   const { domain_id, ...domainData } = payload;
   const bodyData = domain_id && domain_id.trim() ? { ...domainData, domain_id: domain_id.trim() } : domainData;
-  const res = await safeFetch(`${API_BASE}/ssks/domains/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/domains/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -394,7 +375,10 @@ export async function associateSkillDomain(
   skillId: string,
   domainId: string,
 ): Promise<{ skill_id: string; domain_id: string }> {
-  const res = await safeFetch(`${API_BASE}/ssks/skills/${skillId}/domains/${domainId}`, {
+  const url = resolveSsksUrl(
+    `/ssks/skills/${encodeURIComponent(skillId)}/domains/${encodeURIComponent(domainId)}`,
+  );
+  const res = await safeFetch(url, {
     method: "PUT",
   });
   if (!res.ok) {
@@ -408,7 +392,10 @@ export async function associateRoleDomain(
   roleId: string,
   domainId: string,
 ): Promise<{ role_id: string; domain_id: string }> {
-  const res = await safeFetch(`${API_BASE}/ssks/roles/${roleId}/domains/${domainId}`, {
+  const url = resolveSsksUrl(
+    `/ssks/roles/${encodeURIComponent(roleId)}/domains/${encodeURIComponent(domainId)}`,
+  );
+  const res = await safeFetch(url, {
     method: "PUT",
   });
   if (!res.ok) {
@@ -472,7 +459,7 @@ export async function fetchSsksRolesAll(params?: {
 export async function createSsksRole(payload: CreateRolePayload): Promise<RoleItem> {
   const { domain_id, role_id, ...roleData } = payload;
   const bodyData = role_id && role_id.trim() ? { ...roleData, role_id: role_id.trim() } : roleData;
-  const res = await safeFetch(`${API_BASE}/ssks/roles/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/roles/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -554,7 +541,7 @@ export async function fetchSsksSkillsAll(params?: {
 export async function createSsksSkill(payload: CreateSkillPayload): Promise<SkillItem> {
   const { domain_id, skill_id, ...skillData } = payload;
   const bodyData = skill_id && skill_id.trim() ? { ...skillData, skill_id: skill_id.trim() } : skillData;
-  const res = await safeFetch(`${API_BASE}/ssks/skills/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/skills/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -595,7 +582,7 @@ export async function fetchSsksRelationships(params?: {
   if (params?.search) searchParams.set("search", params.search);
 
   const query = searchParams.toString();
-  const url = `${API_BASE}/ssks/relationships${query ? `?${query}` : ""}`;
+  const url = resolveSsksUrl(`/ssks/relationships${query ? `?${query}` : ""}`);
 
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
@@ -641,7 +628,7 @@ export async function createSsksRelationship(
     relationship_id && relationship_id.trim()
       ? { ...relData, relationship_id: relationship_id.trim() }
       : relData;
-  const res = await safeFetch(`${API_BASE}/ssks/relationships`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/relationships"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
@@ -670,7 +657,7 @@ export async function fetchSsksCandidateRelationships(params?: {
   if (params?.review_status) searchParams.set("review_status", params.review_status);
 
   const query = searchParams.toString();
-  const url = `${API_BASE}/ssks/candidates/relationships${query ? `?${query}` : ""}`;
+  const url = resolveSsksUrl(`/ssks/candidates/relationships${query ? `?${query}` : ""}`);
 
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
@@ -687,7 +674,7 @@ export async function reviewCandidateRelationship(
 ): Promise<CandidateRelationshipItem> {
   const cleanId = encodeURIComponent(candidateRelationshipId.trim());
   const effectiveReviewerId = reviewerId && reviewerId.trim() ? reviewerId.trim() : "admin-reviewer";
-  const url = `${API_BASE}/ssks/candidates/relationships/${cleanId}/review`;
+  const url = resolveSsksUrl(`/ssks/candidates/relationships/${cleanId}/review`);
 
   const res = await safeFetch(url, {
     method: "PATCH",
@@ -702,20 +689,6 @@ export async function reviewCandidateRelationship(
     await handleApiError(res, `Failed to review candidate relationship (${res.status})`);
   }
 
-  return res.json();
-}
-
-// Fetches current published snapshot metadata and entity counts.
-export async function fetchSsksSnapshotMetadata(
-  consumer: string = "SkillGap",
-): Promise<SnapshotMetadataItem> {
-  const query = new URLSearchParams({ consumer }).toString();
-  const res = await safeFetch(resolveSsksUrl(`/ssks/snapshots/metadata?${query}`), {
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    await handleApiError(res, `Failed to fetch snapshot metadata (${res.status})`);
-  }
   return res.json();
 }
 

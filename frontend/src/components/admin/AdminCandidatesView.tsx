@@ -8,9 +8,8 @@ import type {
   DomainItem,
   KnowledgeSourceItem,
   SkillItem,
-  SnapshotMetadataItem,
 } from "@/lib/ssksApi";
-import { fetchSsksCandidateRelationships, fetchSsksSkillsAll, fetchSsksSnapshotMetadata, } from "@/lib/ssksApi";
+import { fetchSsksCandidateRelationships, fetchSsksSkillsAll } from "@/lib/ssksApi";
 import { Clock, CheckCircle2, XCircle, ArrowRight, AlertCircle, Loader2, Filter, Search, RotateCcw, ChevronLeft, ChevronRight, ShieldCheck, ExternalLink, } from "lucide-react";
 import {
   CandidateRefineModal, formatRelationshipType, getRelationshipBadgeColor,
@@ -97,9 +96,6 @@ export function AdminCandidatesView({
     message: string;
   } | null>(null);
 
-  // Snapshot metadata state
-  const [snapshotMeta, setSnapshotMeta] = useState<SnapshotMetadataItem | null>(null);
-
   // Skill lookup map and fetch states
   const [skillsMap, setSkillsMap] = useState<Map<string, string>>(() => {
     if (initialSkills && initialSkills.length > 0) {
@@ -115,7 +111,7 @@ export function AdminCandidatesView({
   });
   const [skillsError, setSkillsError] = useState<string | null>(null);
 
-  // Retrieve canonical skills and snapshot metadata on mount
+  // Retrieve canonical skills on mount when not preloaded
   useEffect(() => {
     let isMounted = true;
 
@@ -138,14 +134,6 @@ export function AdminCandidatesView({
         });
     }
 
-    fetchSsksSnapshotMetadata("SkillGap")
-      .then((meta) => {
-        if (isMounted) {
-          setSnapshotMeta(meta);
-        }
-      })
-      .catch(() => { });
-
     return () => {
       isMounted = false;
     };
@@ -155,15 +143,14 @@ export function AdminCandidatesView({
     return candidates.filter((c) => c.review_status === "PENDING").length;
   }, [candidates]);
 
-  // Refresh candidate relationships, skills, and snapshot metadata from API
+  // Refresh candidate relationships and canonical skills from API
   const handleRefresh = async () => {
     setIsRefreshing(true);
     setNotification(null);
     try {
-      const [candsResult, skillsResult, metaResult] = await Promise.allSettled([
+      const [candsResult, skillsResult] = await Promise.allSettled([
         fetchSsksCandidateRelationships({ limit: 500 }),
         fetchSsksSkillsAll(),
-        fetchSsksSnapshotMetadata("SkillGap"),
       ]);
 
       if (candsResult.status === "fulfilled") {
@@ -187,10 +174,6 @@ export function AdminCandidatesView({
             ? skillsResult.reason.message
             : "Failed to refresh canonical skills";
         setSkillsError(msg);
-      }
-
-      if (metaResult.status === "fulfilled") {
-        setSnapshotMeta(metaResult.value);
       }
     } finally {
       setIsRefreshing(false);
@@ -248,22 +231,11 @@ export function AdminCandidatesView({
       ),
     );
 
-    if (action === "APPROVE") {
-      fetchSsksSnapshotMetadata("SkillGap")
-        .then((m) => setSnapshotMeta(m))
-        .catch(() => { });
-    }
-
-    const versionMsg =
-      action === "APPROVE" && updated.published_snapshot_version
-        ? ` (Snapshot: ${updated.published_snapshot_version})`
-        : "";
-
     setNotification({
       type: "success",
       message:
         action === "APPROVE"
-          ? `Candidate ${updated.candidate_relationship_id} was successfully verified, promoted to canonical, and published into active knowledge${versionMsg}.`
+          ? `Candidate ${updated.candidate_relationship_id} was successfully verified, promoted to canonical, and published into active knowledge.`
           : `Candidate relationship ${updated.candidate_relationship_id} was rejected.`,
     });
   };

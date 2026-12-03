@@ -105,6 +105,22 @@ def test_ssks_down_means_pending_not_failure(tmp_path):
     assert client(tmp_path).lookup(["Python"])["Python"].match_type == "exact"  # looked up on the next run
 
 
+def test_cache_readonly_and_persist_flag(tmp_path, monkeypatch, caplog):
+    cache_file = tmp_path / "ssks_cache.json"
+    readonly = SSKSClient("http://ssks.test/ssks", cache_path=cache_file, session=FakeSSKS(), persist_cache=False)
+    assert readonly.lookup(["Python"])["Python"].ssk_id == "SK-000899"
+    assert not cache_file.exists()
+
+    def raise_ro(*_args, **_kwargs):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(type(cache_file), "write_text", raise_ro)
+    fallback = client(tmp_path)
+    with caplog.at_level("WARNING"):
+        assert fallback.lookup(["Python"])["Python"].ssk_id == "SK-000899"
+    assert "Could not write SSKS cache" in caplog.text
+
+
 # --- extractor modes ----------------------------------------------------------------------------------
 
 

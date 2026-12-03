@@ -31,7 +31,8 @@ import {
   Info,
 } from "lucide-react";
 
-type ActiveTab = "DOMAINS" | "ROLES" | "SKILLS" | "RELATIONSHIPS";
+export type KnowledgeTab = "DOMAINS" | "ROLES" | "SKILLS" | "RELATIONSHIPS";
+type ActiveTab = KnowledgeTab;
 
 const ITEMS_PER_PAGE = 10;
 
@@ -190,6 +191,7 @@ interface SharedKnowledgeViewProps {
   initialRoles: RoleItem[];
   initialSkills: SkillItem[];
   initialRelationships: SkillRelationshipItem[];
+  initialErrors?: Partial<Record<KnowledgeTab, string>>;
 }
 
 export function SharedKnowledgeView({
@@ -197,6 +199,7 @@ export function SharedKnowledgeView({
   initialRoles,
   initialSkills,
   initialRelationships,
+  initialErrors,
 }: SharedKnowledgeViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("DOMAINS");
 
@@ -210,8 +213,11 @@ export function SharedKnowledgeView({
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [tabErrors, setTabErrors] = useState<Partial<Record<ActiveTab, string>>>(
+    () => initialErrors ?? {},
+  );
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const activeError = tabErrors[activeTab] ?? null;
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -255,13 +261,16 @@ export function SharedKnowledgeView({
     setSearchTerm("");
     setPage(1);
     setFeedback(null);
-    setError(null);
   };
 
   // Reload data for active tab using complete batch pagination
   const refreshActiveTabData = useCallback(async () => {
     setIsLoading(true);
-    setError(null);
+    setTabErrors((prev) => {
+      const next = { ...prev };
+      delete next[activeTab];
+      return next;
+    });
     try {
       if (activeTab === "DOMAINS") {
         const data = await fetchSsksDomains();
@@ -278,7 +287,7 @@ export function SharedKnowledgeView({
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load data";
-      setError(msg);
+      setTabErrors((prev) => ({ ...prev, [activeTab]: msg }));
     } finally {
       setIsLoading(false);
     }
@@ -561,10 +570,10 @@ export function SharedKnowledgeView({
             <Loader2 className="size-8 animate-spin text-ink" />
             <p className="mt-2 text-xs font-bold">Loading {activeTab.toLowerCase()}...</p>
           </div>
-        ) : error ? (
+        ) : activeError ? (
           <div className="p-8 text-center">
             <AlertCircle className="mx-auto size-8 text-red-600 mb-2" />
-            <p className="text-sm font-bold text-red-600">{error}</p>
+            <p className="text-sm font-bold text-red-600">{activeError}</p>
             <button
               onClick={refreshActiveTabData}
               className="hard-shadow-sm mt-3 inline-block rounded border-2 border-ink bg-[#fff9f2] px-3 py-1.5 text-xs font-bold text-ink"
@@ -590,7 +599,9 @@ export function SharedKnowledgeView({
                   {paginatedData.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-muted">
-                        No domains found matching &ldquo;{searchTerm}&rdquo;
+                        {searchTerm.trim()
+                          ? <>No domains found matching &ldquo;{searchTerm}&rdquo;</>
+                          : "No domains found in the SSKS knowledge base."}
                       </td>
                     </tr>
                   ) : (
@@ -635,7 +646,9 @@ export function SharedKnowledgeView({
                   {paginatedData.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-muted">
-                        No roles found matching &ldquo;{searchTerm}&rdquo;
+                        {searchTerm.trim()
+                          ? <>No roles found matching &ldquo;{searchTerm}&rdquo;</>
+                          : "No roles found in the SSKS knowledge base."}
                       </td>
                     </tr>
                   ) : (
@@ -683,7 +696,9 @@ export function SharedKnowledgeView({
                   {paginatedData.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-muted">
-                        No skills found matching &ldquo;{searchTerm}&rdquo;
+                        {searchTerm.trim()
+                          ? <>No skills found matching &ldquo;{searchTerm}&rdquo;</>
+                          : "No skills found in the SSKS knowledge base."}
                       </td>
                     </tr>
                   ) : (
@@ -742,7 +757,9 @@ export function SharedKnowledgeView({
                   {paginatedData.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-muted">
-                        No relationships found matching &ldquo;{searchTerm}&rdquo;
+                        {searchTerm.trim()
+                          ? <>No relationships found matching &ldquo;{searchTerm}&rdquo;</>
+                          : "No verified relationships found in the SSKS knowledge base."}
                       </td>
                     </tr>
                   ) : (
@@ -864,7 +881,7 @@ export function SharedKnowledgeView({
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. Data Science & Engineering"
+                      placeholder="e.g. Agriculture"
                       value={domainForm.name}
                       onChange={(e) => setDomainForm({ ...domainForm, name: e.target.value })}
                       required
@@ -877,12 +894,15 @@ export function SharedKnowledgeView({
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. DATA (used for canonical ID DOM-DATA)"
+                      placeholder="e.g. AGR"
                       value={domainForm.code}
                       onChange={(e) => setDomainForm({ ...domainForm, code: e.target.value })}
                       required
                       className="hard-shadow-sm mt-1 w-full rounded-lg border-2 border-ink bg-[#fff9f2] p-2 text-xs font-mono font-bold text-ink focus:outline-none"
                     />
+                    <p className="mt-1 text-[11px] text-muted">
+                      Enter a short unique code (e.g. AGR). The backend automatically generates the canonical ID from this code.
+                    </p>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-ink">Description</label>
@@ -896,7 +916,7 @@ export function SharedKnowledgeView({
                   </div>
                   <div className="flex items-start gap-1.5 rounded-lg border border-ink/20 bg-[#fff9f2] p-2.5 text-[11px] text-muted">
                     <Info className="size-4 shrink-0 text-ink mt-0.5" />
-                    <span>Domain canonical ID (DOM-&#123;CODE&#125;) will be generated automatically by the backend.</span>
+                    <span>Canonical Domain ID (e.g. DOM-AGR) is generated automatically by the backend from the submitted Domain Code.</span>
                   </div>
                 </>
               )}
