@@ -9,10 +9,14 @@ import type {
   CandidateRelationshipItem,
   DomainItem,
   KnowledgeSourceItem,
+  RoleItem,
   SkillItem,
+  SkillRelationshipItem,
 } from "@/lib/ssksApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
+const SSKS_PAGE_SIZE = 500;
+const MAX_PAGINATION_PAGES = 200;
 
 async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
@@ -26,6 +30,40 @@ async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
     throw new Error(`SSKS SSR request failed (${res.status}) for ${ssksPath}`);
   }
   return res.json() as Promise<T>;
+}
+
+// Pages through SSKS list endpoints in 500-record batches while deduplicating across page boundaries.
+async function fetchServerSsksPaginated<T>(
+  buildPath: (limit: number, offset: number) => string,
+  getId: (item: T) => string,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seenIds = new Set<string>();
+  let offset = 0;
+
+  for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
+    const path = buildPath(SSKS_PAGE_SIZE, offset);
+    const batch = await ssksServerGet<T[]>(path);
+    if (batch === null) {
+      throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+    }
+    if (!Array.isArray(batch)) {
+      throw new Error(`SSKS SSR returned an unexpected payload for ${path}`);
+    }
+    for (const item of batch) {
+      const id = getId(item);
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        items.push(item);
+      }
+    }
+    if (batch.length < SSKS_PAGE_SIZE) {
+      return items;
+    }
+    offset += SSKS_PAGE_SIZE;
+  }
+
+  throw new Error("SSKS SSR pagination exceeded maximum page limit");
 }
 
 /** Fetches candidate entity proposals during SSR using the admin session cookie. */
@@ -52,8 +90,12 @@ export async function fetchServerSsksCandidateEntities(
 /** Fetches active SSKS domains during SSR. */
 export async function fetchServerSsksDomains(status?: string): Promise<DomainItem[]> {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  const data = await ssksServerGet<DomainItem[]>(`/ssks/domains/${query}`);
-  return data ?? [];
+  const path = `/ssks/domains/${query}`;
+  const data = await ssksServerGet<DomainItem[]>(path);
+  if (data === null) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  return data;
 }
 
 /** Fetches registered knowledge sources during SSR for explicit alias/external ID attribution. */
@@ -81,4 +123,28 @@ export async function fetchServerSsksCandidateRelationships(params?: {
 export async function fetchServerSsksSkillsBatch(limit: number = 500): Promise<SkillItem[]> {
   const data = await ssksServerGet<SkillItem[]>(`/ssks/skills/?limit=${limit}&offset=0`);
   return data ?? [];
+}
+
+// Fetches all canonical roles during SSR by paginating in 500-record batches.
+export async function fetchServerSsksRolesAll(): Promise<RoleItem[]> {
+  return fetchServerSsksPaginated<RoleItem>(
+    (limit, offset) => `/ssks/roles/?limit=${limit}&offset=${offset}`,
+    (role) => role.role_id,
+  );
+}
+
+// Fetches all canonical skills during SSR by paginating in 500-record batches.
+export async function fetchServerSsksSkillsAll(): Promise<SkillItem[]> {
+  return fetchServerSsksPaginated<SkillItem>(
+    (limit, offset) => `/ssks/skills/?limit=${limit}&offset=${offset}`,
+    (skill) => skill.skill_id,
+  );
+}
+
+// Fetches all skill relationships during SSR by paginating in 500-record batches.
+export async function fetchServerSsksRelationshipsAll(): Promise<SkillRelationshipItem[]> {
+  return fetchServerSsksPaginated<SkillRelationshipItem>(
+    (limit, offset) => `/ssks/relationships?limit=${limit}&offset=${offset}`,
+    (rel) => rel.relationship_id,
+  );
 }

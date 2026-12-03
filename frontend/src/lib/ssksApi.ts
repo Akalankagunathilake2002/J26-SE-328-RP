@@ -378,7 +378,7 @@ export async function fetchSsksDomains(params?: { status?: string }): Promise<Do
 export async function createSsksDomain(payload: CreateDomainPayload): Promise<DomainItem> {
   const { domain_id, ...domainData } = payload;
   const bodyData = domain_id && domain_id.trim() ? { ...domainData, domain_id: domain_id.trim() } : domainData;
-  const res = await safeFetch(`${API_BASE}/ssks/domains/`, {
+  const res = await safeFetch(resolveSsksUrl("/ssks/domains/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyData),
