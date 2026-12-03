@@ -10,7 +10,7 @@ import {
   fetchServerSsksCandidateEntities,
   fetchServerSsksCandidateRelationships,
   fetchServerSsksDomains,
-  fetchServerSsksSkillsBatch,
+  fetchServerSsksSkillsAll,
   fetchServerSsksSources,
 } from "@/lib/ssksServer";
 import { AdminCandidatesView } from "@/components/admin/AdminCandidatesView";
@@ -41,7 +41,7 @@ export default async function AdminCandidatesPage({
 
   const [relRes, skillsRes, entRes, domRes, srcRes] = await Promise.allSettled([
     fetchServerSsksCandidateRelationships({ limit: 500 }),
-    fetchServerSsksSkillsBatch(500),
+    fetchServerSsksSkillsAll(),
     fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: 25, offset: 0 }),
     fetchServerSsksDomains("ACTIVE"),
     fetchServerSsksSources(),
