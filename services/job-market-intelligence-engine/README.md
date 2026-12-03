@@ -53,7 +53,7 @@ job-market-intelligence-engine/
 │   ├── role_taxonomy.yaml   job titles → roles and seniority (editable)
 │   └── skills_lexicon.yaml  skills with their aliases (editable)
 ├── scripts/sync.sh          sync with a log file
-├── tests/                   176 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
+├── tests/                   251 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -135,6 +135,8 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
 | `SKILLBRIDGE_NER_MODEL` | the model folder, for `ner` and `both` (needs `pip install -e ".[ner]"` and Python 3.12) |
 | `SKILLBRIDGE_SSKS_URL` | the Shared Skill Knowledge Service, e.g. `http://localhost:8080/ssks`. Not set: no SSKS IDs. |
 | `SKILLBRIDGE_SSKS_SERVICE_KEY` | SSKS's internal service key (its `INTERNAL_SERVICE_KEY`), sent as `X-Internal-Service-Key`. SSKS refuses services without it (401), so skills then get no SSKS IDs. In Docker it comes from `SSKS_INTERNAL_SERVICE_KEY` in `infrastructure/.env` (any random value of 32+ characters; the Neon override gives the same value to SSKS and C01). |
+| `SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES` | `true` (default) or `false`: whether C01 proposes the skills and roles SSKS doesn't know as candidates (see [SSKS candidates](#ssks-candidates)). In Docker: `C01_SSKS_SUBMIT_CANDIDATES` in `infrastructure/.env`. |
+| `SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS` | a skill or role from the ads is proposed once it is in this many active ads (default 2) |
 
 - With SSKS, every skill mention is normalized (`POST /ssks/normalize/skills`, cached in
   `processed/ssks_cache.json`) and stored with its raw text, SSKS ID and match type (exact, alias,
@@ -142,8 +144,44 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
 - `lexicon` counts skills as before and adds their SSKS IDs. `ner` counts only skills SSKS matches
   exactly or through a verified alias; the rest are listed as **unverified** (visible, not counted).
 - If SSKS is down, mentions stay "pending" and collection continues; they are looked up on the next run.
-- `python -m app.processing.ssks_candidates` lists skills SSKS doesn't know (unmatched, seen in 2+
-  ads) in `processed/ssks_candidates.csv`. Nothing is sent without `--submit`.
+  SSKS is asked 3 times (1 s and 2 s apart) before C01 gives up for that run; a wrong or missing key (401/403)
+  is not retried, and the log names the setting to fix.
+- Job roles are normalized too (`POST /ssks/normalize/roles`), without their seniority (see below).
+- Skills and roles SSKS doesn't know are proposed to it as candidates: see [SSKS candidates](#ssks-candidates).
+
+### SSKS candidates
+
+C01 proposes the skills and roles SSKS doesn't know (`POST /ssks/candidates/entities`) and follows what SSKS's
+admins decide. The code is `app/processing/ssks_candidates.py` (the rules are at its top) and
+`app/database/candidates.py`; C01 keeps its record in the table `job_market.ssks_candidates`
+(`infrastructure/neon/migrations/2026-12-03-c01-ssks-candidates.sql`).
+
+- **What is proposed** (after each sync, before the role profiles are published): lexicon skills (not
+  qualifications) without an SSKS id, and job roles without one, each in at least 2 active ads; and the unknown
+  role and skills of every live job of a verified company (right after it is saved or the company is verified,
+  in the background). Vague roles that only name a level ("Executive", "Assistant Manager") are never proposed.
+  A role is the taxonomy's name, or the title without seniority, a place or team after " - " and notes in
+  brackets: "Senior Compliance Officer - Head Office" → "Compliance Officer".
+- **What is sent with it:** `source_component` `C01`, `submission_method` `SERVICE`, `source_reference`
+  (`job_market.job_ads` or `job_market.company_vacancies:<id>`), the ads (`topjobs:123, …`) or the job as
+  `evidence_reference`, a one-line `submission_context` (how many ads, sectors, roles or titles) and SSKS's own
+  answer as `normalization_context` (a fuzzy suggestion is sent along, never used by C01 as a match).
+- **SSKS's answers:** a new candidate or one already waiting (409 `PENDING_CANDIDATE_EXISTS`): C01 keeps its
+  candidate id, and profiles use it (mapping `CANDIDATE`). Already approved, or a name SSKS already knows (409
+  `APPROVED_CANDIDATE_EXISTS`, `CANONICAL_ENTITY_EXISTS`, `VERIFIED_ALIAS_EXISTS`): C01 uses the canonical id
+  at once. Invalid name (422): kept as `INVALID`, never sent again. SSKS down: kept as `UNSENT`, sent later.
+- **Reconciliation** (every hour in the `job-market-sync` container, or by hand): sends what is `UNSENT`, then
+  asks SSKS about every waiting candidate (`POST /ssks/candidates/entities/status`, 500 per request). Approved
+  (new or mapped to an existing entry): C01 keeps the `SK-`/`RL-` id next to the candidate id. Rejected: marked
+  `REJECTED`, no id, never proposed again. SSKS no longer knows it: proposed again. When anything changed, the
+  role profiles are published again and company job profiles get a new version, so C03 sees the new ids.
+  RabbitMQ events from SSKS can replace this polling later.
+
+```bash
+python -m app.processing.ssks_candidates               # C01's candidates and their status
+python -m app.processing.ssks_candidates --dry-run     # what C01 would propose now (asks SSKS, sends nothing)
+python -m app.processing.ssks_candidates --reconcile   # send queued names, read SSKS's decisions, republish
+```
 
 The NER models, their training and the evaluation are in [`ml/c01-skill-ner/`](../../ml/c01-skill-ner/README.md).
 Measured so far ([evaluation report](../../ml/c01-skill-ner/reports/evaluation.md)):
@@ -167,11 +205,14 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
 `requirement_evidence`. By hand: `python -m app.database.role_profiles`. The rules are at the top of
 `app/database/role_profiles.py`; in short:
 
-- Only roles with an `ssks_role_id` in `config/role_taxonomy.yaml` are published (the contract needs
-  a role id). Career level comes from the title's seniority.
+- Only roles with an SSKS role id or candidate id are published (the contract needs one): `ssks_role_id`
+  in `config/role_taxonomy.yaml`, else SSKS's match of the role name, else an approved candidate (VERIFIED),
+  else a candidate waiting for review (CANDIDATE). Career level comes from the title's seniority.
 - `demand_weight` = ads asking for the skill ÷ ads with readable text for that role and level.
-  Skills get an SSKS id from the lexicon or an exact/alias SSKS match (`SKILLBRIDGE_SSKS_URL`);
-  otherwise they are UNMAPPED. Proficiency is never invented.
+  Skills get an SSKS id from the lexicon, an exact/alias SSKS match or an approved candidate, else a
+  candidate id (CANDIDATE); otherwise they are UNMAPPED. Proficiency is never invented.
+- When SSKS approves a candidate, the next publish writes a new version with the canonical id; the
+  profiles written under a role's candidate id are archived.
 - Degrees go to education (`SLQF_1`…`SLQF_12`), professional qualifications and licences to
   certifications, "2–3 years" to experience (median of the minimums).
 - Fewer than 3 readable ads: DRAFT. Versions are immutable; a new one is written only when the
@@ -232,8 +273,9 @@ pages are `/company/*`, `/admin/companies` and `/jobs` (tabs All jobs and My app
 1. A company account (Auth Service `account_type: company`, role `hr`) adds its company: `PENDING`.
 2. It posts a job. `POST /jobs/company/skills` finds the skills, education, minimum years and certificates
    in the description with the same lexicon as Market Pulse; the company marks each skill Required or Preferred.
-   The skills are the vacancy's `VACANCY` role profile (`demand_weight` 1.0 Required, 0.5 Preferred, the
-   lexicon's SSKS ids), so C03 can use it later. Each save writes a new profile version (v1, v2 …).
+   The skills are the vacancy's `VACANCY` role profile (`demand_weight` 1.0 Required, 0.5 Preferred), so C03
+   can use it later. Each save writes a new profile version (v1, v2 …). The job's role and skills get SSKS ids
+   (or candidate ids) like the role profiles; a new version is written when they change.
 3. An admin verifies the company (`/admin/companies`). A job is live when it is published, its company is
    verified and its closing date hasn't passed.
 4. A student applies: phone, education, an optional note, a PDF CV (up to 2 MB) and consent. The company sees
@@ -281,8 +323,8 @@ By sector: IT 73, HR 50, Management 69, Agriculture 35 (an ad can be in more tha
   daily syncs first.
 - **Data improvements:** filter the non-agriculture ads out of topjobs' Agriculture category
   (already flagged) and tune the skill list on the larger sample.
-- **SSKS:** the SSKS seed has to be loaded in Docker before skills can be linked there, and new
-  skills are proposed as candidates only after the SSKS owner agrees.
+- **SSKS:** C01 proposes its unknown skills and roles automatically (see [SSKS candidates](#ssks-candidates));
+  run `--dry-run` first and agree the list with the SSKS owner.
 - **Flyer storage:** flyers take about 1.2 MB each (224 MB for the first 184), and the daily sync
   keeps adding them. Decide whether to keep the flyers of expired ads.
 

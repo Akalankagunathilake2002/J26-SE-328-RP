@@ -8,14 +8,21 @@ role_profile_experience, role_profile_certifications and requirement_evidence. E
 after loading the ads.
 
 Rules (agreed in the contract unless marked "C01 choice"):
-- One ROLE profile per role and career level. Only roles with an SSKS role id (`ssks_role_id` in
-  config/role_taxonomy.yaml) are published: the contract needs a canonical or candidate role id.
+- One ROLE profile per role and career level. A role is the taxonomy's name, or for other titles the title
+  without seniority, place and notes in brackets (`base_role`). Only roles with an SSKS id are published: the
+  contract needs a canonical or candidate role id. In order: `ssks_role_id` set by hand in
+  config/role_taxonomy.yaml, SSKS's match of the name (POST /normalize/roles), a candidate SSKS approved, or a
+  candidate waiting for review (mapping CANDIDATE, with SSKS's candidate id).
 - Career level from the title's seniority (C01 choice): Trainee / Intern → INTERN, Assistant / Junior →
   JUNIOR, Executive / Officer → MID_LEVEL, Senior / Lead → SENIOR, Manager / Head → LEAD.
 - A skill's demand_weight = demand_frequency = ads asking for it ÷ ads with readable text, for that
   role and level. Required proficiency stays NULL: the ads don't state it reliably.
 - Skill ids: the lexicon's own id, or the SSKS match of the skill's name or verified alias (exact or
-  alias only). No match: UNMAPPED, which C03 never treats as a canonical skill.
+  alias only), or a candidate SSKS approved; else a candidate waiting for review (CANDIDATE). Nothing:
+  UNMAPPED, which C03 never treats as a canonical skill.
+- Before publishing, skills and roles without an id are proposed to SSKS as candidates
+  (app/processing/ssks_candidates.py). When SSKS approves one, the next publish writes a new version with the
+  canonical id; profiles written under a role's candidate id are then archived.
 - Qualifications are not skills: degrees go to role_profile_education (SLQF levels, C01 choice of codes
   SLQF_1…SLQF_12), professional qualifications and licences to role_profile_certifications.
 - Experience: the minimum years each ad states ("2–3 years" → 2); the profile keeps their median.
@@ -42,6 +49,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.collectors.base import utc_now
 from app.collectors.config import load_settings, load_sites
+from app.database.candidates import ROLE, SKILL, UNMAPPED, Known, Mapping, resolve, verified
 from app.database.contract import (
     metadata,
     requirement_evidence,
@@ -52,8 +60,11 @@ from app.database.contract import (
     role_profiles,
 )
 from app.database.market_pulse import load_analysed
-from app.processing.roles import RoleTaxonomy
+from app.integrations.ssks import SSKSClient, SSKSMatch, normalize_key
+from app.integrations.ssks import PENDING as NOT_LOOKED_UP
+from app.processing.roles import RoleTaxonomy, base_role
 from app.processing.skills import VERIFIED_CATEGORY, AnalysedAd, SkillLexicon, _lexicon_ids
+from app.processing.ssks_candidates import role_proposals, skill_proposals, submit_proposals
 
 log = logging.getLogger(__name__)
 
@@ -94,16 +105,28 @@ class PublishResult:
     requirements: int = 0
     unmapped_roles: Counter = field(default_factory=Counter)  # role → ads, roles without an SSKS id
     skills_without_id: int = 0  # requirements written as UNMAPPED
+    skills_as_candidates: int = 0  # requirements written with an SSKS candidate id
+    candidate_roles: int = 0  # new versions written under an SSKS candidate role id
+    candidates: Counter = field(default_factory=Counter)  # proposals sent to SSKS: outcome → count
 
 
 @dataclass
 class Profile:
     role: str
-    role_id: str
+    mapping: Mapping  # VERIFIED (a canonical role id) or CANDIDATE (an SSKS candidate id)
     career_level: str
     items: list[AnalysedAd]
     version: str
-    lexicon_ids: dict[str, tuple[str, ...]]
+    skill_map: dict[str, Mapping]  # skill name → its SSKS id or candidate id
+    replaces: uuid.UUID | None = None  # the role's approved candidate id: profiles under it are archived
+
+    @property
+    def role_id(self) -> str | None:
+        return self.mapping.canonical_id
+
+    @property
+    def candidate_role_id(self) -> uuid.UUID | None:
+        return self.mapping.candidate_id
 
     @property
     def with_text(self) -> list[AnalysedAd]:
@@ -127,12 +150,13 @@ class Profile:
         n = len(self.with_text)
         rows = []
         for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
-            ids = self.lexicon_ids.get(name, ())
+            mapping = self.skill_map.get(name, UNMAPPED)
             share = round(count / n, 4)
             rows.append({
                 "standard_name": name,
-                "skill_id": sorted(ids)[0] if ids else None,
-                "mapping_status": "VERIFIED" if ids else "UNMAPPED",
+                "skill_id": mapping.canonical_id,
+                "candidate_skill_id": mapping.candidate_id,
+                "mapping_status": mapping.status,
                 "skill_type": SKILL_TYPE.get(categories[name], "TECHNICAL"),
                 "primary_observed_term": terms[name].most_common(1)[0][0] if terms[name] else None,
                 "observed_terms": [t for t, _ in terms[name].most_common(10)],
@@ -167,7 +191,8 @@ class Profile:
 
     def fingerprint(self) -> tuple:
         """What makes two versions the same: the counts and the requirements."""
-        reqs = tuple((r["standard_name"], r["job_ads_containing_skill"], r["skill_id"]) for r in self.requirements())
+        reqs = tuple((r["standard_name"], r["job_ads_containing_skill"], r["skill_id"], r["candidate_skill_id"])
+                     for r in self.requirements())
         education, certifications = self.qualifications()
         return (len(self.items), len(self.with_text), reqs,
                 tuple(sorted((e["qualification_level"], e["job_ads_count"]) for e in education)),
@@ -175,20 +200,69 @@ class Profile:
                 tuple(sorted((self.experience() or {}).items())))
 
 
+def role_name(item: AnalysedAd) -> str:
+    """The role of an ad: the taxonomy's name, or the title without seniority, place and brackets."""
+    return item.role.role if item.role.mapped else base_role(item.role.role)
+
+
+def role_groups(analysed: list[AnalysedAd]) -> dict[str, list[AnalysedAd]]:
+    """The ads of each role; names that differ only in case or spacing are one role (its most used spelling)."""
+    groups: dict[str, list[AnalysedAd]] = defaultdict(list)
+    spellings: dict[str, Counter] = defaultdict(Counter)
+    for item in analysed:
+        name = role_name(item)
+        groups[normalize_key(name)].append(item)
+        spellings[normalize_key(name)][name] += 1
+    return {spellings[key].most_common(1)[0][0]: items for key, items in groups.items()}
+
+
+def role_mappings(names, taxonomy: RoleTaxonomy, matches: dict[str, SSKSMatch], known: Known) -> dict[str, Mapping]:
+    """Each role's SSKS id: set by hand in the taxonomy, SSKS's match, or C01's candidate record."""
+    by_hand = {normalize_key(role.name): role.ssks_role_id for role in taxonomy.roles if role.ssks_role_id}
+    mappings = {}
+    for name in names:
+        hand, match = by_hand.get(normalize_key(name)), matches.get(name, NOT_LOOKED_UP)
+        if hand and match.counted and match.ssk_id != hand:
+            log.warning("role %r: SSKS matches %s, the taxonomy says %s (the taxonomy's id is used)",
+                        name, match.ssk_id, hand)
+        mappings[name] = resolve([hand] if hand else [match.ssk_id] if match.counted else [], known, ROLE, name)
+    return mappings
+
+
+def skill_mappings(analysed: list[AnalysedAd], lexicon_ids: dict[str, tuple[str, ...]], known: Known) -> dict[str, Mapping]:
+    """Each counted skill's SSKS id: the lexicon's (by hand or SSKS's match), the one stored with the ad, or
+    C01's candidate record."""
+    mappings: dict[str, Mapping] = {}
+    for item in analysed:
+        for skill in item.skills:
+            if skill.name not in mappings:
+                ids = lexicon_ids.get(skill.name) or skill.ssk_ids
+                mappings[skill.name] = resolve(ids, known, SKILL, skill.name)
+    return mappings
+
+
 def build_profiles(
     analysed: list[AnalysedAd], taxonomy: RoleTaxonomy, version: str, lexicon_ids: dict[str, tuple[str, ...]],
+    role_matches: dict[str, SSKSMatch] | None = None, known: Known | None = None,
 ) -> tuple[list[Profile], Counter]:
-    """One profile per (role with an SSKS id, career level). Also the ads of roles without an id."""
-    ids = {role.name: role.ssks_role_id for role in taxonomy.roles if role.ssks_role_id}
+    """One profile per (role with an SSKS id or candidate id, career level). Also the ads of roles without one."""
+    known = known or Known(available=False)
+    by_role = role_groups(analysed)
+    mappings = role_mappings(by_role, taxonomy, role_matches or {}, known)
+    skill_map = skill_mappings(analysed, lexicon_ids, known)
     groups: dict[tuple[str, str], list[AnalysedAd]] = defaultdict(list)
     unmapped: Counter = Counter()
-    for item in analysed:
-        if item.role.role not in ids:
-            unmapped[item.role.role] += 1
+    for role, items in by_role.items():
+        if mappings[role].status == UNMAPPED.status:
+            unmapped[role] += len(items)
             continue
-        groups[(item.role.role, CAREER_LEVEL.get(item.role.seniority, "MID_LEVEL"))].append(item)
-    profiles = [Profile(role, ids[role], level, items, version, lexicon_ids)
-                for (role, level), items in sorted(groups.items())]
+        for item in items:
+            groups[(role, CAREER_LEVEL.get(item.role.seniority, "MID_LEVEL"))].append(item)
+    profiles = [
+        Profile(role, mappings[role], level, items, version, skill_map,
+                known.approved_candidate(ROLE, role) if mappings[role].status == "VERIFIED" else None)
+        for (role, level), items in sorted(groups.items())
+    ]
     return profiles, unmapped
 
 
@@ -197,9 +271,7 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
     for profile in profiles:
         latest = conn.execute(
             select(role_profiles.c.profile_id, role_profiles.c.profile_version)
-            .where(role_profiles.c.profile_type == "ROLE", role_profiles.c.role_id == profile.role_id,
-                   role_profiles.c.career_level == profile.career_level)
-            .order_by(role_profiles.c.created_at.desc()).limit(1)
+            .where(_same_role(profile)).order_by(role_profiles.c.created_at.desc()).limit(1)
         ).first()
         if latest is not None and _stored_fingerprint(conn, latest.profile_id) == profile.fingerprint():
             result.unchanged += 1
@@ -209,12 +281,19 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
         if status == "PUBLISHED":
             result.archived += conn.execute(
                 update(role_profiles)
-                .where(role_profiles.c.profile_type == "ROLE", role_profiles.c.role_id == profile.role_id,
+                .where(_same_role(profile), role_profiles.c.profile_status == "PUBLISHED")
+                .values(profile_status="ARCHIVED")
+            ).rowcount
+        if profile.replaces is not None:  # the candidate was approved: its profiles give way to this one
+            result.archived += conn.execute(
+                update(role_profiles)
+                .where(role_profiles.c.profile_type == "ROLE", role_profiles.c.candidate_role_id == profile.replaces,
                        role_profiles.c.career_level == profile.career_level,
-                       role_profiles.c.profile_status == "PUBLISHED")
+                       role_profiles.c.profile_status != "ARCHIVED")
                 .values(profile_status="ARCHIVED")
             ).rowcount
         _insert(conn, profile, version, status, now, result)
+        result.candidate_roles += profile.mapping.status == "CANDIDATE"
         if status == "PUBLISHED":
             result.published += 1
         else:
@@ -229,9 +308,9 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
     profile_id = uuid.uuid4()
     conn.execute(role_profiles.insert().values(
         profile_id=profile_id, profile_type="ROLE", vacancy_id=None, role_id=profile.role_id,
-        candidate_role_id=None, primary_observed_title=profile.role,
+        candidate_role_id=profile.candidate_role_id, primary_observed_title=profile.role,
         observed_titles=sorted({item.ad.job_title for item in items if item.ad.job_title})[:50],
-        mapping_status="VERIFIED", profile_status=status, profile_version=version,
+        mapping_status=profile.mapping.status, profile_status=status, profile_version=version,
         career_level=profile.career_level, domain_id=None,
         sector=sectors.most_common(1)[0][0] if sectors else None,
         job_posting_count=len(items), ads_with_text=len(profile.with_text),
@@ -242,11 +321,12 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
         requirement_id = uuid.uuid4()
         evidence = req.pop("evidence")
         conn.execute(role_profile_requirements.insert().values(
-            requirement_id=requirement_id, profile_id=profile_id, candidate_skill_id=None, importance=None,
+            requirement_id=requirement_id, profile_id=profile_id, importance=None,
             required_proficiency_level=None, required_proficiency_score=None, **req,
         ))
         result.requirements += 1
-        result.skills_without_id += req["skill_id"] is None
+        result.skills_without_id += req["mapping_status"] == "UNMAPPED"
+        result.skills_as_candidates += req["mapping_status"] == "CANDIDATE"
         if evidence:
             conn.execute(requirement_evidence.insert(), [
                 {"requirement_id": requirement_id, "site": site, "job_id": job_id, "text_excerpt": text}
@@ -270,9 +350,9 @@ def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
     p = conn.execute(select(role_profiles.c.job_posting_count, role_profiles.c.ads_with_text)
                      .where(role_profiles.c.profile_id == profile_id)).one()
     r = role_profile_requirements.c
-    reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id)
+    reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id, r.candidate_skill_id)
                         .where(r.profile_id == profile_id)).all()
-    reqs = tuple(sorted(((n, c, s) for n, c, s in reqs), key=lambda x: (-x[1], x[0])))
+    reqs = tuple(sorted(((n, c, s, k) for n, c, s, k in reqs), key=lambda x: (-x[1], x[0])))
     e = role_profile_education.c
     education = tuple(sorted(conn.execute(select(e.qualification_level, e.job_ads_count)
                                           .where(e.profile_id == profile_id)).all()))
@@ -288,11 +368,7 @@ def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
 
 def _free_version(conn: Connection, profile: Profile) -> str:
     """The sync date, or date.2, date.3 … if that version of this role and level exists already."""
-    taken = set(conn.execute(
-        select(role_profiles.c.profile_version)
-        .where(role_profiles.c.profile_type == "ROLE", role_profiles.c.role_id == profile.role_id,
-               role_profiles.c.career_level == profile.career_level)
-    ).scalars())
+    taken = set(conn.execute(select(role_profiles.c.profile_version).where(_same_role(profile))).scalars())
     version, n = profile.version, 1
     while version in taken:
         n += 1
@@ -300,22 +376,65 @@ def _free_version(conn: Connection, profile: Profile) -> str:
     return version
 
 
+def _same_role(profile: Profile):
+    """The ROLE profiles of the same role (by its canonical or candidate id) and career level."""
+    c = role_profiles.c
+    target = (c.role_id == profile.role_id) if profile.mapping.status == "VERIFIED" else (
+        c.candidate_role_id == profile.candidate_role_id)
+    return (c.profile_type == "ROLE") & target & (c.career_level == profile.career_level)
+
+
 def _date(value: str | None) -> date | None:
     return datetime.fromisoformat(value).date() if value else None
 
 
-def lexicon_skill_ids(lexicon: SkillLexicon, ssks_url: str | None, cache_dir=None) -> dict[str, tuple[str, ...]]:
-    """SSKS ids of each lexicon skill: set by hand in the lexicon, or the SSKS match of its name or a
-    verified alias. Without SSKS only the hand-set ids."""
+def lexicon_links(lexicon: SkillLexicon, client: SSKSClient | None) -> tuple[dict[str, tuple[str, ...]], dict]:
+    """SSKS ids of each lexicon skill (set by hand in the lexicon, or the SSKS match of its name or a verified
+    alias), and SSKS's answer for every name and alias. Without SSKS only the hand-set ids."""
     matches = {}
-    if ssks_url:
-        from app.integrations.ssks import SSKSClient
-
-        client = SSKSClient(ssks_url, cache_path=(cache_dir / "ssks_cache.json") if cache_dir else None)
+    if client is not None:
         matches = client.lookup([n for skill in lexicon.skills for n in (skill.name, *skill.aliases)])
         if client.reachable is False:
-            log.warning("SSKS not reachable: skills without a hand-set id are published as UNMAPPED")
-    return {skill.name: _lexicon_ids(skill, matches) for skill in lexicon.skills}
+            log.warning("SSKS not reachable: skills without a hand-set id or candidate are published as UNMAPPED")
+    return {skill.name: _lexicon_ids(skill, matches) for skill in lexicon.skills}, matches
+
+
+def lexicon_skill_ids(lexicon: SkillLexicon, ssks_url: str | None = None, cache_dir=None,
+                      client: SSKSClient | None = None) -> dict[str, tuple[str, ...]]:
+    if client is None and ssks_url:
+        client = SSKSClient(ssks_url, cache_path=(cache_dir / "ssks_cache.json") if cache_dir else None)
+    return lexicon_links(lexicon, client)[0]
+
+
+@dataclass
+class Inputs:
+    """The active ads and their SSKS answers, as publishing and proposing need them."""
+
+    analysed: list[AnalysedAd]
+    version: str  # the date of the newest sync
+    lexicon_ids: dict[str, tuple[str, ...]]
+    lexicon_matches: dict[str, SSKSMatch]
+    groups: dict[str, list[AnalysedAd]]  # role → its ads
+    role_matches: dict[str, SSKSMatch]
+
+
+def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None, lexicon: SkillLexicon) -> Inputs | None:
+    loaded = load_analysed(engine, sites, False, lexicon)
+    if loaded is None:
+        return None
+    analysed, last_sync, loaded_at = loaded
+    newest = max((t for t in last_sync.values() if t), default=None) or loaded_at or utc_now()
+    lexicon_ids, lexicon_matches = lexicon_links(lexicon, client)
+    groups = role_groups(analysed)
+    role_matches = client.lookup_roles(list(groups)) if client else {}
+    return Inputs(analysed, newest[:10], lexicon_ids, lexicon_matches, groups, role_matches)
+
+
+def ad_proposals(inputs: Inputs, taxonomy: RoleTaxonomy, lexicon: SkillLexicon, known: Known, min_ads: int) -> list:
+    """The skills and roles of the ads to propose to SSKS (app/processing/ssks_candidates.py)."""
+    mappings = role_mappings(inputs.groups, taxonomy, inputs.role_matches, known)
+    return (skill_proposals(inputs.analysed, lexicon, inputs.lexicon_ids, inputs.lexicon_matches, min_ads)
+            + role_proposals(inputs.groups, mappings, inputs.role_matches, min_ads))
 
 
 def publish_role_profiles(
@@ -326,27 +445,48 @@ def publish_role_profiles(
     taxonomy: RoleTaxonomy | None = None,
     lexicon: SkillLexicon | None = None,
     now: datetime | None = None,
+    client: SSKSClient | None = None,
+    submit: bool | None = None,
+    min_ads: int | None = None,
 ) -> PublishResult:
+    """Publish the role profiles. With SSKS (``ssks_url`` or ``client``), roles are looked up in SSKS and the
+    skills and roles it doesn't know are proposed first (``submit``, default SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES;
+    ``min_ads``, default SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS)."""
+    settings = load_settings()
+    submit = settings.ssks_submit_candidates if submit is None else submit
+    min_ads = min_ads or settings.ssks_candidate_min_ads
     lexicon = lexicon or SkillLexicon.load()
-    loaded = load_analysed(engine, sites, False, lexicon)
-    if loaded is None:
+    taxonomy = taxonomy or RoleTaxonomy.load()
+    now = now or datetime.now(timezone.utc)
+    if client is None and ssks_url:
+        client = SSKSClient(ssks_url, cache_path=(cache_dir / "ssks_cache.json") if cache_dir else None)
+    inputs = read_inputs(engine, sites, client, lexicon)
+    if inputs is None:
         return PublishResult()
-    analysed, last_sync, loaded_at = loaded
-    newest = max((t for t in last_sync.values() if t), default=None) or loaded_at or utc_now()
-    profiles, unmapped = build_profiles(analysed, taxonomy or RoleTaxonomy.load(), newest[:10],
-                                        lexicon_skill_ids(lexicon, ssks_url, cache_dir))
+    known = Known.load_from(engine)
+    sent: Counter = Counter()
+    if client is not None and submit:
+        sent = submit_proposals(engine, client, ad_proposals(inputs, taxonomy, lexicon, known, min_ads), known, now)
+        if sent:
+            known = Known.load_from(engine)
+    profiles, unmapped = build_profiles(inputs.analysed, taxonomy, inputs.version, inputs.lexicon_ids,
+                                        inputs.role_matches, known)
     with engine.begin() as conn:
-        result = publish(conn, profiles, now or datetime.now(timezone.utc))
+        result = publish(conn, profiles, now)
     result.unmapped_roles = unmapped
+    result.candidates = sent
     return result
 
 
 def summary(result: PublishResult) -> str:
     skipped = sum(result.unmapped_roles.values())
+    sent = ", ".join(f"{n} {outcome}" for outcome, n in sorted(result.candidates.items()))
     return (f"role profiles: {result.published} published, {result.drafts} draft, {result.unchanged} unchanged, "
-            f"{result.archived} archived; {result.requirements} requirements written "
-            f"({result.skills_without_id} without an SSKS skill id); {skipped} ads of "
-            f"{len(result.unmapped_roles)} roles skipped (no SSKS role id)")
+            f"{result.archived} archived ({result.candidate_roles} new under an SSKS candidate role id); "
+            f"{result.requirements} requirements written ({result.skills_without_id} without an SSKS skill id, "
+            f"{result.skills_as_candidates} with a candidate id); {skipped} ads of "
+            f"{len(result.unmapped_roles)} roles skipped (no SSKS role id)"
+            + (f"; SSKS candidates sent: {sent}" if sent else ""))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

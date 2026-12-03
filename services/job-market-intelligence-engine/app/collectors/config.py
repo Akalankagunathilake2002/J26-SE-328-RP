@@ -10,6 +10,9 @@ Environment variables (or a git-ignored ``.env`` file in the service folder):
   Not set: skills are not linked to SSKS IDs.
 - ``SKILLBRIDGE_SSKS_SERVICE_KEY``: SSKS's internal service key (its ``INTERNAL_SERVICE_KEY``). SSKS only answers
   services that send it (header ``X-Internal-Service-Key``); without it SSKS refuses C01's lookups with 401.
+- ``SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES``: ``true`` (default) or ``false``. Whether C01 proposes the skills and
+  roles SSKS doesn't know as candidates (see app/processing/ssks_candidates.py).
+- ``SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS``: a skill or role is proposed once it is in this many ads (default 2).
 - ``SKILLBRIDGE_DATABASE_URL``: PostgreSQL to load the ads into (see app/database/loader.py).
   Not set: data stays in files only.
 - ``SKILLBRIDGE_AUTH_URL``: the Auth Service, e.g. http://auth-service:8006/auth. Company job posts
@@ -43,6 +46,8 @@ class Settings:
     ner_model: Path | None = None
     ssks_url: str | None = None
     ssks_service_key: str | None = None
+    ssks_submit_candidates: bool = True
+    ssks_candidate_min_ads: int = 2
     database_url: str | None = None
     auth_url: str | None = None
 
@@ -61,9 +66,33 @@ def load_settings(env: Mapping[str, str] | None = None, env_file: Path = DEFAULT
         ner_model=Path(ner_model) if ner_model else None,
         ssks_url=values.get("SKILLBRIDGE_SSKS_URL") or None,
         ssks_service_key=(values.get("SKILLBRIDGE_SSKS_SERVICE_KEY") or "").strip() or None,
+        ssks_submit_candidates=_flag(values.get("SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES"), True,
+                                     "SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES"),
+        ssks_candidate_min_ads=_positive(values.get("SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS"), 2,
+                                         "SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS"),
         database_url=values.get("SKILLBRIDGE_DATABASE_URL") or None,
         auth_url=(values.get("SKILLBRIDGE_AUTH_URL") or "").rstrip("/") or None,
     )
+
+
+def _flag(value: str | None, default: bool, name: str) -> bool:
+    value = (value or "").strip().lower()
+    if not value:
+        return default
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be true or false, not {value!r}")
+
+
+def _positive(value: str | None, default: int, name: str) -> int:
+    value = (value or "").strip()
+    if not value:
+        return default
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1, not {value!r}")
+    return int(value)
 
 
 def read_env_file(path: Path) -> dict[str, str]:

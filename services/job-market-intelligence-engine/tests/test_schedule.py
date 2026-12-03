@@ -134,3 +134,34 @@ def test_a_run_while_another_is_running_changes_nothing(tmp_path, capsys):
     assert run_main(["--site", "topjobs", "--reparse", "--no-ocr"], settings=Settings(tmp_path, None)) == 1
     assert "another run is using" in capsys.readouterr().err
     assert not (tmp_path / "processed").exists()
+
+
+# --- SSKS candidates, reconciled every hour ---------------------------------------------------------------
+
+
+def test_candidates_are_reconciled_only_with_a_database_and_ssks(tmp_path, monkeypatch):
+    from app.processing import ssks_candidates
+
+    calls = []
+    monkeypatch.setattr(ssks_candidates, "sync", lambda settings: calls.append(settings) or ssks_candidates.SyncResult(
+        ssks_candidates.ReconcileResult()))
+    plain = Settings(data_dir=tmp_path, contact=None)
+
+    assert schedule.reconcile_candidates(plain) is False
+    assert schedule.reconcile_candidates(Settings(data_dir=tmp_path, contact=None, database_url="postgresql://x",
+                                                  ssks_url="http://ssks.test/ssks")) is True
+    assert len(calls) == 1
+
+
+def test_a_database_error_never_stops_the_schedule(tmp_path, monkeypatch, caplog):
+    from sqlalchemy.exc import OperationalError
+
+    from app.processing import ssks_candidates
+
+    def broken(settings):
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(ssks_candidates, "sync", broken)
+    settings = Settings(data_dir=tmp_path, contact=None, database_url="postgresql://x", ssks_url="http://ssks.test/ssks")
+    assert schedule.reconcile_candidates(settings) is False
+    assert "trying again in an hour" in caplog.text

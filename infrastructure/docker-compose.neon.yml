@@ -44,19 +44,24 @@ services:
       POSTGRES_SSL: require
 
   # C01 Market Pulse: built from the job_market tables (falls back to skill_profile.json if Neon is down).
-  # Company job posts and applications live in the same schema; SSKS gives a post's skills their canonical ids.
+  # Company job posts and applications live in the same schema; SSKS gives a post's role and skills their
+  # canonical ids, and a live post's unknown ones are proposed to SSKS as candidates.
   job-market-intelligence-engine:
     environment:
       SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
       # The same key SSKS gets above: SSKS answers C01's skill lookups only with it (X-Internal-Service-Key)
       SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+      # false: C01 stops proposing unknown skills and roles to SSKS (decisions are still read)
+      SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES: ${C01_SSKS_SUBMIT_CANDIDATES:-true}
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
 
   # C01's sync still runs only with: --profile job-market-sync
   # After loading the ads it publishes the role profiles C03 reads (app/database/role_profiles.py);
-  # SSKS gives the skills their canonical ids (it needs SSKS's internal service key).
+  # SSKS gives the skills and roles their canonical ids (it needs SSKS's internal service key), and the
+  # unknown ones are proposed to SSKS. Every hour it reads SSKS's decisions on them (ssks_candidates.py).
   job-market-sync:
     environment:
       SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
       SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+      SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES: ${C01_SSKS_SUBMIT_CANDIDATES:-true}
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require

@@ -23,6 +23,8 @@ Students (any logged-in user; applying needs role user)
     DELETE /jobs/applications/{id}                     withdraw (deletes the application and its CV)
 
 Needs SKILLBRIDGE_DATABASE_URL (the job_market tables) and SKILLBRIDGE_AUTH_URL; without them these answer 503.
+After a job is saved or published, or its company verified, its unknown role and skills are proposed to SSKS in
+the background (store.after_vacancy_change), so the answer never waits for SSKS's review queue.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from datetime import date, datetime
 from pathlib import PurePath
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Connection, Engine
@@ -367,12 +369,14 @@ def my_vacancies(caller: Caller = Depends(current_caller)) -> list[dict]:
 
 
 @router.post("/company/vacancies", response_model=VacancyOut, status_code=status.HTTP_201_CREATED)
-def post_vacancy(body: VacancyIn, caller: Caller = Depends(current_caller)) -> dict:
+def post_vacancy(body: VacancyIn, background: BackgroundTasks, caller: Caller = Depends(current_caller)) -> dict:
     with transaction() as conn:
         company = _company(conn, caller)
         data = _vacancy_input(body)
         vacancy_id = store.save_vacancy(conn, company, caller.id, data, store.utc_now())
-        return store.company_vacancy(conn, company, vacancy_id)
+        answer = store.company_vacancy(conn, company, vacancy_id)
+    background.add_task(store.after_vacancy_change, engine(), [vacancy_id])
+    return answer
 
 
 @router.get("/company/vacancies/{vacancy_id}", response_model=VacancyOut)
@@ -382,7 +386,8 @@ def my_vacancy(vacancy_id: uuid.UUID, caller: Caller = Depends(current_caller)) 
 
 
 @router.put("/company/vacancies/{vacancy_id}", response_model=VacancyOut)
-def replace_vacancy(vacancy_id: uuid.UUID, body: VacancyIn, caller: Caller = Depends(current_caller)) -> dict:
+def replace_vacancy(vacancy_id: uuid.UUID, body: VacancyIn, background: BackgroundTasks,
+                    caller: Caller = Depends(current_caller)) -> dict:
     with transaction() as conn:
         company = _company(conn, caller)
         data = _vacancy_input(body)
@@ -390,11 +395,14 @@ def replace_vacancy(vacancy_id: uuid.UUID, body: VacancyIn, caller: Caller = Dep
         if current["status"] == "CLOSED" and data.status == "DRAFT":
             data.status = "CLOSED"  # editing a closed job keeps it closed
         store.save_vacancy(conn, company, caller.id, data, store.utc_now(), vacancy_id)
-        return store.company_vacancy(conn, company, vacancy_id)
+        answer = store.company_vacancy(conn, company, vacancy_id)
+    background.add_task(store.after_vacancy_change, engine(), [vacancy_id])
+    return answer
 
 
 @router.patch("/company/vacancies/{vacancy_id}", response_model=VacancyOut)
-def change_vacancy_status(vacancy_id: uuid.UUID, body: StatusIn, caller: Caller = Depends(current_caller)) -> dict:
+def change_vacancy_status(vacancy_id: uuid.UUID, body: StatusIn, background: BackgroundTasks,
+                          caller: Caller = Depends(current_caller)) -> dict:
     if body.status not in ("DRAFT", "PUBLISHED", "CLOSED"):
         raise HTTPException(422, "Status must be DRAFT, PUBLISHED or CLOSED")
     with transaction() as conn:
@@ -403,7 +411,10 @@ def change_vacancy_status(vacancy_id: uuid.UUID, body: StatusIn, caller: Caller 
         if body.status == "PUBLISHED":
             _check_publishable(current["title"], current["description"], len(current["skills"]), current["closing_date"])
         store.set_vacancy_status(conn, company.company_id, vacancy_id, body.status, store.utc_now())
-        return store.company_vacancy(conn, company, vacancy_id)
+        answer = store.company_vacancy(conn, company, vacancy_id)
+    if body.status == "PUBLISHED":
+        background.add_task(store.after_vacancy_change, engine(), [vacancy_id])
+    return answer
 
 
 def _vacancy_input(body: VacancyIn) -> store.VacancyInput:
@@ -484,12 +495,16 @@ def admin_companies(caller: Caller = Depends(current_caller)) -> list[dict]:
 
 
 @router.post("/admin/companies/{company_id}/{action}", response_model=CompanyOut)
-def review_company(company_id: uuid.UUID, action: Literal["verify", "reject", "reopen"],
+def review_company(company_id: uuid.UUID, action: Literal["verify", "reject", "reopen"], background: BackgroundTasks,
                    caller: Caller = Depends(current_caller)) -> dict:
     require_role(caller, ADMIN)
     with transaction() as conn:
         store.review_company(conn, company_id, action, caller.id, store.utc_now())
-        return next(c for c in store.all_companies(conn) if c["company_id"] == company_id)
+        answer = next(c for c in store.all_companies(conn) if c["company_id"] == company_id)
+        vacancy_ids = store.company_vacancy_ids(conn, company_id)
+    if action == "verify" and vacancy_ids:
+        background.add_task(store.after_vacancy_change, engine(), vacancy_ids)
+    return answer
 
 
 # --- students ----------------------------------------------------------------------------------------------

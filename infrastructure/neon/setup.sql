@@ -532,6 +532,8 @@ RESET ROLE;
 
 -- Added after the v2 design (not generated): company job posts and applications.
 \ir migrations/2026-11-28-company-job-posts.sql
+-- C01's record of the skills and roles it proposed to SSKS, and SSKS's decisions.
+\ir migrations/2026-12-03-c01-ssks-candidates.sql
 
 -- ================================================================ skill_profile  (login skill_profile_svc)
 SET ROLE skill_profile_svc;

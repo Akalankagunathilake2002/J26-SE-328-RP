@@ -1,15 +1,15 @@
-"""SSKS linking, the NER/both extractor modes and candidate proposals, with a fake SSKS. No network."""
+"""The SSKS client, SSKS linking and the NER/both extractor modes, with a fake SSKS. No network.
+C01's candidates (proposals and reconciliation) are in test_ssks_candidates.py."""
 
 import json
 
 import pytest
-import requests
 
 from app.collectors.config import Settings, load_settings
 from app.collectors.models import JobAd
 from app.collectors.storage import Storage
 from app.collectors.text_utils import clean_ad
-from app.integrations.ssks import BATCH_LIMIT, SSKSClient, SSKSUnavailable, normalize_key
+from app.integrations.ssks import BATCH_LIMIT, SSKSClient, SSKSRefused, SSKSUnavailable, normalize_key
 from app.processing.ner_extractor import Mention, clean_mention
 from app.processing.roles import RoleTaxonomy
 from app.processing.skills import (
@@ -22,60 +22,14 @@ from app.processing.skills import (
     skill_text,
     write_profile,
 )
-from app.processing.ssks_candidates import FUZZY, SUBMITTED, TO_SUBMIT, find_candidates, submit
+from fake_ssks import FakeResponse, FakeSSKS
 
 TAXONOMY = RoleTaxonomy.load()
 LEXICON = SkillLexicon.load()
 
-# What the fake SSKS knows: name → (status, method, id, preferred name)
-KNOWN = {
-    "python": ("MATCHED", "CANONICAL_NAME", "SK-000899", "Python"),
-    "ms excel": ("MATCHED", "VERIFIED_ALIAS", "SK-000075", "use spreadsheets software"),
-    "excel": ("MATCHED", "VERIFIED_ALIAS", "SK-000075", "use spreadsheets software"),
-    "communication": ("SUGGESTED", None, None, "Telecommunications"),
-}
-
-
-class FakeResponse:
-    def __init__(self, status_code, body=None):
-        self.status_code, self._body, self.text = status_code, body, json.dumps(body)
-
-    def json(self):
-        return self._body
-
-
-class FakeSSKS:
-    """A requests.Session stand-in: answers /normalize/skills and /candidates/entities."""
-
-    def __init__(self, down=False):
-        self.down, self.calls, self.candidates = down, [], []
-
-    def post(self, url, json=None, headers=None, timeout=None):
-        self.calls.append((url.rsplit("/ssks", 1)[-1], json))
-        self.headers = headers or {}
-        if self.down:
-            raise requests.ConnectionError("refused")
-        if url.endswith("/candidates/entities"):
-            if normalize_key(json["submitted_name"]) in {normalize_key(c["submitted_name"]) for c in self.candidates}:
-                return FakeResponse(409, {"detail": "A pending candidate already exists"})
-            self.candidates.append(json)
-            return FakeResponse(201, {"candidate_entity_id": f"CAND-{len(self.candidates)}"})
-        return FakeResponse(200, {"results": [self._result(name) for name in json["items"]]})
-
-    @staticmethod
-    def _result(name):
-        status, method, cid, preferred = KNOWN.get(normalize_key(name), ("UNMATCHED", None, None, None))
-        if status == "SUGGESTED":
-            return {"input_name": name, "status": status, "canonical_id": None, "preferred_name": None,
-                    "matching_method": "FUZZY_SUGGESTION",
-                    "suggestions": [{"canonical_id": "SK-000775", "preferred_name": preferred, "score": 0.84}]}
-        return {"input_name": name, "status": status, "canonical_id": cid, "preferred_name": preferred,
-                "matching_method": method, "suggestions": []}
-
-
 def client(tmp_path, session=None, now="2026-10-18T10:00:00+00:00"):
     return SSKSClient("http://ssks.test/ssks", cache_path=tmp_path / "ssks_cache.json",
-                      session=session or FakeSSKS(), now=lambda: now)
+                      session=session or FakeSSKS(), now=lambda: now, retry_wait=0)
 
 
 class FakeNer:
@@ -144,8 +98,9 @@ def test_ssks_down_means_pending_not_failure(tmp_path):
     down = FakeSSKS(down=True)
     c = client(tmp_path, down)
     assert c.lookup(["Python"])["Python"].match_type == "pending" and c.reachable is False
+    assert len(down.calls) == 3  # tried 3 times
     c.lookup(["Teamwork"])
-    assert len(down.calls) == 1  # not retried in the same run
+    assert len(down.calls) == 3  # then not again in the same run
 
     assert client(tmp_path).lookup(["Python"])["Python"].match_type == "exact"  # looked up on the next run
 
@@ -232,77 +187,12 @@ def test_mentions_are_trimmed():
     assert clean_mention("- 1 -", 0, 5, "SKILL") is None
 
 
-# --- candidates -----------------------------------------------------------------------------------------
-
-
-def rows(*specs):
-    """(job_id, extractor, text, label, match_type[, lexicon_skill, lexicon_ssk_ids, name_match])"""
-    out = []
-    for job_id, extractor, text, label, match_type, *lexicon in specs:
-        row = {"site": "topjobs", "job_id": job_id, "extractor": extractor, "text": text, "label": label,
-               "match_type": match_type}
-        if lexicon:
-            row.update(lexicon_skill=lexicon[0], lexicon_ssk_ids=lexicon[1], lexicon_name_match_type=lexicon[2])
-        out.append(row)
-    return out
-
-
-CANDIDATE_ROWS = rows(
-    ("1", "ner", "Payroll processing", "SKILL", "unmatched"),
-    ("2", "ner", "payroll processing", "SKILL", "unmatched"),
-    ("1", "ner", "Hostel management", "SKILL", "unmatched"),  # one ad only
-    ("1", "ner", "Python", "KNOWLEDGE", "exact"),
-    ("2", "ner", "Python", "KNOWLEDGE", "exact"),
-    ("1", "lexicon", "teamwork", "Soft skill", "unmatched", "Teamwork", [], "unmatched"),
-    ("2", "lexicon", "team player", "Soft skill", "unmatched", "Teamwork", [], "unmatched"),
-    ("1", "lexicon", "communication", "Soft skill", "fuzzy", "Communication", [], "fuzzy"),
-    ("2", "lexicon", "communication", "Soft skill", "fuzzy", "Communication", [], "fuzzy"),
-    ("1", "lexicon", "degree", "Qualification", "unmatched", "Bachelor's degree", [], "unmatched"),
-    ("2", "lexicon", "degree", "Qualification", "unmatched", "Bachelor's degree", [], "unmatched"),
-    ("1", "lexicon", "MS Excel", "Tool", "alias", "Microsoft Excel", ["SK-000075"], "unmatched"),
-    ("2", "lexicon", "excel", "Tool", "alias", "Microsoft Excel", ["SK-000075"], "unmatched"),
-)
-
-
-def test_candidates_are_unmatched_skills_seen_in_two_ads():
-    found = {c.name: c for c in find_candidates(CANDIDATE_ROWS, min_ads=2, submitted={})}
-    assert set(found) == {"Payroll processing", "Teamwork", "Communication"}
-    assert found["Payroll processing"].status == TO_SUBMIT and found["Teamwork"].status == TO_SUBMIT
-    assert found["Communication"].status == FUZZY  # listed for review, never sent
-    assert found["Teamwork"].payload()["proposed_skill_nature"] == "BEHAVIOURAL"
-    assert found["Payroll processing"].payload()["source_reference"] == "2 job ads, e.g. topjobs:1"
-
-
-def test_dry_run_sends_nothing_and_submit_sends_each_name_once(tmp_path):
-    session = FakeSSKS()
-    session.candidates.append({"submitted_name": "Teamwork"})  # already waiting for review in SSKS
-    submitted = {}
-
-    results = submit(client(tmp_path, session), find_candidates(CANDIDATE_ROWS, 2, submitted), submitted)
-
-    assert results == {"created": 1, "exists": 1}
-    assert [c["submitted_name"] for c in session.candidates] == ["Teamwork", "Payroll processing"]
-    again = find_candidates(CANDIDATE_ROWS, 2, submitted)
-    assert {c.name: c.status for c in again if c.source != "lexicon" or c.name == "Teamwork"} == {
-        "Payroll processing": SUBMITTED, "Teamwork": SUBMITTED,
-    }
-
-
 # --- SSKS's internal service key (SSKS refuses services without it since its role-based access) ---------
 
 
-class RefusingSSKS(FakeSSKS):
+def RefusingSSKS(key):
     """Like SSKS with RBAC: answers only callers that send the right X-Internal-Service-Key."""
-
-    def __init__(self, key):
-        super().__init__()
-        self.key = key
-
-    def post(self, url, json=None, headers=None, timeout=None):
-        if (headers or {}).get("X-Internal-Service-Key") != self.key:
-            self.calls.append((url.rsplit("/ssks", 1)[-1], json))
-            return FakeResponse(401, {"detail": "Not authenticated"})
-        return super().post(url, json=json, headers=headers, timeout=timeout)
+    return FakeSSKS(key=key)
 
 
 def test_the_service_key_is_sent_with_every_request(tmp_path):
@@ -310,7 +200,7 @@ def test_the_service_key_is_sent_with_every_request(tmp_path):
     c = SSKSClient("http://ssks.test/ssks", session=ssks, service_key="k" * 40)
 
     assert c.lookup(["Python"])["Python"].counted
-    assert c.submit_candidate({"entity_type": "SKILL", "submitted_name": "Looker Studio"}) == "created"
+    assert c.submit_candidate({"entity_type": "SKILL", "submitted_name": "Looker Studio"}).outcome == "created"
     assert c.reachable is True
 
 
@@ -320,7 +210,7 @@ def test_without_the_key_ssks_refuses_and_names_the_setting(tmp_path, caplog):
     assert c.lookup(["Python"])["Python"].match_type == "pending"
     assert c.reachable is False
     assert "SKILLBRIDGE_SSKS_SERVICE_KEY" in caplog.text
-    with pytest.raises(SSKSUnavailable, match="SKILLBRIDGE_SSKS_SERVICE_KEY"):
+    with pytest.raises(SSKSRefused, match="SKILLBRIDGE_SSKS_SERVICE_KEY"):
         c.submit_candidate({"entity_type": "SKILL", "submitted_name": "Looker Studio"})
 
 
@@ -331,3 +221,108 @@ def test_the_key_comes_from_the_settings_by_default(monkeypatch):
     SSKSClient("http://ssks.test/ssks", session=ssks).lookup(["Python"])
 
     assert ssks.headers == {"X-Internal-Service-Key": "from-the-environment-0123456789abcdef"}
+
+
+# --- roles, candidates and errors --------------------------------------------------------------------------
+
+
+def test_role_lookup_has_its_own_endpoint_and_cache(tmp_path):
+    session = FakeSSKS()
+    matches = client(tmp_path, session).lookup_roles(["Barista", "Office Assistant"])
+
+    assert (matches["Barista"].match_type, matches["Barista"].ssk_id) == ("exact", "RL-000077")
+    assert matches["Office Assistant"].match_type == "unmatched"
+    assert [path for path, _ in session.calls] == ["/normalize/roles"]
+    client(tmp_path, session).lookup_roles(["Barista"])
+    client(tmp_path, session).lookup(["Barista"])  # a skill of the same name is another question
+    assert [path for path, _ in session.calls] == ["/normalize/roles", "/normalize/skills"]
+
+
+def test_fuzzy_suggestions_are_kept_for_the_reviewer(tmp_path):
+    match = client(tmp_path).lookup(["Communication"])["Communication"]
+    again = client(tmp_path).lookup(["Communication"])["Communication"]  # from the cache file
+
+    assert match.suggestions == again.suggestions == (("SK-000775", "Telecommunications", 0.84),)
+    assert again.normalization_context() == {
+        "status": "SUGGESTED", "matching_method": "FUZZY_SUGGESTION",
+        "suggestions": [{"canonical_id": "SK-000775", "preferred_name": "Telecommunications", "score": 0.84}]}
+    assert client(tmp_path).lookup(["Teamwork"])["Teamwork"].normalization_context()["status"] == "UNMATCHED"
+
+
+def skill(name):
+    return {"entity_type": "SKILL", "submitted_name": name, "source_component": "C01"}
+
+
+def test_each_answer_to_a_candidate(tmp_path):
+    ssks = FakeSSKS()
+    c = client(tmp_path, ssks)
+
+    created = c.submit_candidate(skill("Looker Studio"))
+    assert created.outcome == "created" and created.candidate_id
+
+    pending = c.submit_candidate(skill("looker  studio"))  # SSKS normalizes names the same way
+    assert (pending.outcome, pending.candidate_id) == ("pending", created.candidate_id)
+
+    ssks.decide("Looker Studio", "MAPPED_EXISTING", "SK-000321", "Looker")
+    approved = c.submit_candidate(skill("Looker Studio"))
+    assert (approved.outcome, approved.candidate_id, approved.canonical_id, approved.resolution_outcome) == (
+        "approved", created.candidate_id, "SK-000321", "MAPPED_EXISTING")
+
+    exists = c.submit_candidate(skill("Python"))
+    assert (exists.outcome, exists.candidate_id, exists.canonical_id, exists.canonical_name) == (
+        "exists", None, "SK-000899", "Python")
+
+    ssks.invalid.add("we need a good team player.")
+    invalid = c.submit_candidate(skill("We need a good team player."))
+    assert invalid.outcome == "invalid" and "concise" in invalid.detail
+
+
+def test_a_409_without_a_known_code_means_try_later(tmp_path):
+    class Racing(FakeSSKS):
+        def _submit(self, data):
+            return FakeResponse(409, {"detail": "Candidate conflicts with an existing record"})
+
+    with pytest.raises(SSKSUnavailable, match="conflict"):
+        client(tmp_path, Racing()).submit_candidate(skill("Looker Studio"))
+
+
+def test_candidate_statuses(tmp_path):
+    ssks = FakeSSKS()
+    c = client(tmp_path, ssks)
+    ids = {name: c.submit_candidate(skill(name)).candidate_id for name in ("Looker Studio", "Tableau Prep", "Hostel")}
+    ssks.decide("Looker Studio", "NEW_CANONICAL", "SK-002001", "Looker Studio")
+    ssks.decide("Hostel", "REJECTED")
+    ssks.forget("Tableau Prep")
+
+    found, missing = c.candidate_statuses(ids.values())
+
+    assert (found[ids["Looker Studio"]].review_status, found[ids["Looker Studio"]].canonical_id) == (
+        "APPROVED", "SK-002001")
+    assert (found[ids["Hostel"]].review_status, found[ids["Hostel"]].canonical_id) == ("REJECTED", None)
+    assert missing == [ids["Tableau Prep"]]
+
+
+def test_statuses_are_asked_500_at_a_time(tmp_path):
+    ssks = FakeSSKS()
+    client(tmp_path, ssks).candidate_statuses([f"00000000-0000-0000-0000-{i:012d}" for i in range(501)])
+    assert [len(body["candidate_entity_ids"]) for body in ssks.sent("/candidates/entities/status")] == [500, 1]
+
+
+def test_temporary_errors_are_tried_again(tmp_path):
+    ssks = FakeSSKS()
+    ssks.fail = [503, 502]
+    assert client(tmp_path, ssks).submit_candidate(skill("Looker Studio")).outcome == "created"
+    assert len(ssks.sent()) == 3
+
+    ssks.fail = [503, 503, 503]
+    with pytest.raises(SSKSUnavailable, match="503"):
+        client(tmp_path, ssks).submit_candidate(skill("Tableau Prep"))
+    assert not isinstance(SSKSUnavailable("x"), SSKSRefused)
+
+
+def test_refusals_are_not_tried_again(tmp_path):
+    ssks = FakeSSKS(key="k" * 40)
+    c = SSKSClient("http://ssks.test/ssks", session=ssks, service_key="wrong", retry_wait=0)
+    with pytest.raises(SSKSRefused):
+        c.candidate_statuses(["00000000-0000-0000-0000-000000000001"])
+    assert len(ssks.calls) == 1
