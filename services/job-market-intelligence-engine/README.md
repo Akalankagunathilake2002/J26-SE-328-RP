@@ -134,6 +134,7 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
 | `SKILLBRIDGE_SKILL_EXTRACTOR` | `lexicon` (default): the skill list in `config/skills_lexicon.yaml`. `ner`: a trained NER model (`ml/c01-skill-ner/`). `both`: the two combined. |
 | `SKILLBRIDGE_NER_MODEL` | the model folder, for `ner` and `both` (needs `pip install -e ".[ner]"` and Python 3.12) |
 | `SKILLBRIDGE_SSKS_URL` | the Shared Skill Knowledge Service, e.g. `http://localhost:8080/ssks`. Not set: no SSKS IDs. |
+| `SKILLBRIDGE_SSKS_SERVICE_KEY` | SSKS's internal service key (its `INTERNAL_SERVICE_KEY`), sent as `X-Internal-Service-Key`. SSKS refuses services without it (401), so skills then get no SSKS IDs. In Docker it comes from `SSKS_INTERNAL_SERVICE_KEY` in `infrastructure/.env` (any random value of 32+ characters; the Neon override gives the same value to SSKS and C01). |
 
 - With SSKS, every skill mention is normalized (`POST /ssks/normalize/skills`, cached in
   `processed/ssks_cache.json`) and stored with its raw text, SSKS ID and match type (exact, alias,

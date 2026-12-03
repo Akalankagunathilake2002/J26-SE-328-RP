@@ -9,7 +9,7 @@ from app.collectors.config import Settings, load_settings
 from app.collectors.models import JobAd
 from app.collectors.storage import Storage
 from app.collectors.text_utils import clean_ad
-from app.integrations.ssks import BATCH_LIMIT, SSKSClient, normalize_key
+from app.integrations.ssks import BATCH_LIMIT, SSKSClient, SSKSUnavailable, normalize_key
 from app.processing.ner_extractor import Mention, clean_mention
 from app.processing.roles import RoleTaxonomy
 from app.processing.skills import (
@@ -50,8 +50,9 @@ class FakeSSKS:
     def __init__(self, down=False):
         self.down, self.calls, self.candidates = down, [], []
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None):
         self.calls.append((url.rsplit("/ssks", 1)[-1], json))
+        self.headers = headers or {}
         if self.down:
             raise requests.ConnectionError("refused")
         if url.endswith("/candidates/entities"):
@@ -285,3 +286,48 @@ def test_dry_run_sends_nothing_and_submit_sends_each_name_once(tmp_path):
     assert {c.name: c.status for c in again if c.source != "lexicon" or c.name == "Teamwork"} == {
         "Payroll processing": SUBMITTED, "Teamwork": SUBMITTED,
     }
+
+
+# --- SSKS's internal service key (SSKS refuses services without it since its role-based access) ---------
+
+
+class RefusingSSKS(FakeSSKS):
+    """Like SSKS with RBAC: answers only callers that send the right X-Internal-Service-Key."""
+
+    def __init__(self, key):
+        super().__init__()
+        self.key = key
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        if (headers or {}).get("X-Internal-Service-Key") != self.key:
+            self.calls.append((url.rsplit("/ssks", 1)[-1], json))
+            return FakeResponse(401, {"detail": "Not authenticated"})
+        return super().post(url, json=json, headers=headers, timeout=timeout)
+
+
+def test_the_service_key_is_sent_with_every_request(tmp_path):
+    ssks = RefusingSSKS("k" * 40)
+    c = SSKSClient("http://ssks.test/ssks", session=ssks, service_key="k" * 40)
+
+    assert c.lookup(["Python"])["Python"].counted
+    assert c.submit_candidate({"entity_type": "SKILL", "submitted_name": "Looker Studio"}) == "created"
+    assert c.reachable is True
+
+
+def test_without_the_key_ssks_refuses_and_names_the_setting(tmp_path, caplog):
+    c = SSKSClient("http://ssks.test/ssks", session=RefusingSSKS("k" * 40), service_key="")
+
+    assert c.lookup(["Python"])["Python"].match_type == "pending"
+    assert c.reachable is False
+    assert "SKILLBRIDGE_SSKS_SERVICE_KEY" in caplog.text
+    with pytest.raises(SSKSUnavailable, match="SKILLBRIDGE_SSKS_SERVICE_KEY"):
+        c.submit_candidate({"entity_type": "SKILL", "submitted_name": "Looker Studio"})
+
+
+def test_the_key_comes_from_the_settings_by_default(monkeypatch):
+    monkeypatch.setenv("SKILLBRIDGE_SSKS_SERVICE_KEY", "  from-the-environment-0123456789abcdef  ")
+    ssks = FakeSSKS()
+
+    SSKSClient("http://ssks.test/ssks", session=ssks).lookup(["Python"])
+
+    assert ssks.headers == {"X-Internal-Service-Key": "from-the-environment-0123456789abcdef"}

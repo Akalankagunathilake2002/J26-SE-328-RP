@@ -1,6 +1,8 @@
 """Client for the Shared Skill Knowledge Service (services/shared-skill-knowledge).
 
-Set SKILLBRIDGE_SSKS_URL to use it, e.g. http://localhost:8080/ssks (through the API gateway).
+Set SKILLBRIDGE_SSKS_URL to use it, e.g. http://localhost:8080/ssks (through the API gateway), and
+SKILLBRIDGE_SSKS_SERVICE_KEY to SSKS's internal service key: since SSKS's role-based access (PRs #73/#74) it
+answers services only when they send that key in the X-Internal-Service-Key header.
 
 - ``lookup`` normalizes skill names with POST /ssks/normalize/skills, 100 per request by default
   (the endpoint accepts up to 500, but compares every unmatched name with all its skills: about
@@ -29,12 +31,15 @@ from pathlib import Path
 import requests
 
 from app.collectors.base import utc_now
+from app.collectors.config import load_settings
 
 log = logging.getLogger(__name__)
 
 BATCH_LIMIT = 500  # the most POST /normalize/skills accepts
 COUNTED = ("exact", "alias")
 METHOD_TO_TYPE = {"CANONICAL_NAME": "exact", "VERIFIED_ALIAS": "alias"}
+SERVICE_KEY_HEADER = "X-Internal-Service-Key"
+REFUSED = "SSKS refused C01 ({status}): set SKILLBRIDGE_SSKS_SERVICE_KEY to SSKS's INTERNAL_SERVICE_KEY"
 
 
 class SSKSUnavailable(Exception):
@@ -71,8 +76,11 @@ class SSKSClient:
         recheck_days: int = 7,
         now: Callable[[], str] = utc_now,
         batch_size: int = 100,
+        service_key: str | None = None,
     ) -> None:
+        """``service_key``: SSKS's internal service key; by default SKILLBRIDGE_SSKS_SERVICE_KEY."""
         self.base_url = base_url.rstrip("/")
+        self.service_key = service_key if service_key is not None else load_settings().ssks_service_key
         self.batch_size = min(batch_size, BATCH_LIMIT)
         self.cache_path = cache_path
         self.session = session or requests.Session()
@@ -113,6 +121,8 @@ class SSKSClient:
         for i in range(0, len(keys), self.batch_size):
             batch = keys[i:i + self.batch_size]
             response = self._post("/normalize/skills", {"items": batch})
+            if response.status_code in (401, 403):
+                raise SSKSUnavailable(REFUSED.format(status=response.status_code))
             if response.status_code != 200:
                 raise SSKSUnavailable(f"normalize returned {response.status_code}")
             for item in response.json()["results"]:
@@ -134,13 +144,16 @@ class SSKSClient:
             return "created"
         if response.status_code == 409:
             return "exists"
+        if response.status_code in (401, 403):
+            raise SSKSUnavailable(REFUSED.format(status=response.status_code))
         raise SSKSUnavailable(f"candidate submission returned {response.status_code}: {response.text[:200]}")
 
     # --- helpers ---------------------------------------------------------------------------------
 
     def _post(self, path: str, payload: dict):
         try:
-            return self.session.post(f"{self.base_url}{path}", json=payload, timeout=self.timeout)
+            headers = {SERVICE_KEY_HEADER: self.service_key} if self.service_key else {}
+            return self.session.post(f"{self.base_url}{path}", json=payload, headers=headers, timeout=self.timeout)
         except requests.RequestException as exc:
             raise SSKSUnavailable(type(exc).__name__) from exc
 
