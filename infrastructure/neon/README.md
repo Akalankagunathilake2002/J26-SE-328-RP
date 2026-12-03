@@ -57,6 +57,7 @@ psql "$NEON_OWNER_URL" -X -f infrastructure/neon/migrations/2026-11-28-company-j
 | `2026-11-28-company-job-posts.sql` | C01: company details and admin review columns on `companies`, `apply_url` on `company_vacancies`, and the new `vacancy_applications` and `application_cvs` tables (students' job applications) |
 | `2026-11-29-c04-vector-search.sql` | C04: `embedding` as `vector(384)` in `learning.learning_chunks` and `interview.interview_chunks`, their HNSW indexes, and the indexes the learning and interview models declare. Applied to the team database on 29 Nov 2026 |
 | `2026-11-29-c04-interview-invitations.sql` | C04: `interview.interview_invitations`, companies' scheduled AI interviews with their Google Meet links |
+| `2026-12-03-c01-ssks-candidates.sql` | C01: `job_market.ssks_candidates`, the skills and roles C01 proposed to SSKS, with SSKS's candidate id and, once approved, the canonical `SK-`/`RL-` id. Applied to the team database on 3 Dec 2026 |
 
 ## Run Auth, C01, C02 and C04 on Neon
 

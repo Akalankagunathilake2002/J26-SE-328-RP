@@ -12,6 +12,10 @@ most MAX_ATTEMPTS times a day, so a site that asked us to stop is not asked agai
 Each sync is the same as scripts/sync.sh: `python -m app.collectors.run --site all --sector all
 --sync`, in its own process, with its output added to data/logs/sync-<date>.log.
 
+Every hour it also reconciles C01's SSKS candidates (app/processing/ssks_candidates.py), when
+SKILLBRIDGE_DATABASE_URL and SKILLBRIDGE_SSKS_URL are set: names SSKS couldn't take are sent again, SSKS's
+decisions are saved, and profiles whose ids changed are written again.
+
 It runs in Docker rather than as a macOS launchd job because macOS doesn't let background jobs
 read ~/Documents, where the project lives; Docker Desktop already has access to it.
 """
@@ -30,7 +34,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from app.collectors.config import SERVICE_ROOT, load_settings
+from app.collectors.config import SERVICE_ROOT, Settings, load_settings
 from app.collectors.storage import Storage
 
 SRI_LANKA = timezone(timedelta(hours=5, minutes=30), "+0530")  # no daylight saving time
@@ -122,6 +126,25 @@ def check(storage: Storage, at: time, limit: int, now: datetime | None = None, r
     return code
 
 
+def reconcile_candidates(settings: Settings) -> bool:
+    """Reconcile C01's SSKS candidates. Never fatal: returns False when it couldn't run."""
+    if not (settings.database_url and settings.ssks_url):
+        return False
+    try:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.processing.ssks_candidates import describe, sync
+    except ImportError as exc:
+        log.warning("SSKS candidates not reconciled: %s", exc)
+        return False
+    try:
+        log.info(describe(sync(settings)))
+    except SQLAlchemyError as exc:
+        log.warning("SSKS candidates not reconciled (%s); trying again in an hour", type(exc).__name__)
+        return False
+    return True
+
+
 def status(storage: Storage, at: time, now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
     slot = latest_slot(now, at)
@@ -165,6 +188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.info("daily sync at %s Sri Lanka time; checking every hour", f"{at:%H:%M}")
     while True:
         check(storage, at, args.limit)
+        reconcile_candidates(load_settings())
         clock.sleep(CHECK_EVERY)
 
 

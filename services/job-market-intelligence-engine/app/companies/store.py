@@ -8,21 +8,29 @@ Rules:
 - A vacancy's skills, education, minimum years and certificates are its VACANCY role profile
   (Skillaro_DB_Contract_v2): demand_weight 1.0 for REQUIRED skills, 0.5 for PREFERRED. Saving a vacancy writes
   a new profile version (v1, v2 …) and archives the previous one.
+- SSKS ids: the job's role (the taxonomy's role for the title, else the title without seniority, place and
+  brackets) and each skill get their SSKS id (by hand in the taxonomy or lexicon, SSKS's match, or a candidate
+  SSKS approved), else the SSKS candidate id of a name waiting for review (CANDIDATE), else UNMAPPED. After a
+  live job of a verified company is saved, its unknown role and skills are proposed to SSKS in the background
+  (``after_vacancy_change``); when the ids change (a new candidate, or SSKS's decision, see
+  app/processing/ssks_candidates.py) ``refresh_vacancy_profiles`` writes a new profile version.
 - An application keeps a copy of what the student agreed to share (name, email, phone, education, note, CV).
   Withdrawing deletes it, CV included.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, delete, func, insert, select, update
-from sqlalchemy.engine import Connection, Row
+from sqlalchemy.engine import Connection, Engine, Row
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.collectors.config import load_settings
 from app.companies.skills import EDUCATION_LABELS, EDUCATION_OPTIONS
@@ -40,13 +48,20 @@ from app.database.contract import (
     role_profile_requirements,
     role_profiles,
 )
-from app.database.role_profiles import lexicon_skill_ids
-from app.processing.roles import RoleTaxonomy
+from app.database.candidates import ROLE, SKILL, Known, Mapping, resolve
+from app.database.role_profiles import lexicon_links
+from app.integrations.ssks import PENDING as NOT_LOOKED_UP
+from app.integrations.ssks import SSKSClient, SSKSMatch
+from app.processing.roles import RoleTaxonomy, base_role, is_vague
 from app.processing.skills import SkillLexicon
+from app.processing.ssks_candidates import LEXICON_TYPES, Proposal, submit_proposals
+
+log = logging.getLogger(__name__)
 
 SRI_LANKA = ZoneInfo("Asia/Colombo")
 DEMAND_WEIGHT = {"REQUIRED": 1.0, "PREFERRED": 0.5}
 LEXICON_IDS_SECONDS = 3600
+SSKS_TIMEOUT = 10  # seconds: a company is waiting for its page
 
 
 class NotFound(Exception):
@@ -67,7 +82,7 @@ def today() -> date:
 
 # --- the skill list, the role taxonomy and SSKS skill ids (loaded once) -----------------------------
 
-_shared: dict = {"lexicon": None, "taxonomy": None, "ids": None, "ids_at": 0.0}
+_shared: dict = {"lexicon": None, "taxonomy": None, "ids": None, "matches": {}, "ids_at": 0.0, "client": None}
 
 
 def lexicon() -> SkillLexicon:
@@ -82,12 +97,58 @@ def taxonomy() -> RoleTaxonomy:
     return _shared["taxonomy"]
 
 
+def ssks() -> SSKSClient | None:
+    """The SSKS client of this process (results cached in memory), or None without SKILLBRIDGE_SSKS_URL."""
+    url = load_settings().ssks_url
+    if not url:
+        return None
+    client = _shared["client"]
+    if client is None or client.base_url != url.rstrip("/"):
+        client = _shared["client"] = SSKSClient(url, timeout=SSKS_TIMEOUT, retries=0)
+    client.reachable = None  # this process runs for days: ask again after SSKS was down
+    return client
+
+
 def skill_ids() -> dict[str, tuple[str, ...]]:
-    """SSKS ids of the lexicon skills: hand-set ones, plus SSKS matches when SKILLBRIDGE_SSKS_URL is set."""
+    """SSKS ids of the lexicon skills: hand-set ones, plus SSKS matches when SKILLBRIDGE_SSKS_URL is set.
+    Kept for an hour, unless SSKS couldn't be asked: then asked again next time."""
     if _shared["ids"] is None or time.monotonic() - _shared["ids_at"] > LEXICON_IDS_SECONDS:
-        _shared["ids"] = lexicon_skill_ids(lexicon(), load_settings().ssks_url)
-        _shared["ids_at"] = time.monotonic()
+        client = ssks()
+        _shared["ids"], _shared["matches"] = lexicon_links(lexicon(), client)
+        _shared["ids_at"] = time.monotonic() if client is None or client.reachable is not False else float("-inf")
     return _shared["ids"]
+
+
+def vacancy_role(title: str, sector: str | None) -> str:
+    """The role a job title names: the taxonomy's role, or the title without seniority, place and brackets."""
+    match = taxonomy().classify(title, [sector] if sector else [])
+    return match.role if match.mapped else base_role(match.role)
+
+
+def role_mapping(name: str, known: Known, client: SSKSClient | None) -> tuple[Mapping, SSKSMatch]:
+    """A role's SSKS id (set by hand in the taxonomy, or SSKS's match) or C01's candidate record, and SSKS's
+    answer for the name."""
+    by_hand = next((r.ssks_role_id for r in taxonomy().roles if r.name == name and r.ssks_role_id), None)
+    match = client.lookup_roles([name])[name] if client is not None and not by_hand else NOT_LOOKED_UP
+    ids = [by_hand] if by_hand else [match.ssk_id] if match.counted else []
+    return resolve(ids, known, ROLE, name), match
+
+
+def skill_mappings(names: list[str], known: Known, client: SSKSClient | None) -> dict[str, tuple[Mapping, SSKSMatch]]:
+    """Each skill's SSKS id (the lexicon's, or SSKS's match of a skill the company typed) or C01's candidate
+    record, and SSKS's answer for the name."""
+    ids = skill_ids()
+    typed = [name for name in names if name not in ids]
+    typed_matches = client.lookup(typed) if client is not None and typed else {}
+    result = {}
+    for name in names:
+        if name in ids:
+            found, match = ids[name], _shared["matches"].get(name, NOT_LOOKED_UP)
+        else:
+            match = typed_matches.get(name, NOT_LOOKED_UP)
+            found = (match.ssk_id,) if match.counted else ()
+        result[name] = (resolve(found, known, SKILL, name), match)
+    return result
 
 
 # --- companies ---------------------------------------------------------------------------------------
@@ -199,9 +260,11 @@ class VacancyInput:
 
 def save_vacancy(conn: Connection, company: Row, user_id: uuid.UUID, data: VacancyInput, now: datetime,
                  vacancy_id: uuid.UUID | None = None) -> uuid.UUID:
-    role_id = _ssks_role_id(data.title, company.sector)
+    known, client = Known.load(conn), ssks()
+    role, _ = role_mapping(vacancy_role(data.title, company.sector), known, client)
     values = dict(
-        job_title=data.title, role_id=role_id, candidate_role_id=None, career_level=data.career_level,
+        job_title=data.title, role_id=role.canonical_id, candidate_role_id=role.candidate_id,
+        career_level=data.career_level,
         employment_type=data.employment_type, location=data.location, description=data.description,
         closing_date=data.closing_date, apply_url=data.apply_url, status=data.status, updated_at=now,
     )
@@ -215,7 +278,7 @@ def save_vacancy(conn: Connection, company: Row, user_id: uuid.UUID, data: Vacan
         if data.status == "PUBLISHED" and old.published_at is None:
             values["published_at"] = now
         conn.execute(update(company_vacancies).where(company_vacancies.c.vacancy_id == vacancy_id).values(**values))
-    _write_profile(conn, vacancy_id, data, role_id, company.sector, now)
+    _write_profile(conn, vacancy_id, data, role, company.sector, now, known, client)
     return vacancy_id
 
 
@@ -240,15 +303,8 @@ def _own_vacancy(conn: Connection, company_id: uuid.UUID, vacancy_id: uuid.UUID)
     return row
 
 
-def _ssks_role_id(title: str, sector: str | None) -> str | None:
-    match = taxonomy().classify(title, [sector] if sector else [])
-    if not match.mapped:
-        return None
-    return next((r.ssks_role_id for r in taxonomy().roles if r.name == match.role), None)
-
-
-def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, role_id: str | None,
-                   sector: str | None, now: datetime) -> None:
+def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, role: Mapping,
+                   sector: str | None, now: datetime, known: Known, client: SSKSClient | None) -> None:
     versions = conn.execute(select(role_profiles.c.profile_version).where(
         role_profiles.c.profile_type == "VACANCY", role_profiles.c.vacancy_id == vacancy_id)).scalars().all()
     conn.execute(update(role_profiles)
@@ -259,21 +315,21 @@ def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, 
         select(company_vacancies.c.status).where(company_vacancies.c.vacancy_id == vacancy_id)).scalar() == "CLOSED"
     profile_id = uuid.uuid4()
     conn.execute(insert(role_profiles).values(
-        profile_id=profile_id, profile_type="VACANCY", vacancy_id=vacancy_id, role_id=role_id, candidate_role_id=None,
-        primary_observed_title=data.title, observed_titles=[data.title],
-        mapping_status="VERIFIED" if role_id else "UNMAPPED",
+        profile_id=profile_id, profile_type="VACANCY", vacancy_id=vacancy_id, role_id=role.canonical_id,
+        candidate_role_id=role.candidate_id, primary_observed_title=data.title, observed_titles=[data.title],
+        mapping_status=role.status,
         profile_status="PUBLISHED" if published else "DRAFT", profile_version=f"v{len(versions) + 1}",
         career_level=data.career_level, domain_id=None, sector=sector, job_posting_count=1, ads_with_text=1,
         observation_period_from=None, observation_period_to=None, published_at=now if published else None,
         created_at=now,
     ))
-    ids = skill_ids()
+    mappings = skill_mappings([name for name, _, _ in data.skills], known, client)
     for name, skill_type, importance in data.skills:
-        found = ids.get(name, ())
+        mapping = mappings[name][0]
         conn.execute(insert(role_profile_requirements).values(
-            requirement_id=uuid.uuid4(), profile_id=profile_id, skill_id=sorted(found)[0] if found else None,
-            candidate_skill_id=None, standard_name=name, primary_observed_term=name, observed_terms=[name],
-            mapping_status="VERIFIED" if found else "UNMAPPED", skill_type=skill_type, importance=importance,
+            requirement_id=uuid.uuid4(), profile_id=profile_id, skill_id=mapping.canonical_id,
+            candidate_skill_id=mapping.candidate_id, standard_name=name, primary_observed_term=name,
+            observed_terms=[name], mapping_status=mapping.status, skill_type=skill_type, importance=importance,
             demand_weight=DEMAND_WEIGHT[importance], demand_frequency=None, job_ads_containing_skill=None,
             required_proficiency_level=None, required_proficiency_score=None,
         ))
@@ -581,3 +637,135 @@ def company_counts(conn: Connection, company_id: uuid.UUID) -> dict:
                         .where(company_vacancies.c.company_id == company_id).group_by(a.status)).all()
     by_status = dict(rows)
     return {"applicants": sum(by_status.values()), "new_applicants": by_status.get("NEW", 0)}
+
+
+# --- SSKS candidates of company jobs ----------------------------------------------------------------------
+
+
+def vacancy_proposals(conn: Connection, known: Known, client: SSKSClient | None,
+                      vacancy_ids: list[uuid.UUID] | None = None) -> list[Proposal]:
+    """The roles and skills SSKS doesn't know in the live jobs of verified companies (or only ``vacancy_ids``)."""
+    query = (select(company_vacancies, companies.c.name.label("company_name"), companies.c.sector)
+             .join(companies, companies.c.company_id == company_vacancies.c.company_id).where(_live_clause()))
+    if vacancy_ids is not None:
+        query = query.where(company_vacancies.c.vacancy_id.in_(vacancy_ids))
+    rows = conn.execute(query).all()
+    reqs = requirements_of(conn, [r.vacancy_id for r in rows])
+    categories = {skill.name: skill.category for skill in lexicon().skills}
+    proposals = []
+    for r in rows:
+        reference = f"job_market.company_vacancies:{r.vacancy_id}"
+        where = f"a job post by a verified company on Skillaro ({r.company_name}, {r.sector or 'no sector'})"
+        role = vacancy_role(r.job_title, r.sector)
+        mapping, match = role_mapping(role, known, client)
+        if mapping.status == "UNMAPPED" and match.match_type != NOT_LOOKED_UP.match_type and not is_vague(role):
+            proposals.append(Proposal(ROLE, role, reference, f"Job role of {where}; title: {r.job_title}.",
+                                      [str(r.vacancy_id)], match))
+        skills = reqs[r.vacancy_id]["skills"]
+        mappings = skill_mappings([s["name"] for s in skills], known, client)
+        for skill in skills:
+            mapping, match = mappings[skill["name"]]
+            if mapping.status != "UNMAPPED" or match.match_type == NOT_LOOKED_UP.match_type:
+                continue
+            nature = "BEHAVIOURAL" if skill["skill_type"] == "BEHAVIOURAL" else "TECHNICAL"
+            skill_type, nature = LEXICON_TYPES.get(categories.get(skill["name"], ""), ("OTHER_SKILL", nature))
+            context = f"{skill['importance'].capitalize()} skill of {where}; job: {r.job_title}."
+            proposals.append(Proposal(SKILL, skill["name"], reference, context, [str(r.vacancy_id)], match,
+                                      skill_type, nature))
+    return proposals
+
+
+def propose_vacancy_candidates(engine: Engine, client: SSKSClient | None, now: datetime,
+                               vacancy_ids: list[uuid.UUID] | None = None) -> Counter:
+    """Send the live company jobs' unknown roles and skills to SSKS. Returns the count of each outcome."""
+    if client is None:
+        return Counter()
+    with engine.connect() as conn:
+        known = Known.load(conn)
+        if not known.available:
+            return Counter()
+        proposals = vacancy_proposals(conn, known, client, vacancy_ids)
+    return submit_proposals(engine, client, proposals, known, now)
+
+
+def refresh_vacancy_profiles(engine: Engine, now: datetime, client: SSKSClient | None = None,
+                             vacancy_ids: list[uuid.UUID] | None = None) -> int:
+    """Write a new profile version for every job whose role or skill ids changed (a new SSKS candidate, or SSKS
+    approved or rejected one). Returns how many were written."""
+    written = 0
+    with engine.begin() as conn:
+        known = Known.load(conn)
+        if not known.available:
+            return 0
+        query = select(company_vacancies, companies.c.sector).join(
+            companies, companies.c.company_id == company_vacancies.c.company_id)
+        if vacancy_ids is not None:
+            query = query.where(company_vacancies.c.vacancy_id.in_(vacancy_ids))
+        rows = conn.execute(query).all()
+        reqs = requirements_of(conn, [r.vacancy_id for r in rows])
+        current = _current_profile_ids(conn, [r.vacancy_id for r in rows])
+        for r in rows:
+            profile_id = current.get(r.vacancy_id)
+            if profile_id is None:
+                continue
+            role, _ = role_mapping(vacancy_role(r.job_title, r.sector), known, client)
+            skills = reqs[r.vacancy_id]["skills"]
+            mappings = skill_mappings([s["name"] for s in skills], known, client)
+            stored = _stored_ids(conn, profile_id)
+            new = {name: (m.canonical_id, m.candidate_id) for name, (m, _) in mappings.items()}
+            if stored == ((role.canonical_id, role.candidate_id), new):
+                continue
+            conn.execute(update(company_vacancies).where(company_vacancies.c.vacancy_id == r.vacancy_id)
+                         .values(role_id=role.canonical_id, candidate_role_id=role.candidate_id))
+            item = reqs[r.vacancy_id]
+            data = VacancyInput(
+                title=r.job_title, career_level=r.career_level, employment_type=r.employment_type,
+                location=r.location, closing_date=r.closing_date, apply_url=r.apply_url,
+                description=r.description or "", status=r.status,
+                skills=[(s["name"], s["skill_type"], s["importance"]) for s in skills],
+                education=item["education"], minimum_years=item["minimum_years"],
+                certifications=item["certifications"])
+            _write_profile(conn, r.vacancy_id, data, role, r.sector, now, known, client)
+            written += 1
+    return written
+
+
+def after_vacancy_change(engine: Engine, vacancy_ids: list[uuid.UUID]) -> None:
+    """Run in the background after a job is saved or published, or its company verified (the company already has
+    its answer): proposes the jobs' unknown roles and skills to SSKS and writes the candidate ids into a new
+    profile version. Never fails: the hourly reconciliation catches up."""
+    settings = load_settings()
+    client = ssks()
+    if client is None or not settings.ssks_submit_candidates:
+        return
+    try:
+        now = utc_now()
+        sent = propose_vacancy_candidates(engine, client, now, vacancy_ids)
+        if sum(n for outcome, n in sent.items() if outcome != "unsent"):
+            refresh_vacancy_profiles(engine, now, client, vacancy_ids)
+    except SQLAlchemyError as exc:
+        log.warning("SSKS candidates of company jobs not sent (%s); the hourly reconciliation tries again",
+                    type(exc).__name__)
+
+
+def company_vacancy_ids(conn: Connection, company_id: uuid.UUID) -> list[uuid.UUID]:
+    return list(conn.execute(select(company_vacancies.c.vacancy_id)
+                             .where(company_vacancies.c.company_id == company_id)).scalars())
+
+
+def _current_profile_ids(conn: Connection, vacancy_ids: list[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    if not vacancy_ids:
+        return {}
+    rows = conn.execute(select(role_profiles.c.vacancy_id, role_profiles.c.profile_id, role_profiles.c.created_at)
+                        .where(role_profiles.c.profile_type == "VACANCY", role_profiles.c.vacancy_id.in_(vacancy_ids),
+                               role_profiles.c.profile_status != "ARCHIVED")).all()
+    return {r.vacancy_id: r.profile_id for r in sorted(rows, key=lambda r: r.created_at)}
+
+
+def _stored_ids(conn: Connection, profile_id: uuid.UUID) -> tuple:
+    p = conn.execute(select(role_profiles.c.role_id, role_profiles.c.candidate_role_id)
+                     .where(role_profiles.c.profile_id == profile_id)).one()
+    r = role_profile_requirements.c
+    skills = {row.standard_name: (row.skill_id, row.candidate_skill_id) for row in conn.execute(
+        select(r.standard_name, r.skill_id, r.candidate_skill_id).where(r.profile_id == profile_id))}
+    return (p.role_id, p.candidate_role_id), skills

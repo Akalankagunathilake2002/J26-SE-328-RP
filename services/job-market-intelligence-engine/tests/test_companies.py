@@ -12,9 +12,13 @@ from sqlalchemy import create_engine, select, update
 
 from app.companies import auth, store
 from app.companies.auth import Caller
+from app.database.candidates import ssks_candidates
 from app.database.companies import application_cvs, company_vacancies, vacancy_applications
 from app.database.contract import metadata, role_profile_requirements, role_profiles
+from app.integrations.ssks import SSKSClient
 from app.main import app
+from app.processing.ssks_candidates import reconcile
+from fake_ssks import FakeSSKS
 
 PEOPLE = {
     "hr": Caller(uuid.uuid4(), "Ishara Fernando", "hr@nuwaradigital.example", "hr"),
@@ -338,3 +342,100 @@ def test_students_cant_apply_to_a_job_that_isnt_live(client):
     vacancy_id = company_with_job(client, verify=False)
 
     assert apply(client, vacancy_id).status_code == 404
+
+
+# --- SSKS ids and candidates -----------------------------------------------------------------------------------
+
+GROWTH = {"title": "Junior Growth Hacker", "skills": [{"name": "React", "importance": "REQUIRED"},
+                                                      {"name": "Looker Studio", "importance": "PREFERRED"}]}
+
+
+@pytest.fixture
+def ssks(monkeypatch):
+    fake = FakeSSKS()
+    client = SSKSClient("http://ssks.test/ssks", session=fake, service_key="k" * 40, retry_wait=0)
+
+    def shared():
+        client.reachable = None
+        return client
+
+    monkeypatch.setattr(store, "ssks", shared)
+    return fake
+
+
+def current_profile(db, vacancy_id):
+    with db.connect() as conn:
+        profile = conn.execute(select(role_profiles).where(role_profiles.c.vacancy_id == uuid.UUID(vacancy_id),
+                                                           role_profiles.c.profile_status != "ARCHIVED")).one()
+        reqs = conn.execute(select(role_profile_requirements)
+                            .where(role_profile_requirements.c.profile_id == profile.profile_id)).mappings().all()
+        vacancy = conn.execute(select(company_vacancies)
+                               .where(company_vacancies.c.vacancy_id == uuid.UUID(vacancy_id))).one()
+    return profile, {r["standard_name"]: r for r in reqs}, vacancy
+
+
+def test_a_known_role_and_skill_get_their_ssks_ids_at_once(client, db, ssks):
+    vacancy_id = company_with_job(client, title="Senior Barista", skills=[{"name": "Python", "importance": "REQUIRED"}])
+
+    profile, reqs, vacancy = current_profile(db, vacancy_id)
+    assert (profile.mapping_status, profile.role_id, vacancy.role_id) == ("VERIFIED", "RL-000077", "RL-000077")
+    assert (reqs["Python"]["mapping_status"], reqs["Python"]["skill_id"]) == ("VERIFIED", "SK-000899")
+    assert ssks.sent() == []  # nothing unknown
+
+
+def test_a_live_jobs_unknown_role_and_skills_are_proposed_after_verification(client, db, ssks):
+    company_with_job(client, verify=False, **GROWTH)
+    assert ssks.sent() == []  # not while the company waits for an admin
+
+    company_id = client.get("/jobs/company", headers=as_("hr")).json()["company_id"]
+    client.post(f"/jobs/admin/companies/{company_id}/verify", headers=as_("admin"))
+    vacancy_id = client.get("/jobs/company/vacancies", headers=as_("hr")).json()[0]["vacancy_id"]
+
+    sent = {(b["entity_type"], b["submitted_name"]): b for b in ssks.sent()}
+    assert set(sent) == {("ROLE", "Growth Hacker"), ("SKILL", "React"), ("SKILL", "Looker Studio")}
+    role = sent[("ROLE", "Growth Hacker")]  # without "Junior": that is the career level
+    assert role["source_reference"] == f"job_market.company_vacancies:{vacancy_id}"
+    assert "Nuwara Digital Labs" in role["submission_context"] and role["evidence_reference"] == vacancy_id
+    assert sent[("SKILL", "Looker Studio")]["submission_context"].startswith("Preferred skill of a job post")
+    assert (sent[("SKILL", "Looker Studio")]["proposed_skill_type"],
+            sent[("SKILL", "Looker Studio")]["proposed_skill_nature"]) == ("OTHER_SKILL", "TECHNICAL")
+
+    profile, reqs, vacancy = current_profile(db, vacancy_id)  # written again with the candidate ids
+    role_id, _ = ssks.candidate("Growth Hacker", "ROLE")
+    looker_id, _ = ssks.candidate("Looker Studio")
+    assert profile.profile_version == "v2"
+    assert (profile.mapping_status, str(profile.candidate_role_id), str(vacancy.candidate_role_id)) == (
+        "CANDIDATE", role_id, role_id)
+    assert (reqs["Looker Studio"]["mapping_status"], str(reqs["Looker Studio"]["candidate_skill_id"])) == (
+        "CANDIDATE", looker_id)
+
+
+def test_ssks_decisions_reach_the_job_profile(client, db, ssks):
+    vacancy_id = company_with_job(client, **GROWTH)
+    ssks.decide("Looker Studio", "MAPPED_EXISTING", "SK-000321", "Looker")
+    ssks.decide("Growth Hacker", "REJECTED", entity_type="ROLE")
+
+    result = reconcile(db, store.ssks(), store.utc_now())
+    written = store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks())
+
+    assert (result.approved, result.rejected, written) == (1, 1, 1)
+    profile, reqs, vacancy = current_profile(db, vacancy_id)
+    assert profile.profile_version == "v3"
+    assert (reqs["Looker Studio"]["mapping_status"], reqs["Looker Studio"]["skill_id"],
+            reqs["Looker Studio"]["candidate_skill_id"]) == ("VERIFIED", "SK-000321", None)
+    assert (profile.mapping_status, profile.candidate_role_id, vacancy.candidate_role_id) == ("UNMAPPED", None, None)
+    assert reqs["React"]["mapping_status"] == "CANDIDATE"  # still waiting
+    assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 0  # nothing changed since
+
+
+def test_saving_a_job_never_waits_for_a_broken_ssks(client, db, ssks):
+    ssks.down = True
+    vacancy_id = company_with_job(client, **GROWTH)  # saved, with nothing sent
+
+    profile, reqs, _ = current_profile(db, vacancy_id)
+    assert (profile.mapping_status, reqs["Looker Studio"]["mapping_status"]) == ("UNMAPPED", "UNMAPPED")
+    with db.connect() as conn:
+        assert conn.execute(select(ssks_candidates)).all() == []
+
+    ssks.down = False  # the hourly reconciliation catches up
+    assert store.propose_vacancy_candidates(db, store.ssks(), store.utc_now()) == {"created": 3}

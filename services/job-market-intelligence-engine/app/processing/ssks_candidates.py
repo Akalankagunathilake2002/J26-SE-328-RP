@@ -1,40 +1,69 @@
-"""Propose skills the Shared Skill Knowledge Service doesn't know yet (POST /ssks/candidates/entities).
+"""Proposes the skills and roles SSKS doesn't know as candidates, and follows what SSKS's admins decide.
 
-    python -m app.processing.ssks_candidates            # dry run: list them, nothing is sent
-    python -m app.processing.ssks_candidates --submit   # send them (agree with the SSKS owner first)
+    python -m app.processing.ssks_candidates               # list C01's candidates and their status
+    python -m app.processing.ssks_candidates --dry-run     # what C01 would propose now (asks SSKS, sends nothing)
+    python -m app.processing.ssks_candidates --reconcile   # what the job-market-sync container does every hour
 
-Reads processed/ad_skills.jsonl (written with the skill profile, with SKILLBRIDGE_SSKS_URL set).
-A skill is proposed only if SSKS returned it as UNMATCHED and it was seen in at least --min-ads ads
-(default 2):
+Needs SKILLBRIDGE_DATABASE_URL, SKILLBRIDGE_SSKS_URL and SKILLBRIDGE_SSKS_SERVICE_KEY, and the table
+job_market.ssks_candidates (app/database/candidates.py). SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES=false stops new
+proposals; reconciliation still runs.
 
-- lexicon skills: the lexicon name, if neither the name nor any alias has an SSKS ID and the name
-  itself is UNMATCHED (qualifications are left out);
-- NER mentions: the text as written most often, if UNMATCHED.
+Proposals, made after every sync while role profiles are published (app/database/role_profiles.py):
+- skills: lexicon skills (not qualifications) without an SSKS id, in at least SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS
+  readable active ads (default 2);
+- roles: role names without an SSKS id (the taxonomy's name, or a title without seniority, place and notes in
+  brackets, see ``base_role``), in at least as many active ads;
+- company jobs (app/companies/store.py): the job title's role and the skills of a live job of a verified company.
+A name SSKS only suggests a match for (fuzzy) is proposed too, with SSKS's suggestions, so the reviewer can map
+it to the existing skill; C01 never maps it by itself. A name is proposed once: rejected or invalid names never
+again. Each proposal says where it comes from (source_component "C01", source_reference, the ads as evidence,
+a one-line context and SSKS's own normalization answer).
 
-Fuzzy matches are listed for review but never sent (SSKS may already have the skill under another
-name). Each name is sent once: results are kept in processed/ssks_candidates_submitted.json, and
-an HTTP 409 (already in SSKS, or already waiting for review) counts as done. The dry run writes
-processed/ssks_candidates.csv.
+Reconciliation (``reconcile``): sends what couldn't be sent before (SSKS was down), then asks SSKS about every
+candidate still waiting (POST /candidates/entities/status). Approved: C01 keeps the canonical SK-/RL- id next to
+the candidate id. Rejected: marked rejected, no id. When anything changed, ``sync`` publishes the role profiles
+again and writes new versions of the company job profiles whose ids changed, so C03 sees the new ids. Later,
+RabbitMQ events from SSKS can replace this polling.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
-import json
+import logging
+import re
 import sys
+import unicodedata
+import uuid
 from collections import Counter, defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
-from app.collectors.base import utc_now
-from app.collectors.config import load_settings
-from app.collectors.storage import Storage
-from app.integrations.ssks import SSKSClient, SSKSUnavailable, normalize_key
+from app.database.candidates import (
+    APPROVED,
+    INVALID,
+    NOT_FOUND,
+    PENDING,
+    REJECTED,
+    ROLE,
+    SKILL,
+    TO_SEND,
+    UNSENT,
+    ALREADY_IN_SSKS,
+    Known,
+    Mapping,
+    save,
+)
+from app.integrations.ssks import PENDING as NOT_LOOKED_UP
+from app.integrations.ssks import SSKSClient, SSKSMatch, SSKSUnavailable, Submission, normalize_key
+from app.processing.roles import UNKNOWN_TITLE, is_vague
+from app.processing.skills import AnalysedAd, SkillLexicon
 
-SOURCE_COMPONENT = "C01 job-market-intelligence-engine"
-EXCLUDED_CATEGORIES = {"Qualification"}
+log = logging.getLogger(__name__)
+
+SOURCE_COMPONENT = "C01"
+FROM_ADS = "job_market.job_ads"
+QUALIFICATION = "Qualification"  # not skills: education and certificates (see role_profiles.py)
 # Suggested SSKS skill type / nature; the reviewer can change them when approving.
 LEXICON_TYPES = {
     "Technical": ("OTHER_SKILL", "TECHNICAL"),
@@ -43,117 +72,377 @@ LEXICON_TYPES = {
     "Soft skill": ("OTHER_SKILL", "BEHAVIOURAL"),
     "Language": ("KNOWLEDGE", "OTHER"),
 }
-NER_TYPES = {"KNOWLEDGE": ("KNOWLEDGE", None), "SKILL": ("OTHER_SKILL", None)}
-
-TO_SUBMIT, FUZZY, SUBMITTED = "to submit", "fuzzy match: review by hand, not sent", "already submitted"
+MAX_WORDS = 12  # SSKS's rules for a candidate name (app/schemas/candidates.py there)
+SENTENCE_BREAK = re.compile(r"\.\s+[A-Za-z]")
+TOP = 3  # sectors, roles and titles named in a proposal's context
 
 
 @dataclass
-class Candidate:
+class Proposal:
+    entity_type: str  # SKILL | ROLE
     name: str
-    source: str  # lexicon | ner
-    ads: list[str]  # "site:job_id"
-    skill_type: str | None
-    skill_nature: str | None
-    status: str = TO_SUBMIT
+    source_reference: str  # where C01 saw it: job_market.job_ads or job_market.company_vacancies:<id>
+    context: str  # one line for the reviewer
+    evidence: list[str] = field(default_factory=list)  # "site:job_id" of the ads, or the vacancy id
+    match: SSKSMatch | None = None  # SSKS's normalization answer for the name
+    skill_type: str | None = None
+    skill_nature: str | None = None
 
     def payload(self) -> dict:
-        return {
-            "entity_type": "SKILL",
+        data = {
+            "entity_type": self.entity_type,
             "submitted_name": self.name,
-            "description": None,
-            "proposed_skill_type": self.skill_type,
-            "proposed_skill_nature": self.skill_nature,
             "source_component": SOURCE_COMPONENT,
-            "source_reference": f"{len(self.ads)} job ads, e.g. {self.ads[0]}",
+            "source_reference": self.source_reference[:255],
+            "submission_context": self.context[:1000],
+            "submission_method": "SERVICE",
+            "evidence_reference": _join(self.evidence, 500),
+            "normalization_context": self.match.normalization_context() if self.match else None,
         }
+        if self.entity_type == SKILL:
+            data["proposed_skill_type"], data["proposed_skill_nature"] = self.skill_type, self.skill_nature
+        return {key: value for key, value in data.items() if value is not None and value != ""}
 
 
-def find_candidates(rows: list[dict], min_ads: int, submitted: dict[str, dict]) -> list[Candidate]:
-    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for row in rows:
-        if row["extractor"] == "lexicon":
-            if row["label"] in EXCLUDED_CATEGORIES or row.get("lexicon_ssk_ids"):
+def acceptable_name(name: str) -> bool:
+    """SSKS's rules for a candidate name, checked first so no request is wasted: a short name, not a sentence."""
+    text = name.strip()
+    return (
+        0 < len(text) <= 255
+        and any(ch.isalnum() for ch in text)
+        and len(text.split()) <= MAX_WORDS
+        and not any(unicodedata.category(ch) == "Cc" for ch in text)
+        and not text.endswith(("?", "!", "."))
+        and ";" not in text
+        and not SENTENCE_BREAK.search(text)
+    )
+
+
+# --- what to propose --------------------------------------------------------------------------------
+
+
+def skill_proposals(
+    analysed: Iterable[AnalysedAd], lexicon: SkillLexicon, skill_ids: dict[str, tuple[str, ...]],
+    matches: dict[str, SSKSMatch], min_ads: int,
+) -> list[Proposal]:
+    """Lexicon skills (not qualifications) without an SSKS id, in at least ``min_ads`` readable ads."""
+    by_name = {skill.name: skill for skill in lexicon.skills}
+    ads: dict[str, list[AnalysedAd]] = defaultdict(list)
+    for item in analysed:
+        if not item.has_text:
+            continue
+        for skill in item.skills:
+            lexicon_skill = by_name.get(skill.name)
+            if (skill.source == "lexicon" and lexicon_skill is not None and lexicon_skill.category != QUALIFICATION
+                    and not skill_ids.get(skill.name)):
+                ads[skill.name].append(item)
+    proposals = []
+    for name, items in sorted(ads.items()):
+        match = matches.get(name, NOT_LOOKED_UP)
+        if len(items) < min_ads or match.match_type == NOT_LOOKED_UP.match_type or match.counted:
+            continue  # too rare, SSKS wasn't asked (down), or SSKS knows it after all
+        skill_type, nature = LEXICON_TYPES.get(by_name[name].category, ("OTHER_SKILL", None))
+        context = (f"Skill asked for in {len(items)} active job ads on Sri Lankan job sites. "
+                   f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
+                   f"Roles: {_top(item.role.role for item in items)}.")
+        proposals.append(Proposal(SKILL, name, FROM_ADS, context, _ad_ids(items), match, skill_type, nature))
+    return proposals
+
+
+def role_proposals(
+    groups: dict[str, list[AnalysedAd]], mappings: dict[str, Mapping], matches: dict[str, SSKSMatch], min_ads: int,
+) -> list[Proposal]:
+    """Roles without an SSKS id (UNMAPPED), in at least ``min_ads`` active ads. Not vague names ("Executive")."""
+    proposals = []
+    for name, items in sorted(groups.items()):
+        match = matches.get(name, NOT_LOOKED_UP)
+        if (mappings[name].status != "UNMAPPED" or name == UNKNOWN_TITLE or is_vague(name) or len(items) < min_ads
+                or match.match_type == NOT_LOOKED_UP.match_type):
+            continue
+        context = (f"Job role in {len(items)} active job ads on Sri Lankan job sites. "
+                   f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
+                   f"Titles: {_top(item.ad.job_title or '' for item in items)}. "
+                   "C01 keeps the seniority (Senior, Junior …) apart, as the career level.")
+        proposals.append(Proposal(ROLE, name, FROM_ADS, context, _ad_ids(items), match))
+    return proposals
+
+
+# --- sending ----------------------------------------------------------------------------------------
+
+
+def submit_proposals(engine, client: SSKSClient, proposals: Iterable[Proposal], known: Known,
+                     now: datetime) -> Counter:
+    """Send each new proposal once and keep SSKS's answer. Returns the count of each outcome."""
+    items, seen = [], set()
+    for proposal in proposals:
+        key = (proposal.entity_type, normalize_key(proposal.name))
+        if key in seen or known.blocks(proposal.entity_type, proposal.name) or not acceptable_name(proposal.name):
+            continue
+        seen.add(key)
+        items.append((proposal.entity_type, proposal.name, proposal.payload()))
+    if not known.available:
+        if items:
+            log.warning("%d SSKS candidates not sent: the table ssks_candidates is missing "
+                        "(run infrastructure/neon/migrations/2026-12-03-c01-ssks-candidates.sql)", len(items))
+        return Counter()
+    return _send(engine, client, items, now)
+
+
+def _send(engine, client: SSKSClient, items: list[tuple[str, str, dict]], now: datetime) -> Counter:
+    """Send (entity type, name, payload) items. Once SSKS is down or refuses, the rest wait as UNSENT."""
+    counts: Counter = Counter()
+    stopped: str | None = None
+    for entity_type, name, payload in items:
+        answer = None
+        if stopped is None:
+            try:
+                answer = client.submit_candidate(payload)
+            except SSKSUnavailable as exc:
+                stopped = str(exc)
+                log.warning("SSKS candidates: %s; the rest are sent at the next reconciliation", stopped)
+        with engine.begin() as conn:
+            if answer is None:
+                save(conn, entity_type, name, now, status=UNSENT, payload=payload, last_error=stopped)
+                counts["unsent"] += 1
+            else:
+                _record(conn, entity_type, name, answer, payload, now)
+                counts[answer.outcome] += 1
+    return counts
+
+
+def _record(conn, entity_type: str, name: str, answer: Submission, payload: dict, now: datetime) -> None:
+    common = dict(payload=payload, submitted_at=now, checked_at=now, last_error=None,
+                  candidate_entity_id=uuid.UUID(answer.candidate_id) if answer.candidate_id else None)
+    if answer.outcome in ("created", "pending"):
+        save(conn, entity_type, name, now, status=PENDING, canonical_id=None, canonical_name=None,
+             resolution_outcome=None, resolved_at=None, **common)
+    elif answer.outcome in ("approved", "exists"):
+        outcome = (answer.resolution_outcome or "MAPPED_EXISTING") if answer.outcome == "approved" else ALREADY_IN_SSKS
+        save(conn, entity_type, name, now, status=APPROVED, canonical_id=answer.canonical_id,
+             canonical_name=answer.canonical_name, resolution_outcome=outcome, resolved_at=now, **common)
+    else:  # invalid: SSKS's rules refuse the name
+        save(conn, entity_type, name, now, status=INVALID, **{**common, "last_error": answer.detail})
+
+
+# --- reconciliation -------------------------------------------------------------------------------
+
+
+@dataclass
+class ReconcileResult:
+    sent: Counter = field(default_factory=Counter)  # outcomes of names sent (again)
+    approved: int = 0
+    rejected: int = 0
+    not_found: int = 0
+    still_pending: int = 0
+    error: str | None = None  # SSKS couldn't be asked
+
+    @property
+    def changed(self) -> bool:
+        """Whether any id changed, so profiles must be written again."""
+        return bool(self.approved or self.rejected or self.not_found
+                    or sum(n for outcome, n in self.sent.items() if outcome != "unsent"))
+
+
+def reconcile(engine, client: SSKSClient, now: datetime) -> ReconcileResult:
+    """Send queued names, then ask SSKS about every candidate still waiting for review."""
+    result = ReconcileResult()
+    known = Known.load_from(engine)
+    if not known.available:
+        result.error = "table ssks_candidates missing"
+        return result
+    queued = [(row.entity_type, row.submitted_name, row.payload) for row in known.rows.values()
+              if row.status in TO_SEND and row.payload]
+    if queued:
+        result.sent = _send(engine, client, queued, now)
+    waiting = {str(row.candidate_entity_id): row for row in Known.load_from(engine).rows.values()
+               if row.status == PENDING and row.candidate_entity_id}
+    if not waiting:
+        return result
+    try:
+        statuses, missing = client.candidate_statuses(waiting)
+    except SSKSUnavailable as exc:
+        result.error = str(exc)
+        log.warning("SSKS candidate status not checked (%s); trying again at the next reconciliation", exc)
+        return result
+    with engine.begin() as conn:
+        for candidate_id, status in statuses.items():
+            row = waiting.get(candidate_id)
+            if row is None:
                 continue
-            if row.get("lexicon_name_match_type") in ("unmatched", "fuzzy"):
-                groups[("lexicon", row["lexicon_skill"])].append(row)
-        elif row["match_type"] in ("unmatched", "fuzzy"):
-            groups[("ner", normalize_key(row["text"]))].append(row)
-
-    candidates = []
-    for (source, key), group in groups.items():
-        ads = sorted({f"{r['site']}:{r['job_id']}" for r in group})
-        if len(ads) < min_ads:
-            continue
-        if source == "lexicon":
-            name, match_type = key, group[0]["lexicon_name_match_type"]
-            skill_type, nature = LEXICON_TYPES.get(group[0]["label"], ("OTHER_SKILL", None))
-        else:
-            name = Counter(r["text"] for r in group).most_common(1)[0][0]
-            match_type = "fuzzy" if any(r["match_type"] == "fuzzy" for r in group) else "unmatched"
-            skill_type, nature = NER_TYPES.get(Counter(r["label"] for r in group).most_common(1)[0][0], (None, None))
-        status = SUBMITTED if normalize_key(name) in submitted else FUZZY if match_type == "fuzzy" else TO_SUBMIT
-        candidates.append(Candidate(name, source, ads, skill_type, nature, status))
-    return sorted(candidates, key=lambda c: (c.status != TO_SUBMIT, -len(c.ads), c.name.lower()))
-
-
-def write_csv(path: Path, candidates: list[Candidate]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as out:
-        writer = csv.writer(out)
-        writer.writerow(["name", "source", "ads", "example_ads", "proposed_skill_type", "proposed_skill_nature", "status"])
-        for c in candidates:
-            writer.writerow([c.name, c.source, len(c.ads), "; ".join(c.ads[:3]), c.skill_type, c.skill_nature, c.status])
+            if status.review_status == "APPROVED" and status.canonical_id:
+                save(conn, row.entity_type, row.submitted_name, now, status=APPROVED, canonical_id=status.canonical_id,
+                     canonical_name=status.canonical_name, resolution_outcome=status.resolution_outcome,
+                     resolved_at=now, checked_at=now, last_error=None)
+                result.approved += 1
+            elif status.review_status == "REJECTED":
+                save(conn, row.entity_type, row.submitted_name, now, status=REJECTED, canonical_id=None,
+                     canonical_name=None, resolution_outcome="REJECTED", resolved_at=now, checked_at=now,
+                     last_error=None)
+                result.rejected += 1
+            else:
+                save(conn, row.entity_type, row.submitted_name, now, checked_at=now)
+                result.still_pending += 1
+        for candidate_id in missing:
+            row = waiting[candidate_id]
+            save(conn, row.entity_type, row.submitted_name, now, status=NOT_FOUND, checked_at=now,
+                 last_error="SSKS no longer knows this candidate: it is proposed again")
+            result.not_found += 1
+    return result
 
 
-def submit(client: SSKSClient, candidates: list[Candidate], submitted: dict[str, dict]) -> Counter:
-    results: Counter = Counter()
-    for c in candidates:
-        if c.status != TO_SUBMIT:
-            continue
-        outcome = client.submit_candidate(c.payload())  # raises SSKSUnavailable if SSKS is down
-        submitted[normalize_key(c.name)] = {"name": c.name, "result": outcome, "at": utc_now()}
-        results[outcome] += 1
-    return results
+@dataclass
+class SyncResult:
+    reconcile: ReconcileResult
+    vacancy_proposals: Counter = field(default_factory=Counter)
+    republished: bool = False
+    vacancy_profiles: int = 0  # company job profiles written again with new ids
+
+
+def sync(settings, engine=None, client: SSKSClient | None = None, sites: Sequence[str] | None = None,
+         now: datetime | None = None) -> SyncResult:
+    """Reconcile, propose the live company jobs' unknown skills and roles, and write new profile versions
+    where ids changed. Run every hour by the job-market-sync container."""
+    from app.collectors.config import load_sites
+    from app.collectors.storage import Storage
+    from app.companies import store
+    from app.database.loader import connect
+    from app.database.role_profiles import publish_role_profiles, summary
+
+    engine = engine or connect(settings.database_url)
+    cache = Storage(settings.data_dir).processed_dir / "ssks_cache.json"
+    client = client or SSKSClient(settings.ssks_url, cache_path=cache)
+    now = now or datetime.now(timezone.utc)
+    result = SyncResult(reconcile(engine, client, now))
+    if settings.ssks_submit_candidates:
+        result.vacancy_proposals = store.propose_vacancy_candidates(engine, client, now)
+    new_ids = sum(n for outcome, n in result.vacancy_proposals.items() if outcome != "unsent")
+    if result.reconcile.changed or new_ids:
+        sites = sites or [name for name, site in load_sites().items() if site.enabled]
+        log.info(summary(publish_role_profiles(engine, sites, settings.ssks_url, client=client, now=now)))
+        result.republished = True
+        result.vacancy_profiles = store.refresh_vacancy_profiles(engine, now, client)
+    return result
+
+
+def planned(settings, engine, client: SSKSClient, sites: Sequence[str] | None = None) -> list[Proposal]:
+    """What the next sync and reconciliation would propose: the ads' and the live company jobs' unknown skills
+    and roles. Only asks SSKS (normalize), sends nothing and writes nothing."""
+    from app.collectors.config import load_sites
+    from app.companies import store
+    from app.database.role_profiles import ad_proposals, read_inputs
+    from app.processing.roles import RoleTaxonomy
+
+    sites = sites or [name for name, site in load_sites().items() if site.enabled]
+    known = Known.load_from(engine)
+    lexicon = SkillLexicon.load()
+    inputs = read_inputs(engine, sites, client, lexicon)
+    proposals = ad_proposals(inputs, RoleTaxonomy.load(), lexicon, known, settings.ssks_candidate_min_ads) if inputs else []
+    if known.available:
+        with engine.connect() as conn:
+            proposals += store.vacancy_proposals(conn, known, client)
+    unique: dict[tuple[str, str], Proposal] = {}
+    for p in proposals:
+        if not known.blocks(p.entity_type, p.name) and acceptable_name(p.name):
+            unique.setdefault((p.entity_type, normalize_key(p.name)), p)
+    return list(unique.values())
+
+
+def describe(result: SyncResult) -> str:
+    r = result.reconcile
+    sent = ", ".join(f"{n} {outcome}" for outcome, n in sorted(r.sent.items())) or "none"
+    proposed = ", ".join(f"{n} {o}" for o, n in sorted(result.vacancy_proposals.items())) or "none"
+    text = (f"SSKS candidates: queued names sent: {sent}; {r.approved} approved, {r.rejected} rejected, "
+            f"{r.not_found} no longer in SSKS, {r.still_pending} still waiting; company jobs proposed: {proposed}")
+    if r.error:
+        text += f"; not checked: {r.error}"
+    if result.republished:
+        text += f"; role profiles published again, {result.vacancy_profiles} company job profiles updated"
+    return text
+
+
+# --- helpers --------------------------------------------------------------------------------------
+
+
+def _ad_ids(items: Iterable[AnalysedAd]) -> list[str]:
+    return sorted({f"{item.ad.site}:{item.ad.job_id}" for item in items})
+
+
+def _top(values: Iterable[str]) -> str:
+    """The most common values with their counts: "HR (9); IT (2)". Long values are shortened."""
+    counts = Counter(" ".join(v.split()) for v in values if v and v.strip())
+    return "; ".join(f"{_short(value)} ({n})" for value, n in counts.most_common(TOP)) or "none"
+
+
+def _short(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _join(values: list[str], limit: int) -> str:
+    """Comma-separated, cut at a whole value to fit ``limit`` characters."""
+    text = ""
+    for value in values:
+        candidate = f"{text}, {value}" if text else value
+        if len(candidate) > limit:
+            break
+        text = candidate
+    return text
+
+
+# --- command line ---------------------------------------------------------------------------------
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Propose unknown skills to the Shared Skill Knowledge Service.")
-    parser.add_argument("--min-ads", type=int, default=2, help="seen in at least this many ads (default: 2)")
-    parser.add_argument("--submit", action="store_true", help="send them (default: dry run)")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description="C01's SSKS candidates (see the module docs).")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--dry-run", action="store_true",
+                       help="list what would be proposed to SSKS now; nothing is sent or written")
+    group.add_argument("--reconcile", action="store_true",
+                       help="send queued names, check SSKS's decisions and republish changed profiles")
     args = parser.parse_args(argv)
 
-    settings = load_settings()
-    processed = Storage(settings.data_dir).processed_dir
-    rows_path = processed / "ad_skills.jsonl"
-    if not rows_path.is_file():
-        print(f"error: {rows_path} not found; build the skill profile with SKILLBRIDGE_SSKS_URL set first",
-              file=sys.stderr)
-        return 2
-    rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    submitted_path = processed / "ssks_candidates_submitted.json"
-    submitted = json.loads(submitted_path.read_text(encoding="utf-8")) if submitted_path.is_file() else {}
+    from app.collectors.config import load_settings
+    from app.database.loader import connect
 
-    candidates = find_candidates(rows, args.min_ads, submitted)
-    write_csv(processed / "ssks_candidates.csv", candidates)
-    counts = Counter(c.status for c in candidates)
-    for c in candidates:
-        print(f"  [{c.status}] {c.name} ({c.source}, {len(c.ads)} ads)")
-    print(f"{counts[TO_SUBMIT]} to submit, {counts[FUZZY]} fuzzy (not sent), {counts[SUBMITTED]} already submitted; "
-          f"list in {processed / 'ssks_candidates.csv'}")
-    if not args.submit:
-        print("Dry run: nothing was sent. Run with --submit once the SSKS owner agrees.")
-        return 0
-    if not settings.ssks_url:
-        print("error: set SKILLBRIDGE_SSKS_URL to submit", file=sys.stderr)
+    settings = load_settings()
+    if not settings.database_url:
+        print("error: set SKILLBRIDGE_DATABASE_URL", file=sys.stderr)
         return 2
-    try:
-        results = submit(SSKSClient(settings.ssks_url), candidates, submitted)
-    except SSKSUnavailable as exc:
-        print(f"error: SSKS not reachable ({exc}); nothing more was sent", file=sys.stderr)
-        return 1
-    finally:
-        submitted_path.write_text(json.dumps(submitted, indent=1, ensure_ascii=False), encoding="utf-8")
-    print(f"submitted: {results['created']} created, {results['exists']} already known to SSKS")
+    engine = connect(settings.database_url)
+    if (args.reconcile or args.dry_run) and not settings.ssks_url:
+        print("error: set SKILLBRIDGE_SSKS_URL", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        from app.collectors.storage import Storage
+
+        client = SSKSClient(settings.ssks_url, cache_path=Storage(settings.data_dir).processed_dir / "ssks_cache.json")
+        proposals = planned(settings, engine, client)
+        if client.reachable is False:
+            print("error: SSKS could not be asked (see the warning above); nothing to list", file=sys.stderr)
+            return 1
+        for p in sorted(proposals, key=lambda p: (p.entity_type, p.name.casefold())):
+            hint = f"  (SSKS suggests: {p.match.suggestion})" if p.match and p.match.suggestion else ""
+            print(f"  {p.entity_type:<5} {p.name}  [{len(p.evidence)} × {p.source_reference.split(':')[0]}]{hint}")
+        kinds = Counter(p.entity_type for p in proposals)
+        print(f"Would propose {kinds['SKILL']} skills and {kinds['ROLE']} roles (min. {settings.ssks_candidate_min_ads} "
+              "ads each; company jobs always). Nothing was sent.")
+        return 0
+    if args.reconcile:
+        result = sync(settings, engine)
+        print(describe(result))
+        return 1 if result.reconcile.error else 0
+
+    known = Known.load_from(engine)
+    if not known.available:
+        print("error: the table ssks_candidates is missing (run the 2026-12-03 migration)", file=sys.stderr)
+        return 2
+    rows = sorted(known.rows.values(), key=lambda r: (r.entity_type, r.status, r.normalized_name))
+    for row in rows:
+        target = row.canonical_id or (str(row.candidate_entity_id) if row.candidate_entity_id else "")
+        print(f"  {row.entity_type:<5} {row.status:<9} {row.submitted_name}  {target}")
+    counts = Counter((row.entity_type, row.status) for row in rows)
+    print(", ".join(f"{n} {kind.lower()} {status.lower()}" for (kind, status), n in sorted(counts.items()))
+          or "No candidates yet.")
     return 0
 
 

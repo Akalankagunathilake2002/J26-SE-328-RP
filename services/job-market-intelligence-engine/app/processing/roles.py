@@ -28,6 +28,17 @@ TITLE_NOISE = re.compile(
     r"|\b(?:urgent(?:ly)?|immediate(?:ly)?|vacanc(?:y|ies)|wanted|required|hiring)\b",
     re.IGNORECASE,
 )
+# For SSKS, which matches base roles only (its contract: seniority is the caller's business).
+BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
+AFTER_DASH = re.compile(r"\s+[-–—]\s+.*$")  # a place or team: "Branch Manager - Colombo South"
+SENIORITY_PREFIX = re.compile(r"^(?:(?:senior|sr\.?|junior|jr\.?|principal|trainee|graduate)\s+)+", re.IGNORECASE)
+LEVEL_SUFFIX = re.compile(r"\s+(?:level\s+)?(?:i{1,3}|iv|[1-4])$", re.IGNORECASE)
+# Words that only say how senior someone is: a role made of nothing else names no job ("Executive").
+VAGUE_WORDS = frozenset({
+    "executive", "manager", "assistant", "officer", "consultant", "analyst", "associate", "specialist",
+    "coordinator", "supervisor", "lead", "head", "director", "deputy", "senior", "junior", "sr", "jr", "staff",
+    "member", "team", "trainee", "intern", "employee", "worker", "position", "vacancy",
+})
 
 
 @dataclass(frozen=True)
@@ -106,6 +117,24 @@ def clean_title(title: str) -> str:
     if cleaned.isupper():
         cleaned = cleaned.title()
     return cleaned or title.strip()
+
+
+def base_role(name: str) -> str:
+    """The role a title names, as sent to SSKS: without brackets, a place or team after " - ", seniority words
+    (kept as the career level) or a level number. "Senior Compliance Officer - Head Office" → "Compliance Officer"."""
+    text = AFTER_DASH.sub("", BRACKETS.sub("", name))
+    text = LEVEL_SUFFIX.sub("", SENIORITY_PREFIX.sub("", text.strip()))
+    text = " ".join(text.split()).strip(" -–—/|,:")
+    if not text or SENIORITY_PREFIX.fullmatch(text + " "):  # nothing but seniority: "Graduate Trainee"
+        return " ".join(name.split())
+    return text
+
+
+def is_vague(name: str) -> bool:
+    """True for a role that only names a level, not a job ("Executive", "Assistant Manager"): such names are
+    never proposed to SSKS."""
+    words = re.findall(r"[a-z]+", name.lower())
+    return not words or all(word in VAGUE_WORDS for word in words)
 
 
 def _compile(patterns: list[str]) -> tuple[re.Pattern[str], ...]:
