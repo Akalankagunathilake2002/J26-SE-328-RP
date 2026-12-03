@@ -415,7 +415,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         from app.collectors.storage import Storage
 
-        client = SSKSClient(settings.ssks_url, cache_path=Storage(settings.data_dir).processed_dir / "ssks_cache.json")
+        # Dry-run may inspect any existing cache, but must not write to read-only mounts or disk.
+        client = SSKSClient(
+            settings.ssks_url,
+            cache_path=Storage(settings.data_dir).processed_dir / "ssks_cache.json",
+            persist_cache=False,
+        )
         proposals = planned(settings, engine, client)
         if client.reachable is False:
             print("error: SSKS could not be asked (see the warning above); nothing to list", file=sys.stderr)

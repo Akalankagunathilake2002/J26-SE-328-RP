@@ -132,12 +132,14 @@ class SSKSClient:
         service_key: str | None = None,
         retries: int = 2,
         retry_wait: float = 1.0,
+        persist_cache: bool = True,
     ) -> None:
         """``service_key``: SSKS's internal service key; by default SKILLBRIDGE_SSKS_SERVICE_KEY."""
         self.base_url = base_url.rstrip("/")
         self.service_key = service_key if service_key is not None else load_settings().ssks_service_key
         self.batch_size = min(batch_size, BATCH_LIMIT)
         self.cache_path = cache_path
+        self.persist_cache = persist_cache
         self.session = session or requests.Session()
         self.timeout = timeout
         self.recheck = timedelta(days=recheck_days)
@@ -274,11 +276,16 @@ class SSKSClient:
         return {kind: {} for kind in KINDS}
 
     def _save_cache(self) -> None:
-        if self.cache_path:
+        if not self.cache_path or not self.persist_cache:
+            return
+        try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.write_text(
                 json.dumps(self._cache, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8"
             )
+        except OSError as exc:
+            # Do not fail dry-runs or read-only API containers if the cache directory is not writable.
+            log.warning("Could not write SSKS cache %s (%s); continuing in memory", self.cache_path, exc)
 
 
 def _match(cached: dict | None) -> SSKSMatch:
