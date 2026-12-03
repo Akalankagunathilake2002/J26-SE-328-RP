@@ -48,12 +48,15 @@ services:
   job-market-intelligence-engine:
     environment:
       SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
+      # The same key SSKS gets above: SSKS answers C01's skill lookups only with it (X-Internal-Service-Key)
+      SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
 
   # C01's sync still runs only with: --profile job-market-sync
   # After loading the ads it publishes the role profiles C03 reads (app/database/role_profiles.py);
-  # SSKS (local) gives the skills their canonical ids.
+  # SSKS gives the skills their canonical ids (it needs SSKS's internal service key).
   job-market-sync:
     environment:
       SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
+      SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
