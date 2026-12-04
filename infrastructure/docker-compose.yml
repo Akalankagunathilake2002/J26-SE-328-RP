@@ -1,36 +1,19 @@
-# Local development stack. Run from the repository root:
+# Shared Neon PostgreSQL stack. Run from the repository root:
 #   docker compose -f infrastructure/docker-compose.yml up --build
 #
 # The API gateway (http://localhost:8080) is the only entry point to the backend services;
 # the services themselves are not published on your machine.
 #
-# Ports, credentials and the token secret come from infrastructure/.env (copy .env.example and
-# fill in the secrets). Compose stops with an error if a required secret is missing.
+# Ports, Neon host, per-schema credentials, and token secrets come from infrastructure/.env
+# (populated by infrastructure/neon/setup.sh). Compose stops with an error if a required secret is missing.
 
 name: skill-bridge
 
 services:
-  postgres:
-    image: pgvector/pgvector:pg16
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-skillbridge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}
-      POSTGRES_DB: auth_db # each service gets its own database; auth-service uses auth_db
-    ports:
-      - "127.0.0.1:${POSTGRES_HOST_PORT:-15432}:5432" # only reachable from this computer
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-      - ./postgres/init-dbs.sh:/docker-entrypoint-initdb.d/init-dbs.sh:ro
-    healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d auth_db" ]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   auth-service:
     build: ../services/auth-service
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/auth_db
+      DATABASE_URL: postgresql+asyncpg://auth_svc:${NEON_AUTH_PASSWORD:?Set NEON_AUTH_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in infrastructure/.env}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
       # Password-reset and security emails; left empty, emails are skipped (logged) and everything else works
@@ -41,18 +24,18 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Skillaro}
       APP_URL: ${APP_URL:-http://localhost:3000}
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   shared-skill-knowledge:
     build: ../services/shared-skill-knowledge
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/ssks_db
+      DATABASE_URL: postgresql+asyncpg://ssks_svc:${NEON_SSKS_PASSWORD:?Set NEON_SSKS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+      DB_SCHEMA: ssks
       SHARED_SKILL_KNOWLEDGE_PORT: ${SHARED_SKILL_KNOWLEDGE_PORT:-8005}
-    depends_on:
-      postgres:
-        condition: service_healthy
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in infrastructure/.env}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      AUTH_URL: http://auth-service:8006/auth
+      # Shared credential (>=32 chars) for internal callers (C01/C02) via X-Internal-Service-Key.
+      INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
 
   job-market-intelligence-engine:
     build:
@@ -61,16 +44,20 @@ services:
     environment:
       JOB_MARKET_INTELLIGENCE_PORT: ${JOB_MARKET_INTELLIGENCE_PORT:-8003}
       SKILLBRIDGE_DATA_DIR: /service/data
-      # Company job posts check each caller's login here (they also need a database: docker-compose.neon.yml)
+      # Company job posts check each caller's login here
       SKILLBRIDGE_AUTH_URL: http://auth-service:8006/auth
+      SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
+      SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+      SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES: ${C01_SSKS_SUBMIT_CANDIDATES:-true}
+      SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
     volumes:
       # Only the processed data (no personal details), read-only. Ads are collected by
       # job-market-sync below or on the host: see services/job-market-intelligence-engine/README.md.
       - ../services/job-market-intelligence-engine/data/processed:/service/data/processed:ro
 
   # C01 step 8: syncs the job sites once a day (06:00 Sri Lanka time by default) and loads the ads
-  # into job_market_db. Opt-in, so only the C01 owner collects ads:
-  #   docker compose --profile job-market-sync up -d --build job-market-sync
+  # into job_market on Neon. Opt-in, so only the C01 owner collects ads:
+  #   docker compose -f infrastructure/docker-compose.yml --profile job-market-sync up -d --build job-market-sync
   # The collected data stays on the host, in the service's git-ignored data/ folder.
   job-market-sync:
     build:
@@ -83,21 +70,22 @@ services:
     environment:
       SKILLBRIDGE_DATA_DIR: /service/data
       SKILLBRIDGE_SYNC_TIME: ${JOB_MARKET_SYNC_TIME:-06:00}
-      SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/job_market_db
+      SKILLBRIDGE_SSKS_URL: http://shared-skill-knowledge:8005/ssks
+      SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+      SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES: ${C01_SSKS_SUBMIT_CANDIDATES:-true}
+      SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
     volumes:
       - ../services/job-market-intelligence-engine/data:/service/data
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   learning-service:
     build: ../services/learning-service
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-skillbridge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}
-      POSTGRES_HOST: postgres
+      POSTGRES_HOST: ${NEON_HOST:?Set NEON_HOST in infrastructure/.env}
       POSTGRES_PORT: 5432
-      POSTGRES_DB: learning_db
+      POSTGRES_USER: learning_svc
+      POSTGRES_PASSWORD: ${NEON_LEARNING_PASSWORD:?Set NEON_LEARNING_PASSWORD in infrastructure/.env}
+      POSTGRES_DB: skillaro
+      POSTGRES_SSL: require
       LEARNING_SERVICE_PORT: ${LEARNING_SERVICE_PORT:?Set LEARNING_SERVICE_PORT in infrastructure/.env}
       SERVICE_PORT: ${LEARNING_SERVICE_PORT:?Set LEARNING_SERVICE_PORT in infrastructure/.env}
       # Key-free by default like the interview: answers from the local LLM on the host Mac
@@ -115,18 +103,16 @@ services:
       EMBEDDING_DIMENSION: ${LEARNING_EMBEDDING_DIMENSION:-384}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   interview-service:
     build: ../services/interview-service
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-skillbridge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}
-      POSTGRES_HOST: postgres
+      POSTGRES_HOST: ${NEON_HOST:?Set NEON_HOST in infrastructure/.env}
       POSTGRES_PORT: 5432
-      POSTGRES_DB: interview_db
+      POSTGRES_USER: interview_svc
+      POSTGRES_PASSWORD: ${NEON_INTERVIEW_PASSWORD:?Set NEON_INTERVIEW_PASSWORD in infrastructure/.env}
+      POSTGRES_DB: skillaro
+      POSTGRES_SSL: require
       INTERVIEW_SERVICE_PORT: ${INTERVIEW_SERVICE_PORT:?Set INTERVIEW_SERVICE_PORT in infrastructure/.env}
       SERVICE_PORT: ${INTERVIEW_SERVICE_PORT:?Set INTERVIEW_SERVICE_PORT in infrastructure/.env}
       # The interview runs key-free by default: questions/evaluation from a local LLM on the host Mac
@@ -172,25 +158,20 @@ services:
       GOOGLE_CALENDAR_REFRESH_TOKEN: ${GOOGLE_CALENDAR_REFRESH_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   readiness-engine:
     build: ../services/readiness-engine
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/readiness_engine_db
+      DATABASE_URL: postgresql+asyncpg://readiness_svc:${NEON_READINESS_PASSWORD:?Set NEON_READINESS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+      DB_SCHEMA: readiness
       READINESS_ENGINE_PORT: ${READINESS_ENGINE_PORT:-8010}
       SSKS_BASE_URL: http://shared-skill-knowledge:8005
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   evidence-based-skill-profile:
     build: ../services/evidence-based-skill-profile
     environment:
       EVIDENCE_SKILL_PROFILE_PORT: ${EVIDENCE_SKILL_PROFILE_PORT:-8004}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skillbridge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/.env}@postgres:5432/profile_db
+      DATABASE_URL: postgresql+asyncpg://skill_profile_svc:${NEON_SKILL_PROFILE_PASSWORD:?Set NEON_SKILL_PROFILE_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
       # Light mode for PCs with little memory: false turns off the GLiNER layer (about 1 GB less).
       USE_NEURAL_EXTRACTION: ${EVIDENCE_SKILL_PROFILE_USE_GLINER:-true}
 
@@ -216,7 +197,3 @@ services:
       - interview-service
       - readiness-engine
       - evidence-based-skill-profile
-
-volumes:
-  postgres-data:
-
