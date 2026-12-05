@@ -1,6 +1,7 @@
 import math
 import re
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from pydantic import (
@@ -70,7 +71,7 @@ def _check_finite_number(
             profile_type=profile_type,
             field=field_name,
         )
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
+    if isinstance(val, bool) or not isinstance(val, (int, float, Decimal)):
         raise ProfileValidationError(
             f"[{profile_type}] {context}: field '{field_name}' must be numeric, got {type(val).__name__}",
             profile_type=profile_type,
