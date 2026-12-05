@@ -32,7 +32,7 @@ ADS = [  # (job id, title, status)
     ("1", "HR Executive", "active"), ("2", "HR Executive", "active"), ("3", "HR Executive", "active"),
     ("4", "Senior HR Executive", "active"),
     ("5", "Payroll Officer", "active"),  # Payroll: SSKS role id set by hand in the taxonomy → not proposed
-    ("6", "HR Executive", EXPIRED),
+    ("6", "HR Executive", EXPIRED),  # closed and last seen more than 90 days ago: not counted
     ("7", "Office Assistant - Colombo", "active"), ("8", "Senior Office Assistant", "active"),  # → "Office Assistant"
     ("9", "Barista", "active"), ("10", "Barista (Female)", "active"),  # SSKS knows "Barista": RL-000077
 ]
@@ -47,7 +47,8 @@ def engine(tmp_path):
     storage.write_jsonl("topjobs", [
         clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["HR"],
                        job_title=title, company="ABC (Pvt) Ltd", description_text=TEXT, experience_level="2+ years",
-                       collected_at="2026-11-30T08:00:00+00:00", status=status))
+                       collected_at="2026-08-01T08:00:00+00:00" if status == EXPIRED else "2026-11-30T08:00:00+00:00",
+                       status=status))
         for job_id, title, status in ADS
     ])
     storage.append_sync_log({"synced_at": "2026-12-01T08:00:00+00:00", "site": "topjobs", "live_on_homepage": 1,
@@ -126,7 +127,7 @@ def test_a_proposal_says_where_it_comes_from(engine, client, ssks):
     assert communication["source_component"] == "C01" and communication["submission_method"] == "SERVICE"
     assert communication["source_reference"] == "job_market.job_ads"
     assert communication["evidence_reference"].split(", ")[:3] == ["topjobs:1", "topjobs:10", "topjobs:2"]
-    assert communication["submission_context"].startswith("Skill asked for in 9 active job ads")
+    assert communication["submission_context"].startswith("Skill asked for in 9 job ads on Sri Lankan job sites in the last 90 days")
     assert (communication["proposed_skill_type"], communication["proposed_skill_nature"]) == (
         "OTHER_SKILL", "BEHAVIOURAL")
     assert communication["normalization_context"]["status"] == "SUGGESTED"  # SSKS's guess, for the reviewer

@@ -5,7 +5,8 @@ Every request:
 - stays on the site's own host (robots.txt is per host),
 - is checked against robots.txt (see ``robots.py``),
 - waits a random 3–5 seconds after the previous request (longer if robots.txt sets a Crawl-delay),
-- is retried with exponential backoff on network errors and 5xx responses.
+- is retried with exponential backoff on network errors (including a download cut off halfway)
+  and 5xx responses.
 
 An HTTP 403 or 429 stops the whole site: the site is asking us to stop, so we do.
 """
@@ -24,6 +25,10 @@ from app.collectors.robots import RobotsPolicy
 
 USER_AGENT_PRODUCT = "SkillBridge-Research-Bot"
 USER_AGENT = USER_AGENT_PRODUCT + "/0.1 (SLIIT student project; academic research)"
+
+# The answer started but arrived broken (connection dropped mid-download, bad compression):
+# a network error like any other, so retried and then skipped, never a crash of the whole sync.
+BROKEN_BODY = (requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError)
 
 
 class CollectionError(Exception):
@@ -125,7 +130,7 @@ class PoliteClient:
                 response = self.session.get(
                     url, headers={"User-Agent": self.user_agent}, timeout=self.timeout
                 )
-            except (requests.ConnectionError, requests.Timeout) as exc:
+            except (requests.ConnectionError, requests.Timeout, *BROKEN_BODY) as exc:
                 error = exc
             else:
                 if response.status_code in (403, 429):

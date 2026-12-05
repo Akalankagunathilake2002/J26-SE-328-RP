@@ -113,6 +113,22 @@ def test_next_status(current, closing, seen, homepage_checked, expected):
     assert next_status(current, closing, "2026-10-18", seen=seen, homepage_checked=homepage_checked) == expected
 
 
+@pytest.mark.parametrize(
+    ("current", "last_seen", "seen", "expected"),
+    [
+        (ACTIVE, "2026-09-18T04:00:00+00:00", False, EXPIRED),  # not seen for 30 days
+        (ACTIVE, "2026-09-19T04:00:00+00:00", False, ACTIVE),  # 29 days: still active
+        (ACTIVE, "2026-09-18T19:00:00+00:00", False, ACTIVE),  # 00:30 on 19 Sep in Colombo: 29 days, not 30
+        (ACTIVE, "2026-09-01T04:00:00+00:00", True, ACTIVE),  # on the site again today
+        (REMOVED, "2026-09-01T04:00:00+00:00", False, REMOVED),
+        (EXPIRED, "2026-09-01T04:00:00+00:00", True, ACTIVE),
+    ],
+)
+def test_an_ad_not_seen_for_30_days_is_expired(current, last_seen, seen, expected):
+    status = next_status(current, None, "2026-10-18", seen=seen, homepage_checked=False, last_seen=last_seen)
+    assert status == expected
+
+
 def test_closing_dates_are_sri_lankan_dates():
     assert local_date("2026-10-17T18:00:00+00:00") == "2026-10-17"  # 23:30 in Colombo
     assert local_date("2026-10-17T19:00:00+00:00") == "2026-10-18"  # 00:30 in Colombo
@@ -235,3 +251,24 @@ def test_every_sync_is_logged(tmp_path, monkeypatch):
     )
     [record] = [json.loads(line) for line in (tmp_path / "processed" / "example.jsonl").read_text().splitlines()]
     assert record["status"] == ACTIVE and record["last_seen_at"]
+
+
+def test_ads_of_a_site_that_cant_be_checked_expire_after_30_days(tmp_path):
+    """itpro.lk on 5 Dec 2026: robots.txt now disallows its feeds, and its ads have no closing date."""
+    storage = Storage(tmp_path)
+    sync_day(storage, "2026-10-22T04:00:00+00:00", ["5|", "6|"], None)
+    sync_day(storage, "2026-11-20T04:00:00+00:00", ["6|"], None)
+    assert statuses(storage) == {"5": ACTIVE, "6": ACTIVE}  # 29 days: no proof yet
+
+    _, result = sync_day(storage, "2026-11-21T04:00:00+00:00", ["6|"], None)
+    assert statuses(storage) == {"5": EXPIRED, "6": ACTIVE} and result.expired == ["5"]
+
+    _, result = sync_day(storage, "2026-11-22T04:00:00+00:00", ["5|", "6|"], None)
+    assert statuses(storage)["5"] == ACTIVE and result.reactivated == ["5"]  # listed again
+
+
+def test_reparse_reports_ads_not_seen_for_30_days_as_expired(tmp_path):
+    storage = Storage(tmp_path)
+    sync_day(storage, "2026-10-22T04:00:00+00:00", ["5|"], None)
+    collector = ExampleSite(CONFIG, FakeClient({}), storage, now=lambda: "2026-12-05T04:00:00+00:00")
+    assert [ad.status for ad in collector.reparse()] == [EXPIRED]

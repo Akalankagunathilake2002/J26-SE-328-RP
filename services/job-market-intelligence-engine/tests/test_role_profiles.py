@@ -19,7 +19,7 @@ from app.database.contract import (
 )
 from app.database.loader import load
 from app.database.market_pulse import load_analysed
-from app.database.role_profiles import build_profiles, publish, publish_role_profiles
+from app.database.role_profiles import build_profiles, publish, publish_role_profiles, summary
 from app.integrations.ssks import SSKSClient, SSKSMatch
 from app.processing.roles import RoleTaxonomy
 from app.processing.skills import SkillLexicon, write_profile
@@ -28,12 +28,14 @@ from fake_ssks import FakeSSKS
 TEXT = ("Requirements:\nBachelor's degree in Human Resource Management\nExcellent communication skills in English\n"
         "Experience with payroll and HR administration\nKnowledge of labour law and MS Excel")
 NOW = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
+SEEN = "2026-10-17T08:00:00+00:00"
+LONG_AGO = "2026-07-01T08:00:00+00:00"  # more than 90 days before NOW: outside the profiles' window
 
 
-def ad(job_id, title="HR Executive", status="active", experience="2+ years", text=TEXT):
+def ad(job_id, title="HR Executive", status="active", experience="2+ years", text=TEXT, seen=SEEN):
     return clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["HR"],
-                          job_title=title, company="ABC (Pvt) Ltd", description_text=text,
-                          experience_level=experience, collected_at="2026-10-17T08:00:00+00:00", status=status))
+                          job_title=title, company="ABC (Pvt) Ltd", description_text=text, experience_level=experience,
+                          collected_at=min(seen, SEEN), last_seen_at=seen, status=status))
 
 
 @pytest.fixture
@@ -46,7 +48,7 @@ def storage(tmp_path):
         ad("1"), ad("2", experience="3–5 years"), ad("3", experience=None),  # 3 × HR Executive / Officer
         ad("4", title="Senior HR Executive"),  # SENIOR: only one ad → DRAFT
         ad("5", title="Office Assistant"),  # no SSKS role id (not in the taxonomy, SSKS not asked) → not published
-        ad("6", status=EXPIRED),  # expired ads are left out
+        ad("6", status=EXPIRED, seen=LONG_AGO),  # last seen more than 90 days ago: left out
     ])
     storage.append_sync_log({"synced_at": "2026-10-18T08:00:00+00:00", "site": "topjobs", "live_on_homepage": 1,
                              "listed": 6, "new_ads": 6, "active": 5, "expired": 1, "removed": 0, "reactivated": 0,
@@ -131,7 +133,7 @@ def test_a_changed_profile_gets_a_new_version_and_archives_the_old(engine, stora
     publish_role_profiles(engine, ["topjobs"], now=NOW)
     storage.write_jsonl("topjobs", [ad("1"), ad("2", experience="3–5 years"), ad("3", experience=None),
                                     ad("7"), ad("4", title="Senior HR Executive"), ad("5", title="Office Assistant"),
-                                    ad("6", status=EXPIRED)])
+                                    ad("6", status=EXPIRED, seen=LONG_AGO)])
     write_profile(storage, ["topjobs"])
     load(engine, storage, ["topjobs"])
 
@@ -161,7 +163,8 @@ def test_without_an_ssks_domain_the_sectors_is_used_and_a_new_one_is_a_new_versi
     result = publish_role_profiles(engine, ["topjobs"], now=NOW + timedelta(days=1), submit=False,
                                    client=ssks_client(domains={"RL-000016": ["DOM-PEOPLE"]}))
 
-    assert (result.published, result.drafts, result.archived) == (1, 1, 1)  # versions never change: new ones
+    # Versions never change: new ones. Archived: the old MID_LEVEL one and the old SENIOR draft.
+    assert (result.published, result.drafts, result.archived, result.retired_published) == (1, 1, 2, 0)
     mid = sorted(rows(engine, role_profiles, career_level="MID_LEVEL"), key=lambda r: r["profile_version"])
     assert [(p["profile_version"], p["profile_status"], p["domain_id"]) for p in mid] == [
         ("2026-10-18", "ARCHIVED", "DOM-HR"), ("2026-10-18.2", "PUBLISHED", "DOM-PEOPLE")]
@@ -186,3 +189,67 @@ def test_names_with_the_same_ssks_role_are_one_profile(engine, storage):
         publish(conn, profiles, NOW)
     profile = rows(engine, role_profiles)[0]
     assert "People Partner" in profile["observed_titles"] and profile["domain_id"] == "DOM-HR"
+
+
+LATER = datetime(2027, 1, 20, 6, 0, tzinfo=timezone.utc)  # the window starts on 22 Oct 2026
+
+
+def close_ads(engine, storage, *job_ids):
+    """By LATER, these ads closed on 17 Oct and fell out of the window; the fixture's others are still listed."""
+    ads = [ad("1"), ad("2", experience="3–5 years"), ad("3", experience=None), ad("4", title="Senior HR Executive"),
+           ad("5", title="Office Assistant")]
+    storage.write_jsonl("topjobs", [
+        ad(a.job_id, title=a.job_title, status=EXPIRED) if a.job_id in job_ids
+        else ad(a.job_id, title=a.job_title, experience=a.experience_level, seen="2027-01-19T08:00:00+00:00")
+        for a in ads] + [ad("6", status=EXPIRED, seen=LONG_AGO)])
+    write_profile(storage, ["topjobs"])
+    load(engine, storage, ["topjobs"])
+
+
+def current_profiles(engine):
+    return sorted((p["career_level"], p["profile_status"]) for p in rows(engine, role_profiles)
+                  if p["profile_status"] != "ARCHIVED")
+
+
+@pytest.mark.parametrize(("closed", "left"), [
+    (("2", "3"), [("MID_LEVEL", "DRAFT"), ("SENIOR", "DRAFT")]),  # one HR Executive ad left: a new DRAFT
+    (("1", "2", "3"), [("SENIOR", "DRAFT")]),  # none left: no MID_LEVEL profile at all
+])
+def test_a_role_and_level_with_too_few_recent_ads_has_no_published_profile(engine, storage, closed, left):
+    """5 Dec 2026: C03 kept reading profiles whose role and level had too few ads left."""
+    publish_role_profiles(engine, ["topjobs"], now=NOW, client=ssks_client(), submit=False)
+    assert current_profiles(engine) == [("MID_LEVEL", "PUBLISHED"), ("SENIOR", "DRAFT")]
+    close_ads(engine, storage, *closed)
+
+    result = publish_role_profiles(engine, ["topjobs"], now=LATER, client=ssks_client(), submit=False)
+
+    assert current_profiles(engine) == left
+    assert (result.archived, result.retired_published, result.nothing_retired) == (1, 1, False)
+    assert "1 published ones because their role and level has too few ads in the last 90 days" in summary(result)
+
+
+@pytest.mark.parametrize("client", [None, "down"])
+def test_without_an_ssks_answer_for_every_role_nothing_is_retired(engine, storage, client):
+    """Without SSKS, roles it matched have no id in that run only: their profiles must not disappear."""
+    publish_role_profiles(engine, ["topjobs"], now=NOW, client=ssks_client(), submit=False)
+    close_ads(engine, storage, "1", "2", "3")
+
+    result = publish_role_profiles(engine, ["topjobs"], now=LATER, submit=False,
+                                   client=ssks_client(down=True) if client else None)
+
+    assert ("MID_LEVEL", "PUBLISHED") in current_profiles(engine)  # kept, though its ads have closed
+    assert (result.archived, result.nothing_retired) == (0, True)
+    assert summary(result).endswith("old profiles kept: SSKS didn't answer every role name")
+
+
+def test_a_profile_counts_the_ads_of_the_last_90_days_open_or_closed(engine, storage):
+    """Choice B (5 Dec 2026): an ad that closed recently still shows what employers ask for."""
+    storage.write_jsonl("topjobs", [ad("1"), ad("2", status=EXPIRED), ad("3", status=EXPIRED),
+                                    ad("6", status=EXPIRED, seen=LONG_AGO)])
+    write_profile(storage, ["topjobs"])
+    load(engine, storage, ["topjobs"])
+
+    publish_role_profiles(engine, ["topjobs"], now=NOW)
+
+    mid = rows(engine, role_profiles, career_level="MID_LEVEL", profile_status="PUBLISHED")[0]
+    assert mid["job_posting_count"] == 3  # 1 open and 2 closed in October; ad 6 (July) is too old

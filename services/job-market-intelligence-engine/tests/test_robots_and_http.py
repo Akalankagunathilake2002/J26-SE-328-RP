@@ -7,6 +7,7 @@ import pytest
 import requests
 
 from app.collectors.http import (
+    FetchFailed,
     OffSiteURL,
     PoliteClient,
     RobotsDisallowed,
@@ -163,6 +164,28 @@ def test_retries_network_errors():
         {f"{BASE}/a": [requests.ConnectionError("reset"), FakeResponse(200, "ok")]}
     )
     assert client.get(f"{BASE}/a").text == "ok"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.ChunkedEncodingError("IncompleteRead(1212182 bytes read, 301239 more expected)"),
+        requests.exceptions.ContentDecodingError("bad gzip"),
+    ],
+)
+def test_retries_a_download_cut_off_halfway(error):
+    client, _, _ = make_client({f"{BASE}/flyer.jpg": [error, FakeResponse(200, "ok")]})
+    assert client.get(f"{BASE}/flyer.jpg").text == "ok"
+
+
+def test_a_download_that_keeps_breaking_fails_instead_of_crashing_the_sync():
+    """5 Dec 2026: one flyer cut off halfway stopped the whole topjobs sync."""
+    client, session, _ = make_client(
+        {f"{BASE}/flyer.jpg": [requests.exceptions.ChunkedEncodingError("cut off")]}
+    )
+    with pytest.raises(FetchFailed):  # the collectors skip the flyer on FetchFailed
+        client.get(f"{BASE}/flyer.jpg")
+    assert session.requested.count(f"{BASE}/flyer.jpg") == 4  # first try and 3 retries
 
 
 @pytest.mark.parametrize("status", [403, 429])

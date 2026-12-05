@@ -10,9 +10,9 @@ proposals; reconciliation still runs.
 
 Proposals, made after every sync while role profiles are published (app/database/role_profiles.py):
 - skills: lexicon skills (not qualifications) without an SSKS id, in at least SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS
-  readable active ads (default 2);
+  readable ads of the role profiles' 90-day window (default 2);
 - roles: role names without an SSKS id (the taxonomy's name, or a title without seniority, place and notes in
-  brackets, see ``base_role``), in at least as many active ads;
+  brackets, see ``base_role``), in at least as many of those ads;
 - company jobs (app/companies/store.py): the job title's role and the skills of a live job of a verified company.
 A name SSKS only suggests a match for (fuzzy) is proposed too, with SSKS's suggestions, so the reviewer can map
 it to the existing skill; C01 never maps it by itself. A name is proposed once: rejected or invalid names never
@@ -142,7 +142,7 @@ def skill_proposals(
         if len(items) < min_ads or match.match_type == NOT_LOOKED_UP.match_type or match.counted:
             continue  # too rare, SSKS wasn't asked (down), or SSKS knows it after all
         skill_type, nature = LEXICON_TYPES.get(by_name[name].category, ("OTHER_SKILL", None))
-        context = (f"Skill asked for in {len(items)} active job ads on Sri Lankan job sites. "
+        context = (f"Skill asked for in {len(items)} job ads on Sri Lankan job sites in the last 90 days. "
                    f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
                    f"Roles: {_top(item.role.role for item in items)}.")
         proposals.append(Proposal(SKILL, name, FROM_ADS, context, _ad_ids(items), match, skill_type, nature))
@@ -152,14 +152,14 @@ def skill_proposals(
 def role_proposals(
     groups: dict[str, list[AnalysedAd]], mappings: dict[str, Mapping], matches: dict[str, SSKSMatch], min_ads: int,
 ) -> list[Proposal]:
-    """Roles without an SSKS id (UNMAPPED), in at least ``min_ads`` active ads. Not vague names ("Executive")."""
+    """Roles without an SSKS id (UNMAPPED), in at least ``min_ads`` ads. Not vague names ("Executive")."""
     proposals = []
     for name, items in sorted(groups.items()):
         match = matches.get(name, NOT_LOOKED_UP)
         if (mappings[name].status != "UNMAPPED" or name == UNKNOWN_TITLE or is_vague(name) or len(items) < min_ads
                 or match.match_type == NOT_LOOKED_UP.match_type):
             continue
-        context = (f"Job role in {len(items)} active job ads on Sri Lankan job sites. "
+        context = (f"Job role in {len(items)} job ads on Sri Lankan job sites in the last 90 days. "
                    f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
                    f"Titles: {_top(item.ad.job_title or '' for item in items)}. "
                    "C01 keeps the seniority (Senior, Junior …) apart, as the career level.")
