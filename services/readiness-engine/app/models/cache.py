@@ -15,12 +15,15 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-from app.db.base import Base
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
-class KnowledgeSnapshot(Base):
+class _LegacyCacheBase(DeclarativeBase):
+    # Isolated metadata keeps prohibited cache tables out of active C03 v1.2 Base.metadata.
+    pass
+
+
+class KnowledgeSnapshot(_LegacyCacheBase):
     __tablename__ = "knowledge_snapshots"
 
     snapshot_id: Mapped[uuid.UUID] = mapped_column(
@@ -58,7 +61,7 @@ class KnowledgeSnapshot(Base):
     )
 
 
-class CachedSkill(Base):
+class CachedSkill(_LegacyCacheBase):
     __tablename__ = "cached_skills"
 
     snapshot_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,7 +86,7 @@ class CachedSkill(Base):
     )
 
 
-class CachedAlias(Base):
+class CachedAlias(_LegacyCacheBase):
     __tablename__ = "cached_aliases"
 
     snapshot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -116,7 +119,7 @@ class CachedAlias(Base):
     )
 
 
-class CachedRelationship(Base):
+class CachedRelationship(_LegacyCacheBase):
     __tablename__ = "cached_relationships"
 
     snapshot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -153,7 +156,7 @@ class CachedRelationship(Base):
     snapshot: Mapped["KnowledgeSnapshot"] = relationship(back_populates="relationships")
 
 
-class CachedSkillEmbedding(Base):
+class CachedSkillEmbedding(_LegacyCacheBase):
     __tablename__ = "cached_skill_embeddings"
 
     snapshot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)

@@ -1,53 +1,49 @@
-"""Database models for Readiness Engine."""
+"""Database models for Readiness Engine (C03 v1.2 readiness schema)."""
 
 from app.db.base import Base
 from app.models.analysis import (
     Analysis,
+    AnalysisEducationResult,
+    AnalysisExperienceEvidence,
+    AnalysisExperienceResult,
     AnalysisPrioritySkill,
     AnalysisReport,
     AnalysisSkillResult,
     AnalysisStatus,
     CandidateDiscoveryRun,
 )
-from app.models.cache import (
-    CachedAlias,
-    CachedRelationship,
-    CachedSkill,
-    CachedSkillEmbedding,
-    KnowledgeSnapshot,
-)
 from app.models.profiles import (
     IndustryProfile,
+    IndustryProfileEducation,
+    IndustryProfileExperience,
     IndustryProfileRequirement,
     IndustrySkillEvidence,
     SkillEvidence,
+    UserProfileEducation,
+    UserProfileExperience,
     UserSkillProfile,
     UserSkillProfileSkill,
 )
 
-# Backward-compatibility aliases
-StudentProfile = UserSkillProfile
-StudentProfileSkill = UserSkillProfileSkill
-
 __all__ = [
     "Analysis",
+    "AnalysisEducationResult",
+    "AnalysisExperienceEvidence",
+    "AnalysisExperienceResult",
     "AnalysisPrioritySkill",
     "AnalysisReport",
     "AnalysisSkillResult",
     "AnalysisStatus",
     "Base",
-    "CachedAlias",
-    "CachedRelationship",
-    "CachedSkill",
-    "CachedSkillEmbedding",
     "CandidateDiscoveryRun",
     "IndustryProfile",
+    "IndustryProfileEducation",
+    "IndustryProfileExperience",
     "IndustryProfileRequirement",
     "IndustrySkillEvidence",
-    "KnowledgeSnapshot",
     "SkillEvidence",
-    "StudentProfile",
-    "StudentProfileSkill",
+    "UserProfileEducation",
+    "UserProfileExperience",
     "UserSkillProfile",
     "UserSkillProfileSkill",
 ]

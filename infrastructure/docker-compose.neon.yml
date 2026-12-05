@@ -1,5 +1,5 @@
-# Opt-in: run Auth, SSKS, C01 (Market Pulse API and daily sync) and C02 against the shared Neon database `skillaro`.
-# Every other service keeps using the local postgres container until its code matches the v2 tables.
+# Shared Neon PostgreSQL override: configures Auth, SSKS, C01, C02, C03, and C04 against Neon `skillaro`.
+# Kept compatible with layered invocation:
 #
 #   cd infrastructure
 #   docker compose -f docker-compose.yml -f docker-compose.neon.yml up --build
@@ -25,6 +25,12 @@ services:
   evidence-based-skill-profile:
     environment:
       DATABASE_URL: postgresql+asyncpg://skill_profile_svc:${NEON_SKILL_PROFILE_PASSWORD:?Set NEON_SKILL_PROFILE_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+
+  readiness-engine:
+    environment:
+      DATABASE_URL: postgresql+asyncpg://readiness_svc:${NEON_READINESS_PASSWORD:?Set NEON_READINESS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+      DB_SCHEMA: readiness
+      SSKS_BASE_URL: http://shared-skill-knowledge:8005
 
   # C04: each service logs in as its own login, so its tables land in its own schema (learning, interview)
   learning-service:

@@ -8,10 +8,9 @@ from app.config.settings import get_settings
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
-    from app.db.session import create_tables, dispose_engine
+    from app.db.session import dispose_engine
 
-    # Ensure database schema is initialized on startup, matching shared-skill-knowledge
-    await create_tables()
+    # Startup must never execute DDL or alter the shared Neon schema.
     yield
     await dispose_engine()
 
