@@ -1,0 +1,863 @@
+"""C03-owned Readiness repository for insert-only, idempotent snapshot ingestion and reads."""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.models.profiles import (
+    IndustryProfile,
+    IndustryProfileEducation,
+    IndustryProfileExperience,
+    IndustryProfileRequirement,
+    IndustrySkillEvidence,
+    SkillEvidence,
+    UserProfileEducation,
+    UserProfileExperience,
+    UserSkillProfile,
+    UserSkillProfileSkill,
+)
+from app.repositories.common import (
+    IngestionStatus,
+    SkippedRecord,
+    SnapshotConflictError,
+    SnapshotIntegrityError,
+)
+from app.repositories.upstream_c01_repo import C01IndustryProfileBundle
+from app.repositories.upstream_c02_repo import (
+    C02EducationRecord,
+    C02ExperienceRecord,
+    C02ProfileAvailability,
+    C02StudentProfileBundle,
+    C02StudentProfileLookupResult,
+)
+
+_VALID_MAPPING_STATUSES = frozenset({"VERIFIED", "CANDIDATE", "UNMAPPED"})
+_VALID_SKILL_TYPES = frozenset({"TECHNICAL", "BEHAVIOURAL"})
+_VALID_PROFICIENCY_LEVELS = frozenset({"BEGINNER", "INTERMEDIATE", "ADVANCED"})
+_VALID_PROFICIENCY_SOURCES = frozenset(
+    {"SELF_REPORTED", "ASSESSMENT", "INFERRED", "NOT_ASSESSED"}
+)
+_VALID_EDU_COMPLETION = frozenset({"COMPLETED", "IN_PROGRESS", "NOT_COMPLETED"})
+_VALID_IND_EDU_COMPLETION = frozenset({"COMPLETED", "IN_PROGRESS", "EITHER"})
+_VALID_PROFILE_STATUSES = frozenset({"DRAFT", "PUBLISHED", "ARCHIVED"})
+_VALID_CAREER_LEVELS = frozenset(
+    {
+        "INTERN",
+        "TRAINEE",
+        "JUNIOR",
+        "MID_LEVEL",
+        "SENIOR",
+        "LEAD",
+        "PRINCIPAL",
+        "EXECUTIVE",
+    }
+)
+
+
+@dataclass(frozen=True)
+class StudentSnapshotIngestionResult:
+    status: IngestionStatus
+    snapshot: UserSkillProfile | None
+    source_profile_id: uuid.UUID | None = None
+    skill_id_map: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    skipped_records: tuple[SkippedRecord, ...] = ()
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class IndustrySnapshotIngestionResult:
+    status: IngestionStatus
+    snapshot: IndustryProfile | None
+    source_profile_id: uuid.UUID | None = None
+    requirement_id_map: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    skipped_records: tuple[SkippedRecord, ...] = ()
+    reason: str | None = None
+
+
+@asynccontextmanager
+async def _atomic_write_tx(session: AsyncSession):
+    """Use a savepoint if already inside a transaction, else manage a top-level transaction."""
+    if session.in_transaction():
+        async with session.begin_nested():
+            yield
+    else:
+        async with session.begin():
+            yield
+
+
+def _validate_mapping_pair(
+    mapping_status: str,
+    canonical_id: str | None,
+    candidate_id: uuid.UUID | None,
+    *,
+    allow_unmapped: bool = True,
+    context: str,
+) -> None:
+    if mapping_status not in _VALID_MAPPING_STATUSES:
+        raise SnapshotIntegrityError(
+            f"{context}: invalid mapping_status {mapping_status!r}"
+        )
+    if mapping_status == "VERIFIED":
+        if not canonical_id or candidate_id is not None:
+            raise SnapshotIntegrityError(
+                f"{context}: VERIFIED mapping requires canonical_id and NULL candidate_id"
+            )
+    elif mapping_status == "CANDIDATE":
+        if canonical_id is not None or candidate_id is None:
+            raise SnapshotIntegrityError(
+                f"{context}: CANDIDATE mapping requires NULL canonical_id and candidate_id"
+            )
+    elif mapping_status == "UNMAPPED":
+        if not allow_unmapped:
+            raise SnapshotIntegrityError(
+                f"{context}: UNMAPPED mapping is not permitted"
+            )
+        if canonical_id is not None or candidate_id is not None:
+            raise SnapshotIntegrityError(
+                f"{context}: UNMAPPED mapping requires both IDs to be NULL"
+            )
+
+
+def _validate_unit_interval(value: Decimal | None, *, field_name: str, context: str) -> None:
+    if value is None:
+        return
+    if value < Decimal("0") or value > Decimal("1"):
+        raise SnapshotIntegrityError(
+            f"{context}: {field_name} must be between 0 and 1, got {value}"
+        )
+
+
+def _normalize_c02_education(
+    edu: C02EducationRecord,
+) -> tuple[dict[str, Any] | None, SkippedRecord | None]:
+    """Validate a C02 education record without fabricating qualification or completion data."""
+    source_id = str(edu.education_id)
+    qual = edu.qualification_level.strip() if edu.qualification_level else ""
+    if not qual:
+        return None, SkippedRecord(
+            record_type="user_profile_education",
+            source_id=source_id,
+            reason="missing_qualification_level",
+        )
+
+    comp = edu.completion_status.strip().upper() if edu.completion_status else ""
+    if comp not in _VALID_EDU_COMPLETION:
+        return None, SkippedRecord(
+            record_type="user_profile_education",
+            source_id=source_id,
+            reason="invalid_or_missing_completion_status",
+        )
+
+    if edu.start_date is not None and edu.end_date is not None and edu.end_date < edu.start_date:
+        return None, SkippedRecord(
+            record_type="user_profile_education",
+            source_id=source_id,
+            reason="invalid_date_range",
+        )
+
+    return {
+        "source_education_id": edu.education_id,
+        "qualification_level": qual,
+        "field_of_study": edu.field_of_study,
+        "completion_status": comp,
+        "institution": edu.institution,
+        "start_date": edu.start_date,
+        "end_date": edu.end_date,
+    }, None
+
+
+def _normalize_c02_experience(
+    exp: C02ExperienceRecord,
+) -> tuple[dict[str, Any] | None, SkippedRecord | None]:
+    """Validate a C02 experience record without fabricating role or employment fields."""
+    source_id = str(exp.experience_id)
+    position = exp.position.strip() if exp.position else ""
+    if not position:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="missing_position",
+        )
+
+    exp_type = exp.experience_type.strip() if exp.experience_type else ""
+    if not exp_type:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="missing_experience_type",
+        )
+
+    if exp.role_id is not None and exp.candidate_role_id is not None:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="ambiguous_role_mapping",
+        )
+
+    if exp.mapping_status is not None:
+        mapping_status = exp.mapping_status.strip().upper()
+    elif exp.role_id is not None:
+        mapping_status = "VERIFIED"
+    elif exp.candidate_role_id is not None:
+        mapping_status = "CANDIDATE"
+    else:
+        mapping_status = "UNMAPPED"
+
+    try:
+        _validate_mapping_pair(
+            mapping_status,
+            exp.role_id,
+            exp.candidate_role_id,
+            context=f"user_profile_experience({source_id})",
+        )
+    except SnapshotIntegrityError:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="inconsistent_mapping_status",
+        )
+
+    is_current = bool(exp.is_current) if exp.is_current is not None else False
+    if is_current and exp.end_date is not None:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="current_experience_with_end_date",
+        )
+
+    if exp.start_date is not None and exp.end_date is not None and exp.end_date < exp.start_date:
+        return None, SkippedRecord(
+            record_type="user_profile_experience",
+            source_id=source_id,
+            reason="invalid_date_range",
+        )
+
+    return {
+        "source_experience_id": exp.experience_id,
+        "position": position,
+        "role_id": exp.role_id,
+        "candidate_role_id": exp.candidate_role_id,
+        "mapping_status": mapping_status,
+        "experience_type": exp_type,
+        "organisation": exp.organisation,
+        "start_date": exp.start_date,
+        "end_date": exp.end_date,
+        "is_current": is_current,
+        "description": exp.description,
+    }, None
+
+
+class ReadinessSnapshotRepository:
+    """Insert-only repository for immutable C03 student and industry snapshots."""
+
+    async def get_user_snapshot_by_id(
+        self, session: AsyncSession, snapshot_id: uuid.UUID
+    ) -> UserSkillProfile | None:
+        stmt = (
+            select(UserSkillProfile)
+            .where(UserSkillProfile.id == snapshot_id)
+            .options(
+                selectinload(UserSkillProfile.skills).selectinload(
+                    UserSkillProfileSkill.evidence
+                ),
+                selectinload(UserSkillProfile.education_records),
+                selectinload(UserSkillProfile.experience_records),
+            )
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def get_user_snapshot_by_source_profile_id(
+        self, session: AsyncSession, source_profile_id: uuid.UUID
+    ) -> UserSkillProfile | None:
+        stmt = (
+            select(UserSkillProfile)
+            .where(UserSkillProfile.source_profile_id == source_profile_id)
+            .options(
+                selectinload(UserSkillProfile.skills).selectinload(
+                    UserSkillProfileSkill.evidence
+                ),
+                selectinload(UserSkillProfile.education_records),
+                selectinload(UserSkillProfile.experience_records),
+            )
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def get_industry_snapshot_by_id(
+        self, session: AsyncSession, snapshot_id: uuid.UUID
+    ) -> IndustryProfile | None:
+        stmt = (
+            select(IndustryProfile)
+            .where(IndustryProfile.id == snapshot_id)
+            .options(
+                selectinload(IndustryProfile.requirements).selectinload(
+                    IndustryProfileRequirement.sample_evidence
+                ),
+                selectinload(IndustryProfile.education_requirements),
+                selectinload(IndustryProfile.experience_requirements),
+            )
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def get_industry_snapshot_by_source_profile_id(
+        self, session: AsyncSession, source_profile_id: uuid.UUID
+    ) -> IndustryProfile | None:
+        stmt = (
+            select(IndustryProfile)
+            .where(IndustryProfile.source_profile_id == source_profile_id)
+            .options(
+                selectinload(IndustryProfile.requirements).selectinload(
+                    IndustryProfileRequirement.sample_evidence
+                ),
+                selectinload(IndustryProfile.education_requirements),
+                selectinload(IndustryProfile.experience_requirements),
+            )
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def ingest_student_profile_snapshot(
+        self,
+        session: AsyncSession,
+        source: C02StudentProfileBundle | C02StudentProfileLookupResult,
+        *,
+        source_message_id: str | None = None,
+        raw_payload: dict[str, Any] | None = None,
+    ) -> StudentSnapshotIngestionResult:
+        """Idempotently copy a structured C02 profile version into C03 immutable tables."""
+        if isinstance(source, C02StudentProfileLookupResult):
+            if (
+                source.status == C02ProfileAvailability.UNAVAILABLE
+                or source.profile is None
+            ):
+                return StudentSnapshotIngestionResult(
+                    status=IngestionStatus.UNAVAILABLE,
+                    snapshot=None,
+                    source_profile_id=None,
+                    reason=source.reason
+                    or "No structured student profile available in C02",
+                )
+            bundle = source.profile
+        else:
+            bundle = source
+
+        hdr = bundle.header
+        existing = await self.get_user_snapshot_by_source_profile_id(
+            session, hdr.profile_id
+        )
+        if existing is not None:
+            return StudentSnapshotIngestionResult(
+                status=IngestionStatus.EXISTING,
+                snapshot=existing,
+                source_profile_id=hdr.profile_id,
+            )
+
+        version_conflict = (
+            await session.execute(
+                select(UserSkillProfile.id, UserSkillProfile.source_profile_id).where(
+                    UserSkillProfile.user_id == hdr.user_id,
+                    UserSkillProfile.profile_version == hdr.profile_version,
+                )
+            )
+        ).first()
+        if version_conflict is not None:
+            raise SnapshotConflictError(
+                f"Immutable snapshot already exists for user_id={hdr.user_id}, "
+                f"profile_version={hdr.profile_version} with different source_profile_id="
+                f"{version_conflict.source_profile_id}"
+            )
+
+        _validate_unit_interval(
+            hdr.completeness_score,
+            field_name="completeness_score",
+            context=f"user_skill_profiles({hdr.profile_id})",
+        )
+
+        now = datetime.now(UTC)
+        local_profile_id = uuid.uuid4()
+        skill_id_map: dict[uuid.UUID, uuid.UUID] = {}
+        seen_canonical_skills: set[str] = set()
+        seen_candidate_skills: set[uuid.UUID] = set()
+        skipped: list[SkippedRecord] = []
+
+        skill_rows: list[UserSkillProfileSkill] = []
+        for sk in bundle.skills:
+            ctx = f"user_skill_profile_skills({sk.profile_skill_id})"
+            _validate_mapping_pair(
+                sk.mapping_status,
+                sk.skill_id,
+                sk.candidate_skill_id,
+                context=ctx,
+            )
+            if sk.skill_type not in _VALID_SKILL_TYPES:
+                raise SnapshotIntegrityError(f"{ctx}: invalid skill_type {sk.skill_type!r}")
+            _validate_unit_interval(
+                sk.evidence_confidence, field_name="evidence_confidence", context=ctx
+            )
+            _validate_unit_interval(
+                sk.proficiency_score, field_name="proficiency_score", context=ctx
+            )
+            if (
+                sk.proficiency_level is not None
+                and sk.proficiency_level not in _VALID_PROFICIENCY_LEVELS
+            ):
+                raise SnapshotIntegrityError(
+                    f"{ctx}: invalid proficiency_level {sk.proficiency_level!r}"
+                )
+            if (
+                sk.proficiency_source is not None
+                and sk.proficiency_source not in _VALID_PROFICIENCY_SOURCES
+            ):
+                raise SnapshotIntegrityError(
+                    f"{ctx}: invalid proficiency_source {sk.proficiency_source!r}"
+                )
+            if sk.skill_id is not None:
+                if sk.skill_id in seen_canonical_skills:
+                    raise SnapshotIntegrityError(
+                        f"{ctx}: duplicate canonical skill_id {sk.skill_id!r} in profile"
+                    )
+                seen_canonical_skills.add(sk.skill_id)
+            if sk.candidate_skill_id is not None:
+                if sk.candidate_skill_id in seen_candidate_skills:
+                    raise SnapshotIntegrityError(
+                        f"{ctx}: duplicate candidate_skill_id {sk.candidate_skill_id} in profile"
+                    )
+                seen_candidate_skills.add(sk.candidate_skill_id)
+
+            local_skill_id = uuid.uuid4()
+            skill_id_map[sk.profile_skill_id] = local_skill_id
+            skill_rows.append(
+                UserSkillProfileSkill(
+                    id=local_skill_id,
+                    user_skill_profile_id=local_profile_id,
+                    skill_id=sk.skill_id,
+                    candidate_skill_id=sk.candidate_skill_id,
+                    standard_name=sk.standard_name,
+                    primary_observed_term=sk.primary_observed_term,
+                    observed_terms=list(sk.observed_terms or ()),
+                    mapping_status=sk.mapping_status,
+                    skill_type=sk.skill_type,
+                    evidence_confidence=sk.evidence_confidence,
+                    proficiency_score=sk.proficiency_score,
+                    proficiency_level=sk.proficiency_level,
+                    proficiency_source=sk.proficiency_source,
+                    created_at=now,
+                )
+            )
+
+        evidence_rows: list[SkillEvidence] = []
+        seen_evidence_pairs: set[tuple[uuid.UUID, uuid.UUID]] = set()
+        for ev in bundle.evidence:
+            local_skill_id = skill_id_map.get(ev.profile_skill_id)
+            if local_skill_id is None:
+                raise SnapshotIntegrityError(
+                    f"skill_evidence({ev.evidence_id}): references unknown profile_skill_id "
+                    f"{ev.profile_skill_id}"
+                )
+            pair = (local_skill_id, ev.evidence_id)
+            if pair in seen_evidence_pairs:
+                raise SnapshotIntegrityError(
+                    f"skill_evidence({ev.evidence_id}): duplicate evidence_id for skill "
+                    f"{ev.profile_skill_id}"
+                )
+            seen_evidence_pairs.add(pair)
+            evidence_rows.append(
+                SkillEvidence(
+                    id=uuid.uuid4(),
+                    user_skill_profile_skill_id=local_skill_id,
+                    evidence_id=ev.evidence_id,
+                    source_type=ev.source_type,
+                    source_name=ev.source_name,
+                    evidence_type=ev.evidence_type,
+                    excerpt=ev.excerpt,
+                    verified=bool(ev.verified),
+                    created_at=now,
+                )
+            )
+
+        edu_rows: list[UserProfileEducation] = []
+        for edu in bundle.education_records:
+            normalized_edu, skip = _normalize_c02_education(edu)
+            if skip is not None:
+                skipped.append(skip)
+                continue
+            assert normalized_edu is not None
+            edu_rows.append(
+                UserProfileEducation(
+                    id=uuid.uuid4(),
+                    user_skill_profile_id=local_profile_id,
+                    created_at=now,
+                    **normalized_edu,
+                )
+            )
+
+        exp_rows: list[UserProfileExperience] = []
+        for exp in bundle.experience_records:
+            normalized_exp, skip = _normalize_c02_experience(exp)
+            if skip is not None:
+                skipped.append(skip)
+                continue
+            assert normalized_exp is not None
+            exp_rows.append(
+                UserProfileExperience(
+                    id=uuid.uuid4(),
+                    user_skill_profile_id=local_profile_id,
+                    created_at=now,
+                    **normalized_exp,
+                )
+            )
+
+        profile = UserSkillProfile(
+            id=local_profile_id,
+            source_profile_id=hdr.profile_id,
+            user_id=hdr.user_id,
+            profile_version=hdr.profile_version,
+            domain_id=hdr.domain_id,
+            completeness_score=hdr.completeness_score,
+            source_message_id=source_message_id,
+            raw_payload=raw_payload,
+            source_created_at=hdr.created_at,
+            received_at=now,
+            created_at=now,
+        )
+
+        async with _atomic_write_tx(session):
+            session.add(profile)
+            await session.flush()
+            if skill_rows:
+                session.add_all(skill_rows)
+                await session.flush()
+            if evidence_rows:
+                session.add_all(evidence_rows)
+                await session.flush()
+            if edu_rows:
+                session.add_all(edu_rows)
+                await session.flush()
+            if exp_rows:
+                session.add_all(exp_rows)
+                await session.flush()
+
+        stored = await self.get_user_snapshot_by_id(session, local_profile_id)
+        return StudentSnapshotIngestionResult(
+            status=IngestionStatus.CREATED,
+            snapshot=stored or profile,
+            source_profile_id=hdr.profile_id,
+            skill_id_map=skill_id_map,
+            skipped_records=tuple(skipped),
+        )
+
+    async def ingest_industry_profile_snapshot(
+        self,
+        session: AsyncSession,
+        bundle: C01IndustryProfileBundle,
+        *,
+        source_message_id: str | None = None,
+        raw_payload: dict[str, Any] | None = None,
+    ) -> IndustrySnapshotIngestionResult:
+        """Idempotently copy a C01 ROLE or VACANCY profile bundle into C03 immutable tables."""
+        hdr = bundle.header
+        existing = await self.get_industry_snapshot_by_source_profile_id(
+            session, hdr.profile_id
+        )
+        if existing is not None:
+            return IndustrySnapshotIngestionResult(
+                status=IngestionStatus.EXISTING,
+                snapshot=existing,
+                source_profile_id=hdr.profile_id,
+            )
+
+        ctx = f"industry_profiles({hdr.profile_id})"
+        if hdr.profile_type not in ("ROLE", "VACANCY"):
+            raise SnapshotIntegrityError(f"{ctx}: invalid profile_type {hdr.profile_type!r}")
+        if hdr.profile_status not in _VALID_PROFILE_STATUSES:
+            raise SnapshotIntegrityError(
+                f"{ctx}: invalid profile_status {hdr.profile_status!r}"
+            )
+        if hdr.career_level is not None and hdr.career_level not in _VALID_CAREER_LEVELS:
+            raise SnapshotIntegrityError(
+                f"{ctx}: invalid career_level {hdr.career_level!r}"
+            )
+
+        if hdr.profile_type == "ROLE":
+            if hdr.vacancy_id is not None or hdr.career_level is None:
+                raise SnapshotIntegrityError(
+                    f"{ctx}: ROLE profile requires NULL vacancy_id and non-NULL career_level"
+                )
+            _validate_mapping_pair(
+                hdr.mapping_status,
+                hdr.role_id,
+                hdr.candidate_role_id,
+                allow_unmapped=False,
+                context=ctx,
+            )
+            conflict_stmt = select(
+                IndustryProfile.id, IndustryProfile.source_profile_id
+            ).where(
+                IndustryProfile.profile_type == "ROLE",
+                IndustryProfile.career_level == hdr.career_level,
+                IndustryProfile.profile_version == hdr.profile_version,
+                IndustryProfile.role_id == hdr.role_id
+                if hdr.role_id is not None
+                else IndustryProfile.candidate_role_id == hdr.candidate_role_id,
+            )
+        else:
+            if hdr.vacancy_id is None:
+                raise SnapshotIntegrityError(
+                    f"{ctx}: VACANCY profile requires non-NULL vacancy_id"
+                )
+            _validate_mapping_pair(
+                hdr.mapping_status,
+                hdr.role_id,
+                hdr.candidate_role_id,
+                allow_unmapped=True,
+                context=ctx,
+            )
+            conflict_stmt = select(
+                IndustryProfile.id, IndustryProfile.source_profile_id
+            ).where(
+                IndustryProfile.profile_type == "VACANCY",
+                IndustryProfile.vacancy_id == hdr.vacancy_id,
+                IndustryProfile.profile_version == hdr.profile_version,
+            )
+
+        version_conflict = (await session.execute(conflict_stmt)).first()
+        if version_conflict is not None:
+            raise SnapshotConflictError(
+                f"Immutable industry snapshot already exists for target version "
+                f"{hdr.profile_version!r} with different source_profile_id="
+                f"{version_conflict.source_profile_id}"
+            )
+
+        now = datetime.now(UTC)
+        local_profile_id = uuid.uuid4()
+        req_id_map: dict[uuid.UUID, uuid.UUID] = {}
+        seen_canonical_skills: set[str] = set()
+        seen_candidate_skills: set[uuid.UUID] = set()
+
+        req_rows: list[IndustryProfileRequirement] = []
+        for req in bundle.requirements:
+            rctx = f"industry_profile_requirements({req.requirement_id})"
+            _validate_mapping_pair(
+                req.mapping_status,
+                req.skill_id,
+                req.candidate_skill_id,
+                context=rctx,
+            )
+            if req.skill_type not in _VALID_SKILL_TYPES:
+                raise SnapshotIntegrityError(f"{rctx}: invalid skill_type {req.skill_type!r}")
+            _validate_unit_interval(req.demand_weight, field_name="demand_weight", context=rctx)
+            _validate_unit_interval(
+                req.demand_frequency, field_name="demand_frequency", context=rctx
+            )
+            _validate_unit_interval(
+                req.required_proficiency_score,
+                field_name="required_proficiency_score",
+                context=rctx,
+            )
+            if (
+                req.required_proficiency_level is not None
+                and req.required_proficiency_level not in _VALID_PROFICIENCY_LEVELS
+            ):
+                raise SnapshotIntegrityError(
+                    f"{rctx}: invalid required_proficiency_level "
+                    f"{req.required_proficiency_level!r}"
+                )
+
+            if hdr.profile_type == "ROLE":
+                if req.importance is not None:
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: ROLE requirement must have NULL importance"
+                    )
+                if req.demand_frequency is None or req.demand_weight != req.demand_frequency:
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: ROLE requirement demand_weight must equal demand_frequency"
+                    )
+            else:
+                if req.importance not in ("REQUIRED", "PREFERRED"):
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: VACANCY requirement must have importance REQUIRED or PREFERRED"
+                    )
+                if req.importance == "REQUIRED" and req.demand_weight != Decimal("1.0000"):
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: VACANCY REQUIRED requirement must have demand_weight 1.0000"
+                    )
+                if req.importance == "PREFERRED" and req.demand_weight != Decimal("0.5000"):
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: VACANCY PREFERRED requirement must have demand_weight 0.5000"
+                    )
+
+            if req.skill_id is not None:
+                if req.skill_id in seen_canonical_skills:
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: duplicate canonical skill_id {req.skill_id!r} in profile"
+                    )
+                seen_canonical_skills.add(req.skill_id)
+            if req.candidate_skill_id is not None:
+                if req.candidate_skill_id in seen_candidate_skills:
+                    raise SnapshotIntegrityError(
+                        f"{rctx}: duplicate candidate_skill_id {req.candidate_skill_id} in profile"
+                    )
+                seen_candidate_skills.add(req.candidate_skill_id)
+
+            local_req_id = uuid.uuid4()
+            req_id_map[req.requirement_id] = local_req_id
+            req_rows.append(
+                IndustryProfileRequirement(
+                    id=local_req_id,
+                    industry_profile_id=local_profile_id,
+                    source_requirement_id=req.requirement_id,
+                    skill_id=req.skill_id,
+                    candidate_skill_id=req.candidate_skill_id,
+                    standard_name=req.standard_name,
+                    primary_observed_term=req.primary_observed_term,
+                    observed_terms=list(req.observed_terms or ()),
+                    mapping_status=req.mapping_status,
+                    skill_type=req.skill_type,
+                    importance=req.importance,
+                    demand_weight=req.demand_weight,
+                    demand_frequency=req.demand_frequency,
+                    job_ads_containing_skill=req.job_ads_containing_skill,
+                    # Preserve C01 NULL proficiency verbatim; never invent or default to zero.
+                    required_proficiency_level=req.required_proficiency_level,
+                    required_proficiency_score=req.required_proficiency_score,
+                    required_count=None,
+                    preferred_count=None,
+                    mentioned_count=None,
+                    created_at=now,
+                )
+            )
+
+        ev_rows: list[IndustrySkillEvidence] = []
+        seen_ev_keys: set[tuple[uuid.UUID, str, str]] = set()
+        for ev in bundle.evidence:
+            local_req_id = req_id_map.get(ev.requirement_id)
+            if local_req_id is None:
+                raise SnapshotIntegrityError(
+                    f"industry_skill_evidence: references unknown requirement_id {ev.requirement_id}"
+                )
+            ev_key = (local_req_id, ev.site, ev.job_id)
+            if ev_key in seen_ev_keys:
+                raise SnapshotIntegrityError(
+                    f"industry_skill_evidence: duplicate (requirement_id, site, job_id) {ev_key}"
+                )
+            seen_ev_keys.add(ev_key)
+            ev_rows.append(
+                IndustrySkillEvidence(
+                    id=uuid.uuid4(),
+                    requirement_id=local_req_id,
+                    site=ev.site,
+                    job_id=ev.job_id,
+                    company=None,
+                    job_title=None,
+                    source_date=None,
+                    text_excerpt=ev.text_excerpt if ev.text_excerpt is not None else "",
+                    created_at=now,
+                )
+            )
+
+        edu_rows: list[IndustryProfileEducation] = []
+        for edu in bundle.education_requirements:
+            comp = edu.completion_requirement or "EITHER"
+            if comp not in _VALID_IND_EDU_COMPLETION:
+                raise SnapshotIntegrityError(
+                    f"industry_profile_education({edu.education_req_id}): invalid "
+                    f"completion_requirement {comp!r}"
+                )
+            edu_rows.append(
+                IndustryProfileEducation(
+                    id=uuid.uuid4(),
+                    industry_profile_id=local_profile_id,
+                    source_education_req_id=edu.education_req_id,
+                    qualification_level=edu.qualification_level,
+                    accepted_fields=list(edu.accepted_fields or ()),
+                    completion_requirement=comp,
+                    is_mandatory=(
+                        bool(edu.is_mandatory) if edu.is_mandatory is not None else False
+                    ),
+                    job_ads_count=edu.job_ads_count,
+                    created_at=now,
+                )
+            )
+
+        exp_rows: list[IndustryProfileExperience] = []
+        for exp in bundle.experience_requirements:
+            if exp.minimum_years is not None and exp.minimum_years < Decimal("0"):
+                raise SnapshotIntegrityError(
+                    f"industry_profile_experience({exp.experience_req_id}): negative minimum_years"
+                )
+            exp_rows.append(
+                IndustryProfileExperience(
+                    id=uuid.uuid4(),
+                    industry_profile_id=local_profile_id,
+                    source_experience_req_id=exp.experience_req_id,
+                    minimum_years=exp.minimum_years,
+                    relevant_experience_required=(
+                        bool(exp.relevant_experience_required)
+                        if exp.relevant_experience_required is not None
+                        else False
+                    ),
+                    accepted_experience_types=list(
+                        exp.accepted_experience_types or ()
+                    ),
+                    job_ads_count=exp.job_ads_count,
+                    created_at=now,
+                )
+            )
+
+        profile = IndustryProfile(
+            id=local_profile_id,
+            source_profile_id=hdr.profile_id,
+            source_message_id=source_message_id,
+            raw_payload=raw_payload,
+            profile_type=hdr.profile_type,
+            vacancy_id=hdr.vacancy_id,
+            role_id=hdr.role_id,
+            candidate_role_id=hdr.candidate_role_id,
+            primary_observed_title=hdr.primary_observed_title,
+            observed_titles=list(hdr.observed_titles or ()),
+            mapping_status=hdr.mapping_status,
+            profile_status=hdr.profile_status,
+            profile_version=hdr.profile_version,
+            career_level=hdr.career_level,
+            domain_id=hdr.domain_id,
+            sector=hdr.sector,
+            job_posting_count=hdr.job_posting_count,
+            ads_with_text=hdr.ads_with_text,
+            observation_period_from=hdr.observation_period_from,
+            observation_period_to=hdr.observation_period_to,
+            published_at=hdr.published_at,
+            source_created_at=hdr.created_at,
+            received_at=now,
+            created_at=now,
+        )
+
+        async with _atomic_write_tx(session):
+            session.add(profile)
+            await session.flush()
+            if req_rows:
+                session.add_all(req_rows)
+                await session.flush()
+            if ev_rows:
+                session.add_all(ev_rows)
+                await session.flush()
+            if edu_rows:
+                session.add_all(edu_rows)
+                await session.flush()
+            if exp_rows:
+                session.add_all(exp_rows)
+                await session.flush()
+
+        stored = await self.get_industry_snapshot_by_id(session, local_profile_id)
+        return IndustrySnapshotIngestionResult(
+            status=IngestionStatus.CREATED,
+            snapshot=stored or profile,
+            source_profile_id=hdr.profile_id,
+            requirement_id_map=req_id_map,
+        )

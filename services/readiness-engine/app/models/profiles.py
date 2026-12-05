@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -45,7 +46,9 @@ class UserSkillProfile(Base):
         Numeric(5, 4), nullable=True
     )
     source_message_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    raw_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    raw_payload: Mapped[dict | None] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"), nullable=True
+    )
     source_created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -116,7 +119,7 @@ class UserSkillProfileSkill(Base):
     standard_name: Mapped[str] = mapped_column(String(255), nullable=False)
     primary_observed_term: Mapped[str | None] = mapped_column(Text, nullable=True)
     observed_terms: Mapped[list[str]] = mapped_column(
-        ARRAY(Text),
+        ARRAY(Text).with_variant(JSON(), "sqlite"),
         nullable=False,
         default=list,
         server_default=text("ARRAY[]::TEXT[]"),
@@ -392,7 +395,9 @@ class IndustryProfile(Base):
         UUID(as_uuid=True), nullable=False
     )
     source_message_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    raw_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    raw_payload: Mapped[dict | None] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"), nullable=True
+    )
     profile_type: Mapped[str] = mapped_column(String(10), nullable=False)
     vacancy_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
@@ -403,7 +408,7 @@ class IndustryProfile(Base):
     )
     primary_observed_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     observed_titles: Mapped[list[str]] = mapped_column(
-        ARRAY(Text),
+        ARRAY(Text).with_variant(JSON(), "sqlite"),
         nullable=False,
         default=list,
         server_default=text("ARRAY[]::TEXT[]"),
@@ -549,7 +554,7 @@ class IndustryProfileRequirement(Base):
     standard_name: Mapped[str] = mapped_column(Text, nullable=False)
     primary_observed_term: Mapped[str | None] = mapped_column(Text, nullable=True)
     observed_terms: Mapped[list[str]] = mapped_column(
-        ARRAY(Text),
+        ARRAY(Text).with_variant(JSON(), "sqlite"),
         nullable=False,
         default=list,
         server_default=text("ARRAY[]::TEXT[]"),
@@ -722,7 +727,7 @@ class IndustryProfileEducation(Base):
     )
     qualification_level: Mapped[str] = mapped_column(String(40), nullable=False)
     accepted_fields: Mapped[list[str]] = mapped_column(
-        ARRAY(Text),
+        ARRAY(Text).with_variant(JSON(), "sqlite"),
         nullable=False,
         default=list,
         server_default=text("ARRAY[]::TEXT[]"),
@@ -790,7 +795,7 @@ class IndustryProfileExperience(Base):
         Boolean, nullable=False
     )
     accepted_experience_types: Mapped[list[str]] = mapped_column(
-        ARRAY(Text),
+        ARRAY(Text).with_variant(JSON(), "sqlite"),
         nullable=False,
         default=list,
         server_default=text("ARRAY[]::TEXT[]"),
