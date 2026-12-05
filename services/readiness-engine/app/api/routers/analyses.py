@@ -1,5 +1,6 @@
 import logging
 import uuid
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import (
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session
-from app.models.analysis import CandidateDiscoveryRun
+from app.models.analysis import AnalysisReport, CandidateDiscoveryRun
 from app.schemas.analysis import (
     AnalysisCreateRequest,
     AnalysisDetailResponse,
@@ -27,7 +28,10 @@ from app.schemas.analysis import (
     SkillResultDetailOut,
 )
 from app.schemas.report import AnalysisReportResponse
-from app.services.analysis_service import AnalysisService
+from app.services.analysis_service import (
+    AnalysisService,
+    UnassessableAnalysisError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +39,77 @@ router = APIRouter(prefix="/analyses", tags=["analyses"])
 analysis_service = AnalysisService()
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+def _to_float(value: Decimal | float | int | None) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _find_generated_report(
+    reports: list[AnalysisReport], report_type: str
+) -> AnalysisReport | None:
+    for rep in reports:
+        if rep.report_type == report_type and rep.status == "GENERATED":
+            return rep
+    return None
+
+
+def _extract_industry_metadata(
+    analysis: Any,
+) -> tuple[str, str | None, str | None, str | None]:
+    ind_prof = getattr(analysis, "industry_profile", None)
+    if ind_prof is None:
+        return str(analysis.industry_profile_id), None, None, None
+    role_id_val = (
+        ind_prof.role_id
+        or (str(ind_prof.candidate_role_id) if ind_prof.candidate_role_id else None)
+        or (str(ind_prof.vacancy_id) if ind_prof.vacancy_id else None)
+        or str(ind_prof.id)
+    )
+    return (
+        role_id_val,
+        ind_prof.primary_observed_title,
+        ind_prof.career_level,
+        ind_prof.profile_type,
+    )
+
+
+def _extract_baseline_percentage(reports: list[AnalysisReport]) -> float | None:
+    baseline_report = _find_generated_report(reports, "BASELINE")
+    if baseline_report and isinstance(baseline_report.report_payload, dict):
+        unit_score = baseline_report.report_payload.get("readinessScore")
+        if unit_score is not None:
+            return round(float(unit_score) * 100.0, 2)
+    c04_report = _find_generated_report(reports, "C04_PAYLOAD")
+    if c04_report and isinstance(c04_report.report_payload, dict):
+        unit_score = c04_report.report_payload.get("baselineReadinessScore")
+        if unit_score is not None:
+            return round(float(unit_score) * 100.0, 2)
+    return None
+
+
+def _build_incomplete_analysis_detail(analysis: Any) -> str:
+    if analysis.failure_code == "NO_ASSESSABLE_REQUIREMENTS":
+        msg = (
+            analysis.failure_message
+            or "No assessable industry requirements found for readiness scoring"
+        )
+        return (
+            f"Analysis is unassessable (status: {analysis.status}, "
+            f"failure_code: NO_ASSESSABLE_REQUIREMENTS): {msg}"
+        )
+    if analysis.failure_code or analysis.failure_message:
+        code_part = f"failure_code: {analysis.failure_code}" if analysis.failure_code else ""
+        msg_part = analysis.failure_message or ""
+        sep = ", " if code_part and msg_part else ""
+        return (
+            f"Analysis has not completed successfully (current status: {analysis.status}"
+            f"{', ' + code_part if code_part else ''})"
+            f"{': ' + msg_part if msg_part else ''}"
+        )
+    return f"Analysis has not completed successfully (current status: {analysis.status})"
 
 
 # List analysis history with pagination, deterministic ordering, and optional filters
@@ -55,11 +130,11 @@ async def list_analyses(
     ] = None,
     status: Annotated[
         str | None,
-        Query(description="Filter by status: PENDING, RUNNING, COMPLETED, or FAILED"),
+        Query(description="Filter by status: PENDING, PROCESSING, COMPLETED, or FAILED"),
     ] = None,
     role_id: Annotated[
         str | None,
-        Query(description="Filter by canonical or candidate role identifier"),
+        Query(description="Filter by canonical role ID or candidate/vacancy UUID"),
     ] = None,
     limit: Annotated[
         int,
@@ -82,46 +157,13 @@ async def list_analyses(
 
     items = []
     for a in records:
-        ind_prof = a.industry_profile
-        role_id_val = (
-            (ind_prof.role_id or ind_prof.candidate_role_id or str(ind_prof.id))
-            if ind_prof
-            else str(a.industry_profile_id)
+        role_id_val, role_name_val, career_level_val, profile_type_val = (
+            _extract_industry_metadata(a)
         )
-        role_name_val = (
-            (ind_prof.primary_observed_title or ind_prof.role_name)
-            if ind_prof
-            else None
-        )
-        career_level_val = ind_prof.career_level if ind_prof else None
+        readiness_pct = _to_float(a.readiness_percentage)
+        baseline_pct = _extract_baseline_percentage(list(a.reports))
 
-        # Extract baseline readiness score from persisted reports if available
-        baseline_payload = next(
-            (
-                r.report_payload
-                for r in a.reports
-                if r.report_version == "exact_baseline_v1.0"
-            ),
-            None,
-        )
-        baseline_score = (
-            baseline_payload.get("readinessScore")
-            if baseline_payload
-            else None
-        )
-        if baseline_score is None:
-            c04_payload = next(
-                (
-                    r.report_payload
-                    for r in a.reports
-                    if r.report_version == "1.0"
-                ),
-                None,
-            )
-            if c04_payload:
-                baseline_score = c04_payload.get("baselineReadinessScore")
-
-        # Expose both canonical snake_case attributes and legacy camelCase aliases
+        # Expose v1.2 UI 0-100 percentages alongside documented camelCase aliases
         items.append(
             AnalysisHistoryItem(
                 analysis_id=a.analysis_id,
@@ -129,19 +171,22 @@ async def list_analyses(
                 user_id=a.user_id,
                 user_skill_profile_id=a.user_skill_profile_id,
                 industry_profile_id=a.industry_profile_id,
-                snapshot_id=a.snapshot_id,
+                ssks_knowledge_version=a.ssks_knowledge_version,
                 role_id=role_id_val,
                 roleId=role_id_val,
                 role_name=role_name_val,
                 roleName=role_name_val,
+                profile_type=profile_type_val,
                 career_level=career_level_val,
                 matching_method=a.matching_method,
                 scoring_config_version=a.scoring_config_version,
-                readiness_score=a.readiness_score,
-                readinessScore=a.readiness_score,
-                baseline_readiness_score=baseline_score,
-                baselineReadinessScore=baseline_score,
+                readiness_percentage=readiness_pct,
+                readinessScore=readiness_pct,
+                baseline_readiness_percentage=baseline_pct,
+                baselineReadinessScore=baseline_pct,
                 status=a.status,
+                failure_code=a.failure_code,
+                failure_message=a.failure_message,
                 started_at=a.started_at,
                 createdAt=a.started_at,
                 completed_at=a.completed_at,
@@ -176,6 +221,17 @@ async def create_analysis(
             background_tasks=background_tasks,
         )
         return c04_payload
+    except UnassessableAnalysisError as unassessable_err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error_code": "NO_ASSESSABLE_REQUIREMENTS",
+                "message": str(unassessable_err),
+                "analysis_id": str(unassessable_err.analysis.analysis_id),
+                "status": unassessable_err.analysis.status,
+                "readiness_percentage": None,
+            },
+        ) from unassessable_err
     except ValueError as val_err:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -206,95 +262,99 @@ async def get_analysis(
             detail=f"Analysis with ID '{analysis_id}' not found",
         )
 
-    # Format per-skill results
-    skill_results_out = [
-        SkillResultDetailOut(
-            id=sr.id,
-            industry_requirement_id=sr.industry_requirement_id,
-            required_skill_name=sr.required_skill_name,
-            matched_skill_name=sr.matched_skill_name,
-            match_type=sr.match_type,
-            relationship_id=sr.relationship_id,
-            coverage_credit=sr.coverage_credit,
-            required_proficiency=sr.required_proficiency,
-            user_proficiency=sr.user_proficiency,
-            evidence_confidence=sr.evidence_confidence,
-            industry_weight=sr.industry_weight,
-            satisfaction=sr.satisfaction,
-            gap=sr.gap,
-            result_status=sr.result_status,
+    skill_results_out = []
+    for sr in analysis.skill_results:
+        req_obj = getattr(sr, "industry_requirement", None)
+        stu_obj = getattr(sr, "user_skill_profile_skill", None)
+        req_name = (
+            req_obj.standard_name
+            if req_obj is not None
+            else str(sr.industry_requirement_id)
         )
-        for sr in analysis.skill_results
-    ]
+        req_level = (
+            req_obj.required_proficiency_level if req_obj is not None else None
+        )
+        matched_name = stu_obj.standard_name if stu_obj is not None else None
+        user_level = stu_obj.proficiency_level if stu_obj is not None else None
+        prof_source = stu_obj.proficiency_source if stu_obj is not None else None
 
-    # Format priority skills ordered by sequential rank
+        skill_results_out.append(
+            SkillResultDetailOut(
+                id=sr.id,
+                industry_requirement_id=sr.industry_requirement_id,
+                user_skill_profile_skill_id=sr.user_skill_profile_skill_id,
+                required_skill_name=req_name,
+                matched_skill_name=matched_name,
+                match_type=sr.match_type,
+                relationship_id=sr.relationship_id,
+                relationship_type=sr.relationship_type,
+                relationship_direction=sr.relationship_direction,
+                relationship_coefficient=_to_float(sr.relationship_coefficient),
+                industry_weight=float(sr.industry_weight),
+                required_proficiency_level=req_level,
+                required_proficiency_score=_to_float(sr.required_proficiency_score),
+                user_proficiency_level=user_level,
+                user_proficiency_score=_to_float(sr.user_proficiency_score),
+                proficiency_source=prof_source,
+                coverage_coefficient=_to_float(sr.coverage_coefficient),
+                proficiency_alignment=_to_float(sr.proficiency_alignment),
+                evidence_confidence=_to_float(sr.evidence_confidence),
+                capability_coverage=_to_float(sr.capability_coverage),
+                readiness_satisfaction=_to_float(sr.readiness_satisfaction),
+                gap=_to_float(sr.gap),
+                weighted_contribution=_to_float(sr.weighted_contribution),
+                result_status=sr.result_status,
+            )
+        )
+
     priority_skills_out = [
         PrioritySkillOut(
             skillId=ps.skill_id,
             skillName=ps.skill_name,
             priorityRank=ps.priority_rank,
-            learningPriority=ps.learning_priority_score,
-            gap=ps.gap,
+            learningPriority=float(ps.learning_priority),
+            gap=float(ps.gap),
+            requiredProficiencyLevel=ps.required_proficiency_level,
         )
         for ps in sorted(analysis.priority_skills, key=lambda p: p.priority_rank)
     ]
 
-    c04_payload = next(
-        (r.report_payload for r in analysis.reports if r.report_version == "1.0"),
-        analysis.reports[0].report_payload if analysis.reports else None,
-    )
+    reports_list = list(analysis.reports)
+    c04_report = _find_generated_report(reports_list, "C04_PAYLOAD")
+    c04_payload = c04_report.report_payload if c04_report else None
+    baseline_pct = _extract_baseline_percentage(reports_list)
 
-    baseline_payload = next(
-        (
-            r.report_payload
-            for r in analysis.reports
-            if r.report_version == "exact_baseline_v1.0"
-        ),
-        None,
+    role_id_val, role_name_val, career_level_val, profile_type_val = (
+        _extract_industry_metadata(analysis)
     )
-    baseline_score = (
-        baseline_payload.get("readinessScore")
-        if baseline_payload
-        else (c04_payload.get("baselineReadinessScore") if c04_payload else None)
-    )
-
-    ind_prof = analysis.industry_profile
-    role_id_val = (
-        (ind_prof.role_id or ind_prof.candidate_role_id or str(ind_prof.id))
-        if ind_prof
-        else None
-    )
-    role_name_val = (
-        (ind_prof.primary_observed_title or ind_prof.role_name)
-        if ind_prof
-        else None
-    )
-    career_level_val = ind_prof.career_level if ind_prof else None
 
     return AnalysisDetailResponse(
         analysis_id=analysis.analysis_id,
         user_id=analysis.user_id,
         user_skill_profile_id=analysis.user_skill_profile_id,
         industry_profile_id=analysis.industry_profile_id,
-        snapshot_id=analysis.snapshot_id,
+        ssks_knowledge_version=analysis.ssks_knowledge_version,
         role_id=role_id_val,
         role_name=role_name_val,
+        profile_type=profile_type_val,
         career_level=career_level_val,
         matching_method=analysis.matching_method,
         scoring_config_version=analysis.scoring_config_version,
-        readiness_score=analysis.readiness_score,
-        baseline_readiness_score=baseline_score,
+        readiness_percentage=_to_float(analysis.readiness_percentage),
+        baseline_readiness_percentage=baseline_pct,
+        total_demand_weight=_to_float(analysis.total_demand_weight),
         status=analysis.status,
         started_at=analysis.started_at,
         completed_at=analysis.completed_at,
-        error_message=analysis.error_message,
+        failure_code=analysis.failure_code,
+        failure_message=analysis.failure_message,
         skill_results=skill_results_out,
         priority_skills=priority_skills_out,
         c04_payload=c04_payload,
     )
 
 
-# Retrieve external C04 payload for downstream consumption
+# Retrieve external C04 payload for completed analysis
 @router.get(
     "/{analysis_id}/c04",
     response_model=C04AnalysisResponse,
@@ -314,19 +374,49 @@ async def get_analysis_c04(
     if analysis.status != "COMPLETED":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Analysis has not completed successfully (current status: {analysis.status})",
+            detail=_build_incomplete_analysis_detail(analysis),
         )
 
-    c04_report = next(
-        (r for r in analysis.reports if r.report_version == "1.0"),
-        analysis.reports[0] if analysis.reports else None,
-    )
+    c04_report = _find_generated_report(list(analysis.reports), "C04_PAYLOAD")
     if c04_report:
         return c04_report.report_payload
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail="No C04 report payload found for this completed analysis",
+    )
+
+
+# Retrieve exact-matching baseline report for completed analysis
+@router.get(
+    "/{analysis_id}/baseline",
+    response_model=C04AnalysisResponse,
+    summary="Get exact-baseline comparison payload",
+)
+async def get_analysis_baseline(
+    analysis_id: uuid.UUID,
+    session: DbSession,
+) -> Any:
+    analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID '{analysis_id}' not found",
+        )
+
+    if analysis.status != "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_build_incomplete_analysis_detail(analysis),
+        )
+
+    baseline_report = _find_generated_report(list(analysis.reports), "BASELINE")
+    if baseline_report:
+        return baseline_report.report_payload
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="No BASELINE report payload found for this completed analysis",
     )
 
 
@@ -348,12 +438,9 @@ async def get_analysis_report(
         )
 
     if analysis.status != "COMPLETED":
-        err_suffix = (
-            f". Error: {analysis.error_message}" if analysis.error_message else ""
-        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Analysis has not completed successfully (current status: {analysis.status}){err_suffix}",
+            detail=_build_incomplete_analysis_detail(analysis),
         )
 
     (

@@ -3,15 +3,12 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session
 from app.models.profiles import IndustryProfile
 from app.schemas.profiles import IndustryProfileListItem
-from app.services.profile_loader import (
-    get_industry_profile_by_id,
-    list_industry_profiles,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -20,24 +17,32 @@ router = APIRouter(prefix="/industry-profiles", tags=["industry-profiles"])
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 
 
-# Convert an IndustryProfile ORM instance to the API response schema
+# Convert a v1.2 IndustryProfile ORM snapshot to the API response schema
 def _to_list_item(profile: IndustryProfile) -> IndustryProfileListItem:
+    role_identifier = (
+        profile.role_id
+        or (str(profile.candidate_role_id) if profile.candidate_role_id else None)
+        or (str(profile.vacancy_id) if profile.vacancy_id else None)
+    )
+    resolved_title = (
+        profile.primary_observed_title or role_identifier or str(profile.id)
+    )
     return IndustryProfileListItem(
         industry_profile_id=profile.id,
         id=profile.id,
-        role_id=profile.role_id or profile.candidate_role_id,
-        role_name=profile.role_name or profile.primary_observed_title,
+        role_id=role_identifier,
+        role_name=resolved_title,
         career_level=profile.career_level,
         domain_id=profile.domain_id,
-        domain_name=profile.domain_name,
-        domain=profile.domain_name or profile.domain_id,
+        domain_name=None,
+        domain=profile.sector or profile.domain_id,
         primary_observed_title=profile.primary_observed_title,
         profile_version=profile.profile_version,
         profile_status=profile.profile_status,
     )
 
 
-# List available industry profiles for role selection and analysis targeting
+# List stored immutable industry snapshots with optional v1.2 filters
 @router.get(
     "",
     response_model=list[IndustryProfileListItem],
@@ -52,25 +57,54 @@ async def get_industry_profiles(
     ] = None,
     career_level: Annotated[
         str | None,
-        Query(description="Filter profiles by career level (e.g., INTERNSHIP, JUNIOR)"),
+        Query(description="Filter profiles by career level (e.g., INTERN, JUNIOR, MID_LEVEL)"),
     ] = None,
     status_filter: Annotated[
         str | None,
-        Query(alias="status", description="Filter profiles by status (e.g., active)"),
-    ] = "active",
+        Query(
+            alias="status",
+            description="Filter profiles by v1.2 status: DRAFT, PUBLISHED, or ARCHIVED",
+        ),
+    ] = "PUBLISHED",
     latest_only: Annotated[
         bool,
-        Query(description="Return only the latest version per role and career level"),
+        Query(description="Return only the latest version per role/vacancy and career level"),
     ] = True,
 ) -> Any:
-    profiles = await list_industry_profiles(
-        session=session,
-        domain_id=domain_id,
-        career_level=career_level,
-        status=status_filter,
-        latest_only=latest_only,
+    stmt = select(IndustryProfile)
+    if domain_id:
+        stmt = stmt.where(IndustryProfile.domain_id == domain_id)
+    if career_level:
+        stmt = stmt.where(IndustryProfile.career_level == career_level.strip().upper())
+    if status_filter:
+        stmt = stmt.where(IndustryProfile.profile_status == status_filter.strip().upper())
+
+    stmt = stmt.order_by(
+        IndustryProfile.primary_observed_title.asc(),
+        IndustryProfile.career_level.asc(),
+        IndustryProfile.received_at.desc(),
     )
-    return [_to_list_item(p) for p in profiles]
+    records = list((await session.execute(stmt)).scalars().all())
+
+    if latest_only:
+        seen: set[tuple[str, str]] = set()
+        deduped: list[IndustryProfile] = []
+        for r in records:
+            role_key = str(
+                r.role_id
+                or r.candidate_role_id
+                or r.vacancy_id
+                or r.primary_observed_title
+                or r.id
+            ).strip().lower()
+            level_key = (r.career_level or "").strip().lower()
+            key = (role_key, level_key)
+            if key not in seen:
+                seen.add(key)
+                deduped.append(r)
+        records = deduped
+
+    return [_to_list_item(p) for p in records]
 
 
 # Retrieve a single industry profile by unique UUID
@@ -84,7 +118,8 @@ async def get_industry_profile(
     industry_profile_id: uuid.UUID,
     session: DbSession,
 ) -> Any:
-    profile = await get_industry_profile_by_id(session, industry_profile_id)
+    stmt = select(IndustryProfile).where(IndustryProfile.id == industry_profile_id)
+    profile = (await session.execute(stmt)).scalars().first()
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
