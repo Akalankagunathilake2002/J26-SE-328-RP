@@ -2,6 +2,9 @@ import {
   readinessApi,
   formatAnalysisDate,
   formatCareerLevel,
+  formatReadinessPercentage,
+  isUnassessedSkillResult,
+  normalizeUnitScoreToPercentage,
   type AnalysisDetailResponse,
   type AnalysisReportResponse,
   type SkillResultDetailItem,
@@ -14,7 +17,7 @@ export interface ReportGenerationData {
   domainName?: string;
   studentName?: string;
   generatedDate: string;
-  readinessScore: number;
+  readinessScore: number | null;
   tier: string;
   interpretation?: string;
   summaryText: string;
@@ -22,11 +25,12 @@ export interface ReportGenerationData {
   satisfiedCount: number;
   partialCount: number;
   missingCount: number;
+  unassessedCount?: number;
   skills: {
     name: string;
     matchedName?: string;
-    requiredProficiency: string;
-    status: "Met" | "Partial" | "Missing";
+    requiredProficiency: string | null;
+    status: "Met" | "Partial" | "Missing" | "Unassessed";
     explanation?: string;
   }[];
   priorities: {
@@ -35,24 +39,34 @@ export interface ReportGenerationData {
     gap?: number;
     priorityScore?: number;
     explanation?: string;
-    requiredProficiency?: string;
-    userProficiency?: string;
+    requiredProficiency?: string | null;
+    userProficiency?: string | null;
   }[];
 }
 
-// Maps backend result statuses and satisfaction to Met, Partial, or Missing.
+// Maps backend result statuses and satisfaction to Met, Partial, Missing, or Unassessed.
 function normalizeReportStatus(
   status?: string,
   matchType?: string,
   satisfaction?: number | null,
-): "Met" | "Partial" | "Missing" {
+): "Met" | "Partial" | "Missing" | "Unassessed" {
+  if (isUnassessedSkillResult({ resultStatus: status, matchType })) {
+    return "Unassessed";
+  }
   if (satisfaction !== undefined && satisfaction !== null) {
     if (satisfaction >= 0.999) return "Met";
     if (satisfaction > 0.0) return "Partial";
     return "Missing";
   }
   const norm = (status || "").toUpperCase();
-  if (norm === "SATISFIED" || norm === "COVERED" || norm === "MET" || matchType === "EXACT") {
+  if (
+    norm === "MATCHED" ||
+    norm === "SATISFIED" ||
+    norm === "COVERED" ||
+    norm === "MET" ||
+    matchType === "EXACT" ||
+    matchType === "EQUIVALENT"
+  ) {
     return "Met";
   }
   if (
@@ -82,8 +96,8 @@ function escapeHtml(str?: string | null): string {
 function getPracticalAdvice(priority: {
   name: string;
   explanation?: string;
-  requiredProficiency?: string;
-  userProficiency?: string;
+  requiredProficiency?: string | null;
+  userProficiency?: string | null;
 }): string {
   const req = priority.requiredProficiency?.trim();
   const user = priority.userProficiency?.trim();
@@ -125,8 +139,12 @@ function getPracticalAdvice(priority: {
 
 // Generates self-contained HTML for a concise, one-page A4 Career Readiness Report.
 export function generateCareerReadinessReportHtml(data: ReportGenerationData): string {
-  const roundedScore = Math.round(data.readinessScore);
-  const scorePercent = Math.min(100, Math.max(0, roundedScore));
+  const roundedScore =
+    data.readinessScore !== null && data.readinessScore !== undefined && Number.isFinite(data.readinessScore)
+      ? Math.round(data.readinessScore)
+      : null;
+  const scorePercent = roundedScore !== null ? Math.min(100, Math.max(0, roundedScore)) : 0;
+  const scoreDisplay = formatReadinessPercentage(roundedScore, "N/A");
   const sanitizedRole = data.roleName.replace(/[^\w\s-]/g, "").trim();
   const dateFormatted = data.generatedDate;
   const shortId = data.analysisId.slice(0, 8).toUpperCase();
@@ -750,7 +768,7 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
           <!-- Readiness Score -->
           <div class="score-card">
             <div class="score-headline">
-              <span class="score-number">${roundedScore}%</span>
+              <span class="score-number">${scoreDisplay}</span>
               <span class="tier-badge">${escapeHtml(data.tier)}</span>
             </div>
             <div class="score-track">
@@ -920,46 +938,81 @@ export async function downloadCareerReadinessReport(
   if (!detail && !report) {
     throw new Error("Unable to retrieve report details from the readiness engine.");
   }
+  if (detail && detail.status !== "COMPLETED" && !report) {
+    throw new Error(
+      detail.failure_message ||
+        `Report download is unavailable while analysis status is ${detail.status}.`,
+    );
+  }
 
   const roleName =
     report?.roleName || detail?.role_name || roleNameHint || "Target Role";
   const careerLevel = formatCareerLevel(detail?.career_level);
-  const rawScore = report?.readinessSummary?.readinessScore ?? detail?.readiness_score ?? 0;
-  const readinessScore = Number(rawScore) || 0;
-  const tier = report?.readinessSummary?.tier || (readinessScore >= 80 ? "Good Readiness" : "Moderate Readiness");
+  const c04ScorePct =
+    detail?.c04_payload && typeof detail.c04_payload.readinessScore === "number"
+      ? normalizeUnitScoreToPercentage(detail.c04_payload.readinessScore)
+      : null;
+  const rawScore =
+    report?.readinessSummary?.readinessScore ??
+    detail?.readiness_percentage ??
+    c04ScorePct ??
+    null;
+  const readinessScore =
+    rawScore !== null && rawScore !== undefined && Number.isFinite(Number(rawScore))
+      ? Number(rawScore)
+      : null;
+  const tier =
+    report?.readinessSummary?.tier ||
+    (readinessScore === null
+      ? "Unavailable"
+      : readinessScore >= 80
+        ? "High Readiness"
+        : readinessScore >= 60
+          ? "Moderate Readiness"
+          : readinessScore >= 40
+            ? "Developing Readiness"
+            : "Low Readiness");
+
+  const detailSkills: SkillResultDetailItem[] = detail?.skill_results || [];
 
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
-    detail?.skill_results?.filter(
-      (s: SkillResultDetailItem) =>
-        s.satisfaction !== null && s.satisfaction !== undefined
-          ? s.satisfaction >= 0.999
-          : s.result_status === "SATISFIED",
-    ).length ??
-    0;
+    detailSkills.filter(
+      (s) =>
+        !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
+        (s.readiness_satisfaction !== null && s.readiness_satisfaction !== undefined
+          ? s.readiness_satisfaction >= 0.999
+          : s.result_status === "MATCHED" || s.result_status === "SATISFIED"),
+    ).length;
 
   const partialCount =
     report?.readinessSummary?.partialCount ??
-    detail?.skill_results?.filter(
-      (s: SkillResultDetailItem) =>
-        s.satisfaction !== null && s.satisfaction !== undefined
-          ? s.satisfaction > 0 && s.satisfaction < 0.999
-          : s.result_status === "PARTIAL" || s.result_status === "PARTIALLY_COVERED",
-    ).length ??
-    0;
+    detailSkills.filter(
+      (s) =>
+        !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
+        (s.readiness_satisfaction !== null && s.readiness_satisfaction !== undefined
+          ? s.readiness_satisfaction > 0 && s.readiness_satisfaction < 0.999
+          : s.result_status === "PARTIAL" || s.result_status === "PARTIALLY_COVERED"),
+    ).length;
+
+  const unassessedCount =
+    report?.readinessSummary?.unassessedCount ??
+    detailSkills.filter((s) =>
+      isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }),
+    ).length;
 
   const missingCount =
-    (report?.readinessSummary?.missingCount ?? 0) + (report?.readinessSummary?.deficientCount ?? 0) ||
-    detail?.skill_results?.filter(
-      (s: SkillResultDetailItem) =>
-        s.result_status === "MISSING" || s.result_status === "DEFICIENT" || s.match_type === "MISSING",
-    ).length ||
-    0;
+    report !== null
+      ? (report.readinessSummary?.missingCount ?? 0) + (report.readinessSummary?.deficientCount ?? 0)
+      : detailSkills.filter(
+          (s) =>
+            !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
+            (s.result_status === "MISSING" || s.result_status === "DEFICIENT"),
+        ).length;
 
   const totalRequirements =
     report?.readinessSummary?.totalRequirements ??
-    detail?.skill_results?.length ??
-    satisfiedCount + partialCount + missingCount;
+    (detailSkills.length || satisfiedCount + partialCount + missingCount + unassessedCount);
 
   // Map skill items from report explanations or analysis detail
   const skills: ReportGenerationData["skills"] = [];
@@ -968,19 +1021,24 @@ export async function downloadCareerReadinessReport(
       skills.push({
         name: s.skillName,
         matchedName: s.matchedSkillName || undefined,
-        requiredProficiency: s.requiredProficiency || "INTERMEDIATE",
+        requiredProficiency: s.requiredProficiency ?? null,
         status: normalizeReportStatus(s.resultStatus, s.matchType, s.satisfaction),
         explanation: s.explanation || s.contributionExplanation,
       });
     }
   } else if (detail?.skill_results) {
     for (const sr of detail.skill_results) {
+      const coverage = sr.capability_coverage ?? sr.coverage_coefficient ?? 0;
       skills.push({
         name: sr.required_skill_name,
         matchedName: sr.matched_skill_name || undefined,
-        requiredProficiency: sr.required_proficiency || "INTERMEDIATE",
-        status: normalizeReportStatus(sr.result_status, sr.match_type, sr.satisfaction),
-        explanation: `Demonstrated coverage credit ${(sr.coverage_credit * 100).toFixed(0)}%.`,
+        requiredProficiency: sr.required_proficiency_level ?? null,
+        status: normalizeReportStatus(
+          sr.result_status,
+          sr.match_type,
+          sr.readiness_satisfaction,
+        ),
+        explanation: `Demonstrated coverage ${(coverage * 100).toFixed(0)}%.`,
       });
     }
   }
@@ -997,8 +1055,9 @@ export async function downloadCareerReadinessReport(
     priorityScore?: number;
     gap?: number;
     explanation?: string;
-    requiredProficiency?: string;
-    userProficiency?: string;
+    requiredProficiencyLevel?: string | null;
+    requiredProficiency?: string | null;
+    userProficiency?: string | null;
   }> =
     (report?.priorityExplanations && report.priorityExplanations.length > 0)
       ? report.priorityExplanations
@@ -1031,8 +1090,9 @@ export async function downloadCareerReadinessReport(
     );
 
     const explanation = item.explanation || peMatch?.explanation || undefined;
-    const requiredProficiency = item.requiredProficiency || peMatch?.requiredProficiency || undefined;
-    const userProficiency = item.userProficiency || peMatch?.userProficiency || undefined;
+    const requiredProficiency =
+      item.requiredProficiencyLevel ?? item.requiredProficiency ?? peMatch?.requiredProficiency ?? null;
+    const userProficiency = item.userProficiency ?? peMatch?.userProficiency ?? null;
 
     priorities.push({
       rank,
@@ -1075,6 +1135,7 @@ export async function downloadCareerReadinessReport(
     satisfiedCount,
     partialCount,
     missingCount,
+    unassessedCount,
     skills,
     priorities,
   };

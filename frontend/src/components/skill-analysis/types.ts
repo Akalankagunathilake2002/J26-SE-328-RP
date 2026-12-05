@@ -11,14 +11,18 @@ export type {
 export {
   formatCareerLevel,
   formatAnalysisDate,
+  formatReadinessPercentage,
   deriveOverviewStats,
   fetchDetailedAnalysisResult,
+  isMatchedSkillResult,
+  isMissingSkillResult,
+  isUnassessedSkillResult,
 } from "@/lib/readinessApi";
 
 export interface AnalysisHistoryRecord {
   id: string;
   role: string;
   careerLevel: string;
-  readinessScore: number;
+  readinessScore: number | null;
   date: string;
 }

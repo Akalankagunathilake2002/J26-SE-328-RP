@@ -4,7 +4,13 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, BarChart3, Briefcase, CheckCircle2, Download, Info, Loader2, MinusCircle, Settings, X } from "lucide-react";
 
-import type { DetailedAnalysisResult } from "./types";
+import {
+  formatReadinessPercentage,
+  isMatchedSkillResult,
+  isMissingSkillResult,
+  isUnassessedSkillResult,
+  type DetailedAnalysisResult,
+} from "./types";
 import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
 
 const emptySubscribe = () => () => { };
@@ -60,34 +66,21 @@ export function CareerReadinessResultModal({
     };
   }, [isOpen, onClose]);
 
-  // Filter skills into matched and missing lists based on result status
-  const { matchedList, missingList } = useMemo(() => {
+  // Filter skills into matched, missing, and unassessed lists without collapsing unassessed into missing
+  const { matchedList, missingList, unassessedList } = useMemo(() => {
     if (!data?.skills) {
-      return { matchedList: [], missingList: [] };
+      return { matchedList: [], missingList: [], unassessedList: [] };
     }
-    const matched = data.skills.filter(
-      (s) =>
-        s.resultStatus === "SATISFIED" ||
-        s.resultStatus === "COVERED" ||
-        s.resultStatus === "PARTIALLY_COVERED" ||
-        s.resultStatus === "PARTIAL" ||
-        s.matchType === "EXACT" ||
-        s.matchType === "RELATIONSHIP" ||
-        s.matchType === "PARTIAL_RELATIONSHIP",
-    );
-    const missing = data.skills.filter(
-      (s) =>
-        s.resultStatus === "MISSING" ||
-        s.resultStatus === "DEFICIENT" ||
-        s.matchType === "MISSING",
-    );
-    return { matchedList: matched, missingList: missing };
+    const matched = data.skills.filter((s) => isMatchedSkillResult(s));
+    const missing = data.skills.filter((s) => isMissingSkillResult(s));
+    const unassessed = data.skills.filter((s) => isUnassessedSkillResult(s));
+    return { matchedList: matched, missingList: missing, unassessedList: unassessed };
   }, [data]);
 
   // Determine if evidence confidence affects readiness below 100%
   const hasConfidenceImpact = useMemo(() => {
-    if (!data) return false;
-    const score = Math.round(Number(data.readinessScore) || 0);
+    if (!data || data.readinessScore === null) return false;
+    const score = Math.round(data.readinessScore);
     if (score >= 100) return false;
     const hasPartialEvidence = data.skills?.some(
       (s) => s.evidenceConfidence !== undefined && s.evidenceConfidence < 0.999,
@@ -118,9 +111,15 @@ export function CareerReadinessResultModal({
   // Circular donut score dimensions and calculations
   const radius = 44;
   const circumference = 2 * Math.PI * radius;
-  const roundedScore = Math.round(Number(data.readinessScore) || 0);
+  const roundedScore =
+    data.readinessScore !== null && Number.isFinite(data.readinessScore)
+      ? Math.round(data.readinessScore)
+      : null;
+  const scoreDisplay = formatReadinessPercentage(roundedScore, "N/A");
   const strokeDashoffset =
-    circumference - (circumference * Math.min(100, Math.max(0, roundedScore))) / 100;
+    roundedScore !== null
+      ? circumference - (circumference * Math.min(100, Math.max(0, roundedScore))) / 100
+      : circumference;
 
   // Determine qualitative tier label and star badge
   const tierBadge = data.tier
@@ -206,7 +205,7 @@ export function CareerReadinessResultModal({
                 {/* Center Score Label */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
                   <span className="font-black text-2xl sm:text-3xl text-ink leading-none">
-                    {roundedScore}%
+                    {scoreDisplay}
                   </span>
                   <span className="text-[9px] sm:text-[10px] font-extrabold tracking-widest text-muted uppercase mt-0.5">
                     Readiness
@@ -220,7 +219,7 @@ export function CareerReadinessResultModal({
               </span>
 
               {/* Baseline Readiness Score Indicator */}
-              {data.baselineReadinessScore !== undefined && (
+              {data.baselineReadinessScore !== null && data.baselineReadinessScore !== undefined && (
                 <span className="text-[10px] sm:text-[11px] font-bold text-muted mt-1.5">
                   Baseline: {data.baselineReadinessScore}% (exact matches)
                 </span>
@@ -319,17 +318,35 @@ export function CareerReadinessResultModal({
                   {visibleMatched.length === 0 ? (
                     <span className="text-xs text-muted">No matched skills recorded.</span>
                   ) : (
-                    visibleMatched.map((skill) => (
-                      <div
-                        key={skill.id}
-                        className="flex items-center gap-1.5 text-xs font-bold text-ink"
-                      >
-                        <CheckCircle2 className="size-3.5 text-emerald-600 fill-emerald-100 shrink-0" />
-                        <span className="truncate" title={skill.requiredSkillName}>
-                          {skill.requiredSkillName}
-                        </span>
-                      </div>
-                    ))
+                    visibleMatched.map((skill) => {
+                      const hasRelatedSource =
+                        skill.matchedSkillName &&
+                        skill.matchedSkillName.toLowerCase() !== skill.requiredSkillName.toLowerCase();
+                      const provenanceLabel = hasRelatedSource
+                        ? `${skill.matchedViaAlias ? "alias" : skill.relationshipType?.toLowerCase() || "related"}: ${skill.matchedSkillName}`
+                        : null;
+                      return (
+                        <div
+                          key={skill.id}
+                          className="flex items-center justify-between gap-1.5 text-xs font-bold text-ink"
+                          title={
+                            provenanceLabel
+                              ? `${skill.requiredSkillName} (${provenanceLabel})`
+                              : skill.requiredSkillName
+                          }
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <CheckCircle2 className="size-3.5 text-emerald-600 fill-emerald-100 shrink-0" />
+                            <span className="truncate">{skill.requiredSkillName}</span>
+                          </div>
+                          {hasRelatedSource && (
+                            <span className="text-[10px] font-semibold text-muted shrink-0 truncate max-w-[95px]">
+                              via {skill.matchedSkillName}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -421,7 +438,7 @@ export function CareerReadinessResultModal({
                         <span>No Priority Skills Identified</span>
                       </div>
                       <p className="text-[10.5px] text-purple-800/90 leading-relaxed font-normal">
-                        {roundedScore < 100 && hasConfidenceImpact
+                        {roundedScore !== null && roundedScore < 100 && hasConfidenceImpact
                           ? "No explicit priority skills were identified. Readiness is influenced by evidence confidence across your skills—strengthening verification through coursework, projects, or assessments will help increase your score."
                           : "No explicit priority skills were identified for this role."}
                       </p>
@@ -430,12 +447,19 @@ export function CareerReadinessResultModal({
                     visiblePriorities.map((item) => (
                       <div
                         key={item.skillId}
-                        className="flex items-center gap-2 text-xs font-bold text-ink"
+                        className="flex items-center justify-between gap-2 text-xs font-bold text-ink"
                       >
-                        <span className="size-5 rounded bg-[#f5d0fe] border-2 border-ink text-[10px] font-black text-ink flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0">
-                          {item.priorityRank}
-                        </span>
-                        <span className="truncate" title={item.skillName}>{item.skillName}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="size-5 rounded bg-[#f5d0fe] border-2 border-ink text-[10px] font-black text-ink flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0">
+                            {item.priorityRank}
+                          </span>
+                          <span className="truncate" title={item.skillName}>{item.skillName}</span>
+                        </div>
+                        {item.requiredProficiency && (
+                          <span className="text-[10px] font-bold uppercase text-muted shrink-0">
+                            {item.requiredProficiency}
+                          </span>
+                        )}
                       </div>
                     ))
                   )}
@@ -455,6 +479,13 @@ export function CareerReadinessResultModal({
             </div>
           </div>
 
+          {/* Unassessed Requirements Notice (excluded from scoring, not treated as missing) */}
+          {(data.unassessedCount > 0 || unassessedList.length > 0) && (
+            <div className="p-2.5 bg-slate-50 border border-ink/30 rounded-xl text-[11px] font-semibold text-ink/80">
+              {data.unassessedCount || unassessedList.length} requirement(s) marked unassessed (missing proficiency or mapping) and excluded from readiness scoring rather than counted as skill gaps.
+            </div>
+          )}
+
           {/* Download Error Alert if any */}
           {downloadError && (
             <div className="p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700">
@@ -468,10 +499,14 @@ export function CareerReadinessResultModal({
           {/* Active Download Report Action */}
           <button
             type="button"
-            disabled={isDownloading}
+            disabled={isDownloading || data.status !== "COMPLETED"}
             onClick={handleDownload}
-            className="bg-lime hover:bg-[#bef264] text-ink border-2 border-ink rounded-xl px-4 py-2 shadow-[2px_2px_0px_#000] font-black text-xs flex items-center gap-1.5 hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer disabled:opacity-50 select-none"
-            title="Download printable two-page Career Readiness Report"
+            className="bg-lime hover:bg-[#bef264] text-ink border-2 border-ink rounded-xl px-4 py-2 shadow-[2px_2px_0px_#000] font-black text-xs flex items-center gap-1.5 hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none"
+            title={
+              data.status === "COMPLETED"
+                ? "Download printable two-page Career Readiness Report"
+                : "Report download is only available for completed analyses"
+            }
           >
             {isDownloading ? (
               <>
