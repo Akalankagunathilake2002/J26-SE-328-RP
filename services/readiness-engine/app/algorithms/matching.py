@@ -14,11 +14,9 @@ class MatchingMethod(str, Enum):
 
 class MatchType(str, Enum):
     EXACT = "EXACT"
-    ALIAS = "ALIAS"
     EQUIVALENT = "EQUIVALENT"
     PARTIAL_RELATIONSHIP = "PARTIAL_RELATIONSHIP"
-    MISSING = "MISSING"
-    UNASSESSED = "UNASSESSED"
+    NONE = "NONE"
 
 
 class MatchResultStatus(str, Enum):
@@ -50,8 +48,9 @@ class RequirementInput:
     skill_id: str | None
     standard_name: str
     mapping_status: str
-    required_proficiency: str = "INTERMEDIATE"
+    required_proficiency: str | None = "INTERMEDIATE"
     demand_weight: float = 1.0
+    required_proficiency_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +70,7 @@ class AliasInput:
     skill_id: str
     alias_text: str
     normalized_alias: str
+    verification_status: str = "VERIFIED"
 
 
 @dataclass(frozen=True)
@@ -121,13 +121,18 @@ class MatchingPolicy:
 
 @dataclass
 class CandidateMatch:
-    # 1: EXACT, 2: ALIAS, 3: EQUIVALENT, 4: PARTIAL
+    # 1: canonical EXACT, 2: alias-normalized EXACT, 3: EQUIVALENT, 4: PARTIAL_RELATIONSHIP
     priority: int
     student_skill: StudentSkillInput
     match_type: MatchType
     coverage_credit: float
     relationship: RelationshipInput | None
     explanation: str
+    matched_via_alias: bool = False
+    matched_alias_id: str | None = None
+    matched_alias_text: str | None = None
+    relationship_direction: str | None = None
+    relationship_coefficient: float | None = None
 
 
 @dataclass(frozen=True)
@@ -148,14 +153,33 @@ class MatchingResult:
     result_status: str
     explanation: str
     candidate_diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    relationship_direction: str | None = None
+    relationship_coefficient: float | None = None
+    matched_via_alias: bool = False
+    matched_alias_id: str | None = None
+    matched_alias_text: str | None = None
+
+    @property
+    def relationship_id(self) -> str | None:
+        return self.selected_relationship_id
+
+    @property
+    def relationship_type(self) -> str | None:
+        return self.selected_relationship_type
 
 
-# Check whether an industry requirement has been resolved to an authoritative canonical entity
+# Determine whether an industry requirement has valid canonical identity and assessable proficiency
 def is_requirement_assessable(req: RequirementInput) -> bool:
     if not req.skill_id or not str(req.skill_id).strip():
         return False
     status = (req.mapping_status or "").strip().upper()
-    return status in ("RESOLVED", "VERIFIED", "CANONICAL")
+    if status not in ("RESOLVED", "VERIFIED", "CANONICAL"):
+        return False
+    if req.required_proficiency is None or not str(req.required_proficiency).strip():
+        return False
+    if req.required_proficiency_score is not None and req.required_proficiency_score <= 0.0:
+        return False
+    return True
 
 
 # Normalize skill term for case-insensitive and whitespace-invariant alias lookup
@@ -167,13 +191,38 @@ def normalize_term(term: str | None) -> str:
 
 # Index verified aliases by normalized alias text mapping to canonical skill ID
 def build_alias_index(aliases: Sequence[AliasInput]) -> dict[str, str]:
-    # Aliases normalize distinct surface expressions to their shared canonical identity
+    # Only verified aliases normalize distinct surface expressions to canonical identity
     index: dict[str, str] = {}
     for a in aliases:
+        if (a.verification_status or "VERIFIED").strip().upper() != "VERIFIED":
+            continue
         if a.skill_id and a.normalized_alias:
             index[normalize_term(a.normalized_alias)] = a.skill_id
         elif a.skill_id and a.alias_text:
             index[normalize_term(a.alias_text)] = a.skill_id
+    return index
+
+
+# Index verified alias metadata by normalized alias text for provenance tracking
+def _build_alias_metadata_index(
+    aliases: Sequence[AliasInput],
+) -> dict[str, tuple[str, str | None, str | None]]:
+    index: dict[str, tuple[str, str | None, str | None]] = {}
+    for a in aliases:
+        if (a.verification_status or "VERIFIED").strip().upper() != "VERIFIED":
+            continue
+        if a.skill_id and a.normalized_alias:
+            index[normalize_term(a.normalized_alias)] = (
+                a.skill_id,
+                a.alias_id,
+                a.alias_text,
+            )
+        elif a.skill_id and a.alias_text:
+            index[normalize_term(a.alias_text)] = (
+                a.skill_id,
+                a.alias_id,
+                a.alias_text,
+            )
     return index
 
 
@@ -327,6 +376,45 @@ def evaluate_relationship_eligibility(
     )
 
 
+# Resolve relationship direction relative to the student skill and requirement
+def _resolve_relationship_direction(
+    rel: RelationshipInput,
+    student_canonical_id: str,
+    required_canonical_id: str,
+) -> str | None:
+    if (
+        rel.source_skill_id == student_canonical_id
+        and rel.target_skill_id == required_canonical_id
+    ):
+        return RelationshipDirection.STUDENT_IS_SOURCE.value
+    if (
+        rel.source_skill_id == required_canonical_id
+        and rel.target_skill_id == student_canonical_id
+    ):
+        return RelationshipDirection.STUDENT_IS_TARGET.value
+    return None
+
+
+# Find verified alias metadata for provenance tracking when resolved via alias
+def _resolve_alias_provenance(
+    student_skill: StudentSkillInput,
+    alias_meta_index: dict[str, tuple[str, str | None, str | None]] | None,
+) -> tuple[str | None, str | None]:
+    if not alias_meta_index:
+        return None, None
+    candidate_terms = [
+        student_skill.primary_observed_term,
+        student_skill.standard_name,
+        *student_skill.observed_terms,
+    ]
+    for term in candidate_terms:
+        norm = normalize_term(term)
+        if norm and norm in alias_meta_index:
+            _, alias_id, alias_text = alias_meta_index[norm]
+            return alias_id, alias_text or term
+    return None, None
+
+
 # Find the single winning student skill for an industry requirement
 def match_single_requirement(
     req: RequirementInput,
@@ -335,8 +423,9 @@ def match_single_requirement(
     rel_index: dict[str, list[RelationshipInput]],
     policy: MatchingPolicy,
     exact_req_skill_ids: set[str] | None = None,
+    alias_meta_index: dict[str, tuple[str, str | None, str | None]] | None = None,
 ) -> MatchingResult:
-    # Unresolved requirements cannot be verified fairly and are flagged as unassessed
+    # Unmapped or proficiency-missing requirements cannot be assessed fairly
     if not is_requirement_assessable(req):
         return MatchingResult(
             industry_requirement_id=req.requirement_id,
@@ -346,15 +435,18 @@ def match_single_requirement(
             selected_student_skill_id=None,
             matched_canonical_skill_id=None,
             matched_skill_name=None,
-            match_type=MatchType.UNASSESSED.value,
+            match_type=MatchType.NONE.value,
             selected_relationship_id=None,
             selected_relationship_type=None,
             relationship_source_skill_id=None,
             relationship_target_skill_id=None,
             coverage_credit=0.0,
             result_status=MatchResultStatus.UNASSESSED.value,
-            explanation="Requirement is unmapped or unresolved in SSKS taxonomy and cannot be assessed",
+            explanation="Requirement is unmapped or lacks assessable proficiency and cannot be assessed",
             candidate_diagnostics=[],
+            relationship_direction=None,
+            relationship_coefficient=None,
+            matched_via_alias=False,
         )
 
     required_canonical_id = str(req.skill_id).strip()
@@ -369,7 +461,7 @@ def match_single_requirement(
         if not student_canonical_id:
             continue
 
-        # 1. Exact canonical identity
+        # 1. Exact canonical identity (direct canonical ID or verified alias normalization)
         if student_canonical_id == required_canonical_id:
             if not matched_via_alias:
                 candidates.append(
@@ -380,17 +472,25 @@ def match_single_requirement(
                         coverage_credit=1.0,
                         relationship=None,
                         explanation=f"Exact canonical skill match ({required_canonical_id})",
+                        matched_via_alias=False,
                     )
                 )
             else:
+                alias_id, alias_text = _resolve_alias_provenance(
+                    student_skill, alias_meta_index
+                )
+                # Persist DB-valid match_type='EXACT' while preserving alias provenance
                 candidates.append(
                     CandidateMatch(
                         priority=2,
                         student_skill=student_skill,
-                        match_type=MatchType.ALIAS,
+                        match_type=MatchType.EXACT,
                         coverage_credit=1.0,
                         relationship=None,
-                        explanation=f"Verified alias resolved to required canonical skill ({required_canonical_id})",
+                        explanation=f"Verified alias normalized to required canonical skill ({required_canonical_id})",
+                        matched_via_alias=True,
+                        matched_alias_id=alias_id,
+                        matched_alias_text=alias_text,
                     )
                 )
             continue
@@ -415,6 +515,9 @@ def match_single_requirement(
                     if match_cat == "EQUIVALENT"
                     else MatchType.PARTIAL_RELATIONSHIP
                 )
+                direction_str = _resolve_relationship_direction(
+                    rel, student_canonical_id, required_canonical_id
+                )
                 candidates.append(
                     CandidateMatch(
                         priority=prio,
@@ -423,6 +526,9 @@ def match_single_requirement(
                         coverage_credit=credit,
                         relationship=rel,
                         explanation=reason,
+                        matched_via_alias=matched_via_alias,
+                        relationship_direction=direction_str,
+                        relationship_coefficient=credit,
                     )
                 )
 
@@ -436,7 +542,7 @@ def match_single_requirement(
             selected_student_skill_id=None,
             matched_canonical_skill_id=None,
             matched_skill_name=None,
-            match_type=MatchType.MISSING.value,
+            match_type=MatchType.NONE.value,
             selected_relationship_id=None,
             selected_relationship_type=None,
             relationship_source_skill_id=None,
@@ -445,14 +551,12 @@ def match_single_requirement(
             result_status=MatchResultStatus.MISSING.value,
             explanation="No matching student skill found for this requirement",
             candidate_diagnostics=[],
+            relationship_direction=None,
+            relationship_coefficient=None,
+            matched_via_alias=False,
         )
 
-    # Sort candidates by:
-    # 1. Priority ascending (1 - EXACT, 2 - ALIAS, 3 - EQUIVALENT, 4 - PARTIAL)
-    # 2. Coverage credit descending (strongest contribution wins within priority)
-    # 3. Prefer candidates not already fulfilling an exact match on another requirement
-    # 4. Deterministic relationship ID ascending
-    # 5. Stable skill record ID ascending (deterministic tie-breaker)
+    # Sort candidates deterministically by priority tier, coverage credit, non-overlap, IDs
     other_exact_skills = (exact_req_skill_ids or set()) - {required_canonical_id}
     candidates.sort(
         key=lambda c: (
@@ -483,6 +587,11 @@ def match_single_requirement(
             "student_skill_record_id": str(c.student_skill.skill_record_id),
             "student_skill_name": c.student_skill.standard_name,
             "match_type": c.match_type.value,
+            "match_origin": "VERIFIED_ALIAS" if c.matched_via_alias else c.match_type.value,
+            "matched_via_alias": c.matched_via_alias,
+            "matched_alias_id": c.matched_alias_id,
+            "relationship_direction": c.relationship_direction,
+            "relationship_coefficient": c.relationship_coefficient,
             "coverage_credit": c.coverage_credit,
             "is_selected": (c is winner),
             "explanation": c.explanation,
@@ -521,6 +630,11 @@ def match_single_requirement(
         result_status=result_status,
         explanation=winner.explanation,
         candidate_diagnostics=diagnostics,
+        relationship_direction=winner.relationship_direction,
+        relationship_coefficient=winner.relationship_coefficient,
+        matched_via_alias=winner.matched_via_alias,
+        matched_alias_id=winner.matched_alias_id,
+        matched_alias_text=winner.matched_alias_text,
     )
 
 
@@ -538,6 +652,7 @@ def match_skills(
 
     active_policy = policy or MatchingPolicy()
     alias_index = build_alias_index(aliases)
+    alias_meta_index = _build_alias_metadata_index(aliases)
     rel_index = build_relationship_index(relationships)
     exact_req_skill_ids = {
         str(r.skill_id).strip()
@@ -555,6 +670,7 @@ def match_skills(
             rel_index=rel_index,
             policy=active_policy,
             exact_req_skill_ids=exact_req_skill_ids,
+            alias_meta_index=alias_meta_index,
         )
         results.append(result)
 
