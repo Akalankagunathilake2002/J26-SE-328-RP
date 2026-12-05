@@ -28,7 +28,7 @@ class RequirementAssessmentStatus(str, Enum):
 class RequirementReadinessInput:
     requirement_id: UUID | str
     demand_weight: float
-    required_proficiency: float
+    required_proficiency: float | None
     coverage_credit: float
     student_proficiency: float | None = None
     evidence_confidence: float | None = None
@@ -38,6 +38,13 @@ class RequirementReadinessInput:
     match_type: str = "EXACT"
     selected_student_skill_id: UUID | str | None = None
     explanation: str = ""
+    required_proficiency_level: str | None = None
+    relationship_id: str | None = None
+    relationship_type: str | None = None
+    relationship_direction: str | None = None
+    relationship_coefficient: float | None = None
+    matched_via_alias: bool = False
+    student_proficiency_source: str | None = None
 
 
 # Calculated intermediate readiness values and contribution for a single requirement
@@ -49,16 +56,23 @@ class RequirementReadinessResult:
     matching_method: str
     match_type: str
     coverage_credit: float
-    required_proficiency: float
+    required_proficiency: float | None
     student_proficiency: float | None
     evidence_confidence: float | None
-    proficiency_alignment: float
+    proficiency_alignment: float | None
     capability_coverage: float
     readiness_satisfaction: float
     demand_weight: float
     weighted_contribution: float
     assessment_status: str
     explanation: str
+    required_proficiency_level: str | None = None
+    relationship_id: str | None = None
+    relationship_type: str | None = None
+    relationship_direction: str | None = None
+    relationship_coefficient: float | None = None
+    matched_via_alias: bool = False
+    student_proficiency_source: str | None = None
 
 
 # Aggregated role readiness score across all assessable industry requirements
@@ -139,6 +153,18 @@ def _validate_unit_ratio(
     return float_val
 
 
+# Normalize internal match type values into v1.2 DB-accepted categories
+def _normalize_match_type(raw_match_type: str | None) -> str:
+    upper = (raw_match_type or "").strip().upper()
+    if upper in ("EXACT", "ALIAS"):
+        return "EXACT"
+    if upper in ("EQUIVALENT", "PARTIAL_RELATIONSHIP", "NONE"):
+        return upper
+    if upper in ("", "MISSING", "UNASSESSED"):
+        return "NONE"
+    return "NONE"
+
+
 # Calculate readiness metrics for a single industry requirement
 def calculate_single_requirement_readiness(
     item: RequirementReadinessInput,
@@ -147,8 +173,10 @@ def calculate_single_requirement_readiness(
     demand_weight = _validate_non_negative(
         "demand_weight", item.demand_weight, item.requirement_id
     )
-    required_proficiency = _validate_required_proficiency(
-        item.required_proficiency, item.requirement_id
+    required_proficiency = (
+        _validate_required_proficiency(item.required_proficiency, item.requirement_id)
+        if item.required_proficiency is not None
+        else None
     )
     coverage_credit = _validate_unit_ratio(
         "coverage_credit", item.coverage_credit, item.requirement_id, allow_none=False
@@ -167,15 +195,20 @@ def calculate_single_requirement_readiness(
         item.requirement_id,
         allow_none=True,
     )
+    db_match_type = _normalize_match_type(item.match_type)
 
-    # Unassessed requirements are excluded from readiness scoring to avoid penalizing students for unmapped taxonomy
-    if not item.is_assessable or (item.match_type or "").upper() == "UNASSESSED":
+    # Unmapped or proficiency-missing requirements are UNASSESSED and excluded from scoring
+    if (
+        not item.is_assessable
+        or (item.match_type or "").upper() == "UNASSESSED"
+        or required_proficiency is None
+    ):
         return RequirementReadinessResult(
             industry_requirement_id=item.requirement_id,
             required_canonical_skill_id=item.skill_id,
             required_skill_name=item.standard_name,
             matching_method=matching_method,
-            match_type="UNASSESSED",
+            match_type=db_match_type,
             coverage_credit=0.0,
             required_proficiency=required_proficiency,
             student_proficiency=student_proficiency,
@@ -187,18 +220,23 @@ def calculate_single_requirement_readiness(
             weighted_contribution=0.0,
             assessment_status=RequirementAssessmentStatus.UNASSESSED.value,
             explanation=item.explanation
-            or "Requirement is unassessed in SSKS taxonomy and excluded from scoring",
+            or "Requirement is unassessed (missing canonical mapping or required proficiency) and excluded from scoring",
+            required_proficiency_level=item.required_proficiency_level,
+            relationship_id=item.relationship_id,
+            relationship_type=item.relationship_type,
+            relationship_direction=item.relationship_direction,
+            relationship_coefficient=item.relationship_coefficient,
+            matched_via_alias=item.matched_via_alias,
+            student_proficiency_source=item.student_proficiency_source,
         )
 
     # Missing requirement case: assessable requirement with no matching student skill
     is_missing = (
         coverage_credit <= 0.0
-        or student_proficiency is None
-        or (item.match_type or "").upper() == "MISSING"
+        or (item.match_type or "").upper() in ("MISSING", "NONE")
     )
 
     if is_missing:
-        # Intermediate alignment is calculated if proficiency exists, but capability coverage remains zero
         alignment = (
             min(1.0, student_proficiency / required_proficiency)
             if student_proficiency is not None
@@ -209,7 +247,7 @@ def calculate_single_requirement_readiness(
             required_canonical_skill_id=item.skill_id,
             required_skill_name=item.standard_name,
             matching_method=matching_method,
-            match_type=item.match_type or "MISSING",
+            match_type="NONE",
             coverage_credit=coverage_credit,
             required_proficiency=required_proficiency,
             student_proficiency=student_proficiency,
@@ -222,6 +260,42 @@ def calculate_single_requirement_readiness(
             assessment_status=RequirementAssessmentStatus.MISSING.value,
             explanation=item.explanation
             or "No valid matching student skill covers this requirement",
+            required_proficiency_level=item.required_proficiency_level,
+            relationship_id=item.relationship_id,
+            relationship_type=item.relationship_type,
+            relationship_direction=item.relationship_direction,
+            relationship_coefficient=item.relationship_coefficient,
+            matched_via_alias=item.matched_via_alias,
+            student_proficiency_source=item.student_proficiency_source,
+        )
+
+    # Matched student skill with NULL proficiency cannot be scored without an approved policy
+    if student_proficiency is None:
+        return RequirementReadinessResult(
+            industry_requirement_id=item.requirement_id,
+            required_canonical_skill_id=item.skill_id,
+            required_skill_name=item.standard_name,
+            matching_method=matching_method,
+            match_type=db_match_type,
+            coverage_credit=coverage_credit,
+            required_proficiency=required_proficiency,
+            student_proficiency=None,
+            evidence_confidence=evidence_confidence,
+            proficiency_alignment=None,
+            capability_coverage=0.0,
+            readiness_satisfaction=0.0,
+            demand_weight=demand_weight,
+            weighted_contribution=0.0,
+            assessment_status=RequirementAssessmentStatus.UNASSESSED.value,
+            explanation=item.explanation
+            or "Matched student skill proficiency is NOT_ASSESSED (NULL); excluded from scoring pending policy",
+            required_proficiency_level=item.required_proficiency_level,
+            relationship_id=item.relationship_id,
+            relationship_type=item.relationship_type,
+            relationship_direction=item.relationship_direction,
+            relationship_coefficient=item.relationship_coefficient,
+            matched_via_alias=item.matched_via_alias,
+            student_proficiency_source=item.student_proficiency_source,
         )
 
     # Step 1: Proficiency alignment capped at 1.0 when student meets or exceeds target
@@ -242,7 +316,7 @@ def calculate_single_requirement_readiness(
         required_canonical_skill_id=item.skill_id,
         required_skill_name=item.standard_name,
         matching_method=matching_method,
-        match_type=item.match_type,
+        match_type=db_match_type,
         coverage_credit=coverage_credit,
         required_proficiency=required_proficiency,
         student_proficiency=student_proficiency,
@@ -255,6 +329,13 @@ def calculate_single_requirement_readiness(
         assessment_status=RequirementAssessmentStatus.ASSESSED.value,
         explanation=item.explanation
         or f"Satisfied at {readiness_satisfaction:.2f} (alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f})",
+        required_proficiency_level=item.required_proficiency_level,
+        relationship_id=item.relationship_id,
+        relationship_type=item.relationship_type,
+        relationship_direction=item.relationship_direction,
+        relationship_coefficient=item.relationship_coefficient,
+        matched_via_alias=item.matched_via_alias,
+        student_proficiency_source=item.student_proficiency_source,
     )
 
 
@@ -333,10 +414,10 @@ def calculate_readiness(
     )
 
 
-# Extract field value from object attribute or dictionary
+# Extract first non-None field value from object attribute or dictionary
 def _extract_val(obj: Any, *keys: str, default: Any = None) -> Any:
     for k in keys:
-        if isinstance(obj, dict) and k in obj:
+        if isinstance(obj, dict) and k in obj and obj[k] is not None:
             return obj[k]
         if hasattr(obj, k):
             val = getattr(obj, k)
@@ -371,11 +452,12 @@ def score_readiness(
         req_id = _extract_val(req, "requirement_id", "id")
         demand_weight = _extract_val(req, "demand_weight", default=1.0)
         req_prof = _extract_val(
-            req, "required_proficiency", "required_proficiency_score", default=1.0
+            req, "required_proficiency", "required_proficiency_score", default=None
         )
+        req_prof_level = _extract_val(req, "required_proficiency_level", default=None)
         skill_id = _extract_val(req, "skill_id")
         standard_name = _extract_val(req, "standard_name", default="")
-        mapping_status = _extract_val(req, "mapping_status", default="RESOLVED")
+        mapping_status = _extract_val(req, "mapping_status", default="VERIFIED")
 
         match_res = matching_map.get(str(req_id))
 
@@ -388,27 +470,47 @@ def score_readiness(
             match_type = match_res.match_type
             selected_student_id = match_res.selected_student_skill_id
             explanation = match_res.explanation
-            is_assessable = match_type.upper() != "UNASSESSED"
+            is_assessable = (
+                (match_res.result_status or "").upper() != "UNASSESSED"
+                and (match_type or "").upper() != "UNASSESSED"
+                and req_prof is not None
+            )
+            rel_id = match_res.selected_relationship_id
+            rel_type = match_res.selected_relationship_type
+            rel_dir = getattr(match_res, "relationship_direction", None)
+            rel_coeff = getattr(match_res, "relationship_coefficient", None)
+            matched_via_alias = getattr(match_res, "matched_via_alias", False)
         else:
             coverage_credit = 0.0
-            match_type = "MISSING"
+            match_type = "NONE"
             selected_student_id = None
             explanation = "No matching result provided"
             is_assessable = (
-                mapping_status.upper() in ("RESOLVED", "VERIFIED", "CANONICAL")
+                str(mapping_status).upper() in ("RESOLVED", "VERIFIED", "CANONICAL")
                 and skill_id is not None
+                and req_prof is not None
             )
+            rel_id = None
+            rel_type = None
+            rel_dir = None
+            rel_coeff = None
+            matched_via_alias = False
 
         student_prof = None
         evidence_conf = None
+        proficiency_source = None
 
         if selected_student_id is not None:
             stu = student_map.get(str(selected_student_id))
             if stu is not None:
+                # Preserve NULL student proficiency instead of coercing to 0.0
                 student_prof = _extract_val(
-                    stu, "student_proficiency", "proficiency_score", default=0.0
+                    stu, "student_proficiency", "proficiency_score", default=None
                 )
-                evidence_conf = _extract_val(stu, "evidence_confidence", default=1.0)
+                evidence_conf = _extract_val(stu, "evidence_confidence", default=None)
+                proficiency_source = _extract_val(
+                    stu, "proficiency_source", default=None
+                )
 
         scoring_inputs.append(
             RequirementReadinessInput(
@@ -424,6 +526,13 @@ def score_readiness(
                 match_type=match_type,
                 selected_student_skill_id=selected_student_id,
                 explanation=explanation,
+                required_proficiency_level=req_prof_level,
+                relationship_id=rel_id,
+                relationship_type=rel_type,
+                relationship_direction=rel_dir,
+                relationship_coefficient=rel_coeff,
+                matched_via_alias=matched_via_alias,
+                student_proficiency_source=proficiency_source,
             )
         )
 

@@ -15,6 +15,9 @@ from app.algorithms.skill_gaps import (
 )
 
 
+VALID_PRIORITY_PROFICIENCY_LEVELS = {"BEGINNER", "INTERMEDIATE", "ADVANCED"}
+
+
 # Evaluated and ranked learning priority item for downstream consumption
 @dataclass(frozen=True)
 class PrioritySkillResult:
@@ -25,10 +28,11 @@ class PrioritySkillResult:
     learning_priority: float
     capability_gap: float
     demand_weight: float
-    required_proficiency: float
+    required_proficiency: float | None
     student_proficiency: float | None
     gap_classification: str
     explanation: str = ""
+    required_proficiency_level: str | None = None
 
 
 # Validate non-negative finite numeric field
@@ -53,16 +57,32 @@ def _validate_non_negative(field_name: str, value: Any, requirement_id: Any) -> 
     return float_val
 
 
-# Extract field value supporting dataclasses, objects, and dictionaries
+# Extract first non-None field value supporting dataclasses, objects, and dictionaries
 def _extract_val(obj: Any, *keys: str, default: Any = None) -> Any:
     for k in keys:
-        if isinstance(obj, dict) and k in obj:
+        if isinstance(obj, dict) and k in obj and obj[k] is not None:
             return obj[k]
         if hasattr(obj, k):
             val = getattr(obj, k)
             if val is not None:
                 return val
     return default
+
+
+# Normalize optional proficiency tier to v1.2 DB vocabulary
+def _normalize_priority_proficiency_level(raw_level: Any) -> str | None:
+    if raw_level is None:
+        return None
+    if not isinstance(raw_level, str) or not raw_level.strip():
+        raise ValueError(
+            f"required_proficiency_level must be a non-empty string or None, got {raw_level!r}"
+        )
+    normalized = raw_level.strip().upper()
+    if normalized not in VALID_PRIORITY_PROFICIENCY_LEVELS:
+        raise ValueError(
+            f"Unsupported required_proficiency_level '{raw_level}'; allowed values are {sorted(VALID_PRIORITY_PROFICIENCY_LEVELS)}"
+        )
+    return normalized
 
 
 # Rank assessable skill gaps by industry importance and gap size
@@ -94,14 +114,18 @@ def calculate_learning_priorities(
         )
         explanation = str(_extract_val(item, "explanation", default=""))
         req_prof = _extract_val(
-            item, "required_proficiency", "required_proficiency_score", default=1.0
+            item, "required_proficiency", "required_proficiency_score", default=None
+        )
+        req_prof_level = _normalize_priority_proficiency_level(
+            _extract_val(item, "required_proficiency_level", default=None)
         )
         stu_prof = _extract_val(item, "student_proficiency", "proficiency_score")
 
-        # Unassessed requirements must be excluded from learning priority ranking
+        # Unassessed or proficiency-missing requirements must be excluded from priority ranking
         if (
             assessment_status == RequirementAssessmentStatus.UNASSESSED.value
             or gap_class == GapClassification.UNASSESSED.value
+            or req_prof is None
         ):
             continue
 
@@ -115,11 +139,11 @@ def calculate_learning_priorities(
             "demand_weight", raw_demand_weight, req_id
         )
 
-        # Exclude fully covered skills from actionable priority list unless explicitly requested
-        is_covered = (
-            gap_class == GapClassification.COVERED.value or capability_gap <= 1e-9
+        # Exclude fully matched skills from actionable priority list unless explicitly requested
+        is_matched = (
+            gap_class == GapClassification.MATCHED.value or capability_gap <= 1e-9
         )
-        if is_covered and not include_covered:
+        if is_matched and not include_covered:
             continue
 
         # Algorithm 3B: learning_priority = demand_weight * capability_gap
@@ -134,6 +158,7 @@ def calculate_learning_priorities(
                 "capability_gap": capability_gap,
                 "demand_weight": demand_weight,
                 "required_proficiency": float(req_prof),
+                "required_proficiency_level": req_prof_level,
                 "student_proficiency": float(stu_prof)
                 if stu_prof is not None
                 else None,
@@ -169,6 +194,7 @@ def calculate_learning_priorities(
                 gap_classification=cand["gap_classification"],
                 explanation=cand["explanation"]
                 or f"Rank #{rank}: priority {cand['learning_priority']:.4f} (weight={cand['demand_weight']:.2f}, gap={cand['capability_gap']:.2f})",
+                required_proficiency_level=cand["required_proficiency_level"],
             )
         )
 
@@ -184,23 +210,78 @@ def prioritize_from_readiness(
     return calculate_learning_priorities(skill_gaps, include_covered=include_covered)
 
 
+# Convert a 0-100 DB readiness_percentage cleanly once to the C04 0-1 readinessScore scale
+def percentage_to_unit_readiness_score(
+    readiness_percentage: float | None,
+) -> float | None:
+    if readiness_percentage is None:
+        return None
+    if isinstance(readiness_percentage, bool) or not isinstance(
+        readiness_percentage, (int, float)
+    ):
+        raise TypeError(
+            f"readiness_percentage must be numeric, got {type(readiness_percentage).__name__}"
+        )
+    pct = float(readiness_percentage)
+    if not math.isfinite(pct) or pct < 0.0 or pct > 100.0:
+        raise ValueError(
+            f"readiness_percentage must be finite and within [0.0, 100.0], got {pct}"
+        )
+    return round(pct / 100.0, 4)
+
+
 # Convert prioritized results into the agreed external C04 target payload structure
 def format_c04_payload(
     priority_skills: Sequence[PrioritySkillResult],
     role_name: str,
-    readiness_score: float | None,
+    readiness_score: float | None = None,
     analysis_id: UUID | str | None = None,
     user_id: UUID | str | None = None,
     role_id: UUID | str | None = None,
+    *,
+    readiness_percentage: float | None = None,
+    score_scale: str = "PERCENTAGE",
 ) -> dict[str, Any]:
+    normalized_score: float | None
+    if readiness_percentage is not None:
+        if readiness_score is not None:
+            raise ValueError(
+                "Pass either 'readiness_percentage' or 'readiness_score', not both"
+            )
+        if score_scale != "PERCENTAGE":
+            raise ValueError(
+                "'readiness_percentage' explicitly denotes a 0-100 scale and cannot be paired with score_scale!='PERCENTAGE'"
+            )
+        normalized_score = percentage_to_unit_readiness_score(readiness_percentage)
+    elif readiness_score is not None:
+        if score_scale == "PERCENTAGE":
+            normalized_score = percentage_to_unit_readiness_score(readiness_score)
+        elif score_scale == "UNIT":
+            if isinstance(readiness_score, bool) or not isinstance(
+                readiness_score, (int, float)
+            ):
+                raise TypeError(
+                    f"readiness_score must be numeric, got {type(readiness_score).__name__}"
+                )
+            unit_val = float(readiness_score)
+            if not math.isfinite(unit_val) or unit_val < 0.0 or unit_val > 1.0:
+                raise ValueError(
+                    f"Unit readiness_score must be finite and within [0.0, 1.0], got {unit_val}"
+                )
+            normalized_score = round(unit_val, 4)
+        else:
+            raise ValueError(
+                f"Unsupported score_scale '{score_scale}'; expected 'PERCENTAGE' or 'UNIT'"
+            )
+    else:
+        normalized_score = None
+
     return {
         "analysisId": str(analysis_id) if analysis_id is not None else None,
         "user_id": str(user_id) if user_id is not None else None,
         "roleId": str(role_id) if role_id is not None else None,
         "roleName": str(role_name),
-        "readinessScore": (
-            round(float(readiness_score), 4) if readiness_score is not None else None
-        ),
+        "readinessScore": normalized_score,
         "prioritySkills": [
             {
                 "skillId": item.required_canonical_skill_id,
@@ -208,6 +289,7 @@ def format_c04_payload(
                 "priorityRank": item.priority_rank,
                 "learningPriority": round(float(item.learning_priority), 4),
                 "gap": round(float(item.capability_gap), 4),
+                "requiredProficiencyLevel": item.required_proficiency_level,
             }
             for item in priority_skills
         ],

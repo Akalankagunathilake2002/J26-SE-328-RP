@@ -10,7 +10,11 @@ import {
   formatCareerLevel,
   type DetailedAnalysisResult,
 } from "./types";
-import { readinessApi, type AnalysisHistoryItem } from "@/lib/readinessApi";
+import {
+  extractHistoryReadinessPercentage,
+  readinessApi,
+  type AnalysisHistoryItem,
+} from "@/lib/readinessApi";
 import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
 
 interface RecentAnalysisHistoryProps {
@@ -114,8 +118,10 @@ export function RecentAnalysisHistory({
       const result = await fetchDetailedAnalysisResult(analysisId);
       setSelectedResult(result);
       setIsModalOpen(true);
-    } catch {
-      // Fallback empty result shell on network error
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "Failed to load analysis details.",
+      );
     } finally {
       setLoadingRowId(null);
     }
@@ -253,7 +259,10 @@ export function RecentAnalysisHistory({
                   const analysisId = item.analysis_id || item.analysisId;
                   const roleName = item.role_name || item.roleName || "Target Role";
                   const careerLevel = formatCareerLevel(item.career_level);
-                  const score = Math.round(Number(item.readinessScore ?? item.readiness_score ?? 0));
+                  const score = extractHistoryReadinessPercentage(item);
+                  const isCompleted = item.status === "COMPLETED";
+                  const isFailed = item.status === "FAILED";
+                  const isInProgress = item.status === "PENDING" || item.status === "PROCESSING";
                   const isRowLoading = loadingRowId === analysisId;
                   const isRowDownloading = downloadingId === analysisId;
 
@@ -276,19 +285,36 @@ export function RecentAnalysisHistory({
                         </div>
                       </td>
 
-                      {/* Readiness Score Progress Bar */}
+                      {/* Readiness Score or Lifecycle Status Badge */}
                       <td className="px-4 py-4 text-center">
-                        <div className="flex items-center justify-center gap-2.5 max-w-[180px] mx-auto">
-                          <div className="flex-1 h-2.5 bg-[#e2e8f0] rounded-full overflow-hidden border border-ink/20">
-                            <div
-                              className="bg-[#006ee9] h-full rounded-full transition-all duration-500"
-                              style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
-                            />
+                        {isFailed ? (
+                          <div
+                            className="inline-flex flex-col items-center gap-0.5"
+                            title={item.failure_message || "Analysis failed"}
+                          >
+                            <span className="px-2.5 py-0.5 rounded-full bg-red-100 border border-red-400 text-red-800 text-[11px] font-bold">
+                              {item.failure_code === "NO_ASSESSABLE_REQUIREMENTS" ? "Unassessable" : "Failed"}
+                            </span>
                           </div>
-                          <span className="text-xs sm:text-sm font-black text-[#006ee9] w-10 text-right tabular-nums">
-                            {score}%
+                        ) : isInProgress ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 text-[11px] font-bold">
+                            {item.status === "PROCESSING" ? "Processing" : "Pending"}
                           </span>
-                        </div>
+                        ) : score === null ? (
+                          <span className="text-xs font-bold text-muted">Unavailable</span>
+                        ) : (
+                          <div className="flex items-center justify-center gap-2.5 max-w-[180px] mx-auto">
+                            <div className="flex-1 h-2.5 bg-[#e2e8f0] rounded-full overflow-hidden border border-ink/20">
+                              <div
+                                className="bg-[#006ee9] h-full rounded-full transition-all duration-500"
+                                style={{ width: `${Math.min(100, Math.max(0, Math.round(score)))}%` }}
+                              />
+                            </div>
+                            <span className="text-xs sm:text-sm font-black text-[#006ee9] w-10 text-right tabular-nums">
+                              {Math.round(score)}%
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Evaluation Timestamp */}
@@ -317,10 +343,14 @@ export function RecentAnalysisHistory({
                           </button>
                           <button
                             type="button"
-                            disabled={isRowDownloading}
+                            disabled={!isCompleted || isRowDownloading}
                             onClick={() => handleDownloadReport(analysisId, roleName)}
-                            className="bg-lime hover:bg-[#bef264] text-ink text-[11px] font-bold px-3 py-1.5 rounded-lg border-2 border-ink shadow-[2px_2px_0px_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
-                            title="Download printable two-page Career Readiness Report"
+                            className="bg-lime hover:bg-[#bef264] text-ink text-[11px] font-bold px-3 py-1.5 rounded-lg border-2 border-ink shadow-[2px_2px_0px_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 shrink-0"
+                            title={
+                              isCompleted
+                                ? "Download printable two-page Career Readiness Report"
+                                : "Report download is only available for completed analyses"
+                            }
                           >
                             {isRowDownloading ? (
                               <>

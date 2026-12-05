@@ -118,6 +118,7 @@ export function SkillAnalysisDashboard({
           userId={userId}
           studentName={studentName}
           onAnalysisSuccess={handleAnalysisSuccess}
+          onAnalysisFailure={fetchHistory}
         />
       </div>
 

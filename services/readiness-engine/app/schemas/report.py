@@ -14,16 +14,28 @@ class SkillExplanationOut(BaseModel):
     )
     matchType: str = Field(
         ...,
-        description="Matching category: EXACT, RELATIONSHIP, MISSING, or UNASSESSED",
+        description="Matching category: EXACT, EQUIVALENT, PARTIAL_RELATIONSHIP, or NONE",
     )
     relationshipId: str | None = Field(
         None, description="Verified SSKS relationship identifier if relationship match"
     )
+    relationshipType: str | None = Field(
+        None, description="Verified SSKS relationship type if matched via relationship"
+    )
+    relationshipDirection: str | None = Field(
+        None, description="Direction of verified relationship relative to student skill"
+    )
+    relationshipCoefficient: float | None = Field(
+        None, description="Calibrated relationship coefficient between 0.0 and 1.0"
+    )
+    matchedViaAlias: bool = Field(
+        False, description="True when an EXACT match resolved through verified alias normalization"
+    )
     coverageCredit: float = Field(
         ..., description="Capability coverage credit between 0.0 and 1.0"
     )
-    requiredProficiency: str = Field(
-        ..., description="Target proficiency tier required by industry"
+    requiredProficiency: str | None = Field(
+        None, description="Target proficiency tier required by industry, if available"
     )
     userProficiency: str | None = Field(
         None, description="Demonstrated proficiency tier from student profile"
@@ -40,7 +52,7 @@ class SkillExplanationOut(BaseModel):
     gap: float | None = Field(None, description="Remaining capability gap (0.0 to 1.0)")
     resultStatus: str = Field(
         ...,
-        description="Assessment status: SATISFIED, PARTIAL, DEFICIENT, MISSING, or UNASSESSED",
+        description="Assessment status: MATCHED, PARTIALLY_COVERED, MISSING, or UNASSESSED",
     )
     readinessContribution: float | None = Field(
         None,
@@ -73,7 +85,9 @@ class PriorityExplanationOut(BaseModel):
     gap: float = Field(
         ..., description="Remaining capability gap to achieve required proficiency"
     )
-    requiredProficiency: str = Field(..., description="Required proficiency tier")
+    requiredProficiency: str | None = Field(
+        None, description="Required proficiency tier if available"
+    )
     userProficiency: str | None = Field(
         None, description="Demonstrated proficiency tier if present"
     )
@@ -91,6 +105,15 @@ class PriorityExplanationOut(BaseModel):
 class RelationshipExplanationOut(BaseModel):
     relationshipId: str = Field(
         ..., description="Verified SSKS relationship identifier"
+    )
+    relationshipType: str | None = Field(
+        None, description="Verified SSKS relationship type"
+    )
+    relationshipDirection: str | None = Field(
+        None, description="Relationship direction relative to student skill"
+    )
+    relationshipCoefficient: float | None = Field(
+        None, description="Calibrated relationship coefficient"
     )
     requiredSkillName: str = Field(
         ..., description="Target required industry skill name"
@@ -110,8 +133,9 @@ class RelationshipExplanationOut(BaseModel):
 
 # Qualitative summary and requirement breakdown of the overall readiness score
 class ReadinessSummaryOut(BaseModel):
-    readinessScore: float = Field(
-        ..., description="Overall career readiness score on a 0-100 percentage scale"
+    readinessScore: float | None = Field(
+        None,
+        description="Overall career readiness score on a 0-100 percentage scale, or None if unavailable",
     )
     tier: str = Field(
         ...,

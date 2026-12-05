@@ -2,6 +2,42 @@
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 
+export type AnalysisStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED" | (string & {});
+export type IndustryProfileStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED" | (string & {});
+
+// Structured API error preserving backend status codes and machine-readable error metadata
+export class ReadinessApiError extends Error {
+  statusCode: number;
+  errorCode: string | null;
+  analysisId: string | null;
+  analysisStatus: string | null;
+  readinessPercentage: number | null;
+
+  constructor(
+    message: string,
+    options: {
+      statusCode: number;
+      errorCode?: string | null;
+      analysisId?: string | null;
+      analysisStatus?: string | null;
+      readinessPercentage?: number | null;
+    },
+  ) {
+    super(message);
+    this.name = "ReadinessApiError";
+    this.statusCode = options.statusCode;
+    this.errorCode = options.errorCode ?? null;
+    this.analysisId = options.analysisId ?? null;
+    this.analysisStatus = options.analysisStatus ?? null;
+    this.readinessPercentage = options.readinessPercentage ?? null;
+  }
+
+  // Identifies HTTP 422 unassessable role analyses that should not display a 0% readiness score
+  isNoAssessableRequirements(): boolean {
+    return this.statusCode === 422 && this.errorCode === "NO_ASSESSABLE_REQUIREMENTS";
+  }
+}
+
 export interface ReadinessHealthResponse {
   status: string;
   service: string;
@@ -18,13 +54,13 @@ export interface IndustryProfileItem {
   domain: string | null;
   primary_observed_title: string | null;
   profile_version: string | null;
-  profile_status: string | null;
+  profile_status: IndustryProfileStatus | null;
 }
 
 export interface IndustryProfileQueryParams {
   domain_id?: string;
   career_level?: string;
-  status?: string;
+  status?: IndustryProfileStatus;
   latest_only?: boolean;
 }
 
@@ -44,8 +80,10 @@ export interface PrioritySkillItem {
   priorityRank: number;
   learningPriority: number;
   gap: number;
+  requiredProficiencyLevel?: string | null;
 }
 
+// Target C04 external JSON contract using a 0-1 normalized readiness scale
 export interface C04AnalysisResponse {
   analysisId: string;
   user_id: string;
@@ -58,62 +96,80 @@ export interface C04AnalysisResponse {
 
 export interface SkillResultDetailItem {
   id: string;
-  industry_requirement_id: string | null;
+  industry_requirement_id: string;
+  user_skill_profile_skill_id: string | null;
   required_skill_name: string;
   matched_skill_name: string | null;
   match_type: string;
   relationship_id: string | null;
-  coverage_credit: number;
-  required_proficiency: string;
-  user_proficiency: string | null;
+  relationship_type: string | null;
+  relationship_direction: string | null;
+  relationship_coefficient: number | null;
+  industry_weight: number;
+  required_proficiency_level: string | null;
+  required_proficiency_score: number | null;
+  user_proficiency_level: string | null;
+  user_proficiency_score: number | null;
+  proficiency_source: string | null;
+  coverage_coefficient: number | null;
+  proficiency_alignment: number | null;
   evidence_confidence: number | null;
-  industry_weight: number | null;
-  satisfaction: number | null;
+  capability_coverage: number | null;
+  readiness_satisfaction: number | null;
   gap: number | null;
+  weighted_contribution: number | null;
   result_status: string;
 }
 
+// Detailed v1.2 analysis execution response using a 0-100 percentage scale
 export interface AnalysisDetailResponse {
   analysis_id: string;
   user_id: string;
   user_skill_profile_id: string;
   industry_profile_id: string;
-  snapshot_id: string;
+  ssks_knowledge_version: string;
   role_id: string | null;
   role_name: string | null;
+  profile_type?: string | null;
   career_level: string | null;
   matching_method: string;
   scoring_config_version: string;
-  readiness_score: number | null;
-  baseline_readiness_score: number | null;
-  status: string;
+  readiness_percentage: number | null;
+  baseline_readiness_percentage: number | null;
+  total_demand_weight?: number | null;
+  status: AnalysisStatus;
   started_at: string;
   completed_at: string | null;
-  error_message: string | null;
+  failure_code?: string | null;
+  failure_message?: string | null;
   skill_results: SkillResultDetailItem[];
   priority_skills: PrioritySkillItem[];
-  c04_payload?: Record<string, unknown> | null;
+  c04_payload?: C04AnalysisResponse | Record<string, unknown> | null;
 }
 
+// Summary history item returned on a 0-100 percentage scale with UI compatibility aliases
 export interface AnalysisHistoryItem {
   analysis_id: string;
   analysisId: string;
   user_id: string;
   user_skill_profile_id: string;
   industry_profile_id: string;
-  snapshot_id?: string | null;
+  ssks_knowledge_version?: string | null;
   role_id: string;
   roleId: string;
   role_name: string | null;
   roleName: string | null;
+  profile_type?: string | null;
   career_level: string | null;
   matching_method: string;
   scoring_config_version?: string | null;
-  readiness_score: number | null;
+  readiness_percentage: number | null;
   readinessScore: number | null;
-  baseline_readiness_score: number | null;
+  baseline_readiness_percentage: number | null;
   baselineReadinessScore: number | null;
-  status: string;
+  status: AnalysisStatus;
+  failure_code?: string | null;
+  failure_message?: string | null;
   started_at: string;
   createdAt: string;
   completed_at: string | null;
@@ -141,8 +197,12 @@ export interface SkillExplanationItem {
   matchedSkillName?: string | null;
   matchType: string;
   relationshipId?: string | null;
+  relationshipType?: string | null;
+  relationshipDirection?: string | null;
+  relationshipCoefficient?: number | null;
+  matchedViaAlias?: boolean;
   coverageCredit: number;
-  requiredProficiency: string;
+  requiredProficiency: string | null;
   userProficiency?: string | null;
   evidenceConfidence?: number | null;
   industryWeight?: number | null;
@@ -161,7 +221,7 @@ export interface PriorityExplanationItem {
   priorityRank: number;
   learningPriority: number;
   gap: number;
-  requiredProficiency: string;
+  requiredProficiency: string | null;
   userProficiency?: string | null;
   demandWeight?: number | null;
   explanation: string;
@@ -169,6 +229,9 @@ export interface PriorityExplanationItem {
 
 export interface RelationshipExplanationItem {
   relationshipId: string;
+  relationshipType?: string | null;
+  relationshipDirection?: string | null;
+  relationshipCoefficient?: number | null;
   requiredSkillName: string;
   matchedSkillName: string;
   coverageCredit: number;
@@ -176,7 +239,7 @@ export interface RelationshipExplanationItem {
 }
 
 export interface ReadinessSummary {
-  readinessScore: number;
+  readinessScore: number | null;
   tier: string;
   interpretation: string;
   totalRequirements: number;
@@ -210,32 +273,70 @@ export interface CandidateDiscoveryRun {
   analysis_id: string;
   embedding_model: string;
   similarity_threshold: number;
+  max_submissions?: number | null;
   status: string;
   candidates_submitted_count: number;
   started_at: string;
   completed_at?: string | null;
+  error_summary?: string | null;
 }
 
-async function apiError(res: Response, label: string): Promise<Error> {
+// Parses FastAPI error payloads into structured ReadinessApiError instances
+async function apiError(res: Response, label: string): Promise<ReadinessApiError> {
   try {
     const body = await res.json();
-    if (body?.detail) {
-      return new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
+    const detail = body?.detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return new ReadinessApiError(detail, { statusCode: res.status });
+    }
+    if (detail && typeof detail === "object") {
+      const record = detail as Record<string, unknown>;
+      const errorCode = typeof record.error_code === "string" ? record.error_code : null;
+      const msg =
+        typeof record.message === "string" && record.message.trim()
+          ? record.message
+          : `${label}: ${res.statusText || res.status}`;
+      return new ReadinessApiError(msg, {
+        statusCode: res.status,
+        errorCode,
+        analysisId: typeof record.analysis_id === "string" ? record.analysis_id : null,
+        analysisStatus: typeof record.status === "string" ? record.status : null,
+        readinessPercentage:
+          typeof record.readiness_percentage === "number" ? record.readiness_percentage : null,
+      });
     }
   } catch {
     // Non-JSON error body fallback
   }
-  return new Error(`${label}: ${res.statusText || res.status}`);
+  return new ReadinessApiError(`${label}: ${res.statusText || res.status}`, {
+    statusCode: res.status,
+  });
+}
+
+// Executes a JSON request against the Readiness Engine and throws structured errors on failure
+async function fetchReadinessJson<T>(url: string, label: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    throw new ReadinessApiError(
+      err instanceof Error ? `Network error while contacting Readiness Engine: ${err.message}` : label,
+      { statusCode: 0, errorCode: "NETWORK_ERROR" },
+    );
+  }
+  if (!res.ok) {
+    throw await apiError(res, label);
+  }
+  return res.json() as Promise<T>;
 }
 
 export const readinessApi = {
   // Check health and connectivity to the Readiness Engine
   async checkHealth(): Promise<ReadinessHealthResponse> {
-    const res = await fetch(`${API_BASE}/readiness/health`);
-    if (!res.ok) {
-      throw await apiError(res, "Readiness health check failed");
-    }
-    return res.json();
+    return fetchReadinessJson<ReadinessHealthResponse>(
+      `${API_BASE}/readiness/health`,
+      "Readiness health check failed",
+    );
   },
 
   // List available target industry profiles for role dropdown selection
@@ -248,33 +349,28 @@ export const readinessApi = {
 
     const qs = query.toString();
     const url = `${API_BASE}/readiness/industry-profiles${qs ? `?${qs}` : ""}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw await apiError(res, "Failed to retrieve industry profiles");
-    }
-    return res.json();
+    return fetchReadinessJson<IndustryProfileItem[]>(url, "Failed to retrieve industry profiles");
   },
 
   // Retrieve a single industry profile by ID
   async getIndustryProfile(industryProfileId: string): Promise<IndustryProfileItem> {
-    const res = await fetch(`${API_BASE}/readiness/industry-profiles/${encodeURIComponent(industryProfileId)}`);
-    if (!res.ok) {
-      throw await apiError(res, `Failed to retrieve industry profile ${industryProfileId}`);
-    }
-    return res.json();
+    return fetchReadinessJson<IndustryProfileItem>(
+      `${API_BASE}/readiness/industry-profiles/${encodeURIComponent(industryProfileId)}`,
+      `Failed to retrieve industry profile ${industryProfileId}`,
+    );
   },
 
   // Trigger a new career readiness analysis run
   async createAnalysis(payload: AnalysisCreatePayload): Promise<C04AnalysisResponse> {
-    const res = await fetch(`${API_BASE}/readiness/analyses`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      throw await apiError(res, "Failed to initiate career readiness analysis");
-    }
-    return res.json();
+    return fetchReadinessJson<C04AnalysisResponse>(
+      `${API_BASE}/readiness/analyses`,
+      "Failed to initiate career readiness analysis",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
   },
 
   // List paginated historical analysis records filtered by student user ID
@@ -288,47 +384,47 @@ export const readinessApi = {
 
     const qs = query.toString();
     const url = `${API_BASE}/readiness/analyses${qs ? `?${qs}` : ""}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw await apiError(res, "Failed to retrieve analysis history");
-    }
-    return res.json();
+    return fetchReadinessJson<AnalysisHistoryResponse>(url, "Failed to retrieve analysis history");
   },
 
   // Retrieve detailed analysis execution results including per-skill breakdown
   async getAnalysisById(analysisId: string): Promise<AnalysisDetailResponse> {
-    const res = await fetch(`${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}`);
-    if (!res.ok) {
-      throw await apiError(res, `Failed to retrieve analysis details for ${analysisId}`);
-    }
-    return res.json();
+    return fetchReadinessJson<AnalysisDetailResponse>(
+      `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}`,
+      `Failed to retrieve analysis details for ${analysisId}`,
+    );
   },
 
-  // Retrieve C04-formatted output payload for downstream learning systems
+  // Retrieve C04-formatted output payload (0-1 normalized scale) for downstream systems
   async getAnalysisC04(analysisId: string): Promise<C04AnalysisResponse> {
-    const res = await fetch(`${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/c04`);
-    if (!res.ok) {
-      throw await apiError(res, `Failed to retrieve C04 payload for ${analysisId}`);
-    }
-    return res.json();
+    return fetchReadinessJson<C04AnalysisResponse>(
+      `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/c04`,
+      `Failed to retrieve C04 payload for ${analysisId}`,
+    );
   },
 
-  // Retrieve deterministic explanation report for modal narrative display
+  // Retrieve exact-matching baseline comparison payload (0-1 normalized scale)
+  async getAnalysisBaseline(analysisId: string): Promise<C04AnalysisResponse> {
+    return fetchReadinessJson<C04AnalysisResponse>(
+      `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/baseline`,
+      `Failed to retrieve baseline payload for ${analysisId}`,
+    );
+  },
+
+  // Retrieve deterministic explanation report (0-100 percentage scale) for completed analysis
   async getAnalysisReport(analysisId: string): Promise<AnalysisReportResponse> {
-    const res = await fetch(`${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/report`);
-    if (!res.ok) {
-      throw await apiError(res, `Failed to retrieve analysis explanation report for ${analysisId}`);
-    }
-    return res.json();
+    return fetchReadinessJson<AnalysisReportResponse>(
+      `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/report`,
+      `Failed to retrieve analysis explanation report for ${analysisId}`,
+    );
   },
 
   // Retrieve candidate discovery run audit records
   async getCandidateDiscoveryRuns(analysisId: string): Promise<CandidateDiscoveryRun[]> {
-    const res = await fetch(`${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/candidate-discovery`);
-    if (!res.ok) {
-      throw await apiError(res, `Failed to retrieve candidate discovery runs for ${analysisId}`);
-    }
-    return res.json();
+    return fetchReadinessJson<CandidateDiscoveryRun[]>(
+      `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/candidate-discovery`,
+      `Failed to retrieve candidate discovery runs for ${analysisId}`,
+    );
   },
 };
 
@@ -344,12 +440,12 @@ export interface TargetRoleOption {
 
 // Summary overview metrics derived from analysis history
 export interface OverviewMetrics {
-  overallReadiness: number;
+  overallReadiness: number | null;
   readinessTrend: string;
   analysesCompleted: number;
   analysesTrend: string;
   topMatchingRole: string;
-  matchPercentage: number;
+  matchPercentage: number | null;
   rolesExplored: number;
   rolesTrend: string;
 }
@@ -361,15 +457,23 @@ export interface ReadinessSkillResult {
   matchedSkillName?: string;
   matchType: string;
   relationshipId?: string;
+  relationshipType?: string;
+  relationshipDirection?: string;
+  relationshipCoefficient?: number;
+  matchedViaAlias?: boolean;
   coverageCredit: number;
-  requiredProficiency: string;
+  requiredProficiency: string | null;
+  requiredProficiencyScore?: number;
   userProficiency?: string;
+  userProficiencyScore?: number;
+  proficiencySource?: string;
   gap?: number;
   resultStatus: string;
   explanation?: string;
   evidenceConfidence?: number;
   satisfaction?: number;
   industryWeight?: number;
+  weightedContribution?: number;
   readinessContribution?: number;
   maxPotentialContribution?: number;
 }
@@ -381,7 +485,7 @@ export interface ReadinessPrioritySkill {
   priorityRank: number;
   learningPriority: number;
   gap: number;
-  requiredProficiency?: string;
+  requiredProficiency?: string | null;
   explanation?: string;
 }
 
@@ -391,17 +495,117 @@ export interface DetailedAnalysisResult {
   roleId: string;
   roleName: string;
   careerLevel: string;
-  readinessScore: number;
-  baselineReadinessScore?: number;
+  status: AnalysisStatus;
+  readinessScore: number | null;
+  baselineReadinessScore?: number | null;
   tier: string;
   explanation: string;
+  failureCode?: string | null;
+  failureMessage?: string | null;
   totalRequirements: number;
+  assessableRequirements: number;
   satisfiedCount: number;
   partialCount: number;
+  deficientCount: number;
   missingCount: number;
+  unassessedCount: number;
   matchedCount?: number;
   skills: ReadinessSkillResult[];
   prioritySkills: ReadinessPrioritySkill[];
+}
+
+// Converts a 0-1 normalized C04/baseline score into a 0-100 percentage at presentation boundaries
+export function normalizeUnitScoreToPercentage(unitScore: number | null | undefined): number | null {
+  if (unitScore === null || unitScore === undefined || !Number.isFinite(unitScore)) {
+    return null;
+  }
+  const clamped = Math.min(1, Math.max(0, unitScore));
+  return Math.round(clamped * 10000) / 100;
+}
+
+// Extracts the authoritative 0-100 readiness percentage from a history item without converting null to 0
+export function extractHistoryReadinessPercentage(
+  item: Pick<AnalysisHistoryItem, "readiness_percentage" | "readinessScore">,
+): number | null {
+  const val = item.readiness_percentage ?? item.readinessScore;
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+// Extracts the authoritative 0-100 baseline percentage from a history item
+export function extractHistoryBaselinePercentage(
+  item: Pick<AnalysisHistoryItem, "baseline_readiness_percentage" | "baselineReadinessScore">,
+): number | null {
+  const val = item.baseline_readiness_percentage ?? item.baselineReadinessScore;
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+// Extracts baseline percentage from detail, converting c04_payload.baselineReadinessScore (0-1) once if needed
+export function extractDetailBaselinePercentage(detail: AnalysisDetailResponse): number | null {
+  if (
+    typeof detail.baseline_readiness_percentage === "number" &&
+    Number.isFinite(detail.baseline_readiness_percentage)
+  ) {
+    return detail.baseline_readiness_percentage;
+  }
+  const c04Baseline = detail.c04_payload?.baselineReadinessScore;
+  if (typeof c04Baseline === "number" && Number.isFinite(c04Baseline)) {
+    return normalizeUnitScoreToPercentage(c04Baseline);
+  }
+  return null;
+}
+
+// Formats a 0-100 percentage for display, returning a neutral label when unavailable
+export function formatReadinessPercentage(
+  percentage: number | null | undefined,
+  unavailableLabel = "Unavailable",
+): string {
+  if (percentage === null || percentage === undefined || !Number.isFinite(percentage)) {
+    return unavailableLabel;
+  }
+  return `${Math.round(percentage)}%`;
+}
+
+// Identifies unassessed requirements so they are never misclassified as matched or missing
+export function isUnassessedSkillResult(skill: {
+  resultStatus?: string | null;
+  matchType?: string | null;
+}): boolean {
+  const status = (skill.resultStatus || "").toUpperCase();
+  const match = (skill.matchType || "").toUpperCase();
+  return status === "UNASSESSED" || match === "UNASSESSED";
+}
+
+// Identifies requirements with verified exact or relationship-based coverage (full or partial)
+export function isMatchedSkillResult(skill: {
+  resultStatus?: string | null;
+  matchType?: string | null;
+}): boolean {
+  if (isUnassessedSkillResult(skill)) return false;
+  const status = (skill.resultStatus || "").toUpperCase();
+  const match = (skill.matchType || "").toUpperCase();
+  if (status === "MISSING" || status === "DEFICIENT") return false;
+  return (
+    status === "MATCHED" ||
+    status === "PARTIALLY_COVERED" ||
+    status === "SATISFIED" ||
+    status === "COVERED" ||
+    status === "PARTIAL" ||
+    match === "EXACT" ||
+    match === "EQUIVALENT" ||
+    match === "RELATIONSHIP" ||
+    match === "PARTIAL_RELATIONSHIP"
+  );
+}
+
+// Identifies missing or deficient skill requirements needing learning focus
+export function isMissingSkillResult(skill: {
+  resultStatus?: string | null;
+  matchType?: string | null;
+}): boolean {
+  if (isUnassessedSkillResult(skill)) return false;
+  const status = (skill.resultStatus || "").toUpperCase();
+  const match = (skill.matchType || "").toUpperCase();
+  return status === "MISSING" || status === "DEFICIENT" || (!status && (match === "NONE" || match === "MISSING"));
 }
 
 // Formats career level strings into human-readable titles
@@ -446,33 +650,35 @@ export function formatAnalysisDate(dateString?: string | null): string {
   }
 }
 
-// Derives overview cards metrics from real analysis history records
+// Derives overview cards metrics from real analysis history records without turning null readiness into 0
 export function deriveOverviewStats(
   items: AnalysisHistoryItem[] = [],
   totalCount = 0,
 ): OverviewMetrics {
-  const completed = items.filter(
-    (a) => a.status === "COMPLETED" && (a.readinessScore !== null || a.readiness_score !== null),
+  const scoredCompleted = items.filter(
+    (a) => a.status === "COMPLETED" && extractHistoryReadinessPercentage(a) !== null,
   );
 
-  if (completed.length === 0) {
+  if (scoredCompleted.length === 0) {
+    const hasFailed = items.some((a) => a.status === "FAILED");
+    const totalInitiated = totalCount || items.length;
     return {
-      overallReadiness: 0,
-      readinessTrend: "No analyses yet",
-      analysesCompleted: totalCount || items.length,
-      analysesTrend: totalCount === 0 ? "Start your first analysis" : `${totalCount} total initiated`,
+      overallReadiness: null,
+      readinessTrend: hasFailed ? "No scored evaluations yet" : "No analyses yet",
+      analysesCompleted: totalInitiated,
+      analysesTrend: totalInitiated === 0 ? "Start your first analysis" : `${totalInitiated} total initiated`,
       topMatchingRole: "No roles\nevaluated",
-      matchPercentage: 0,
-      rolesExplored: 0,
+      matchPercentage: null,
+      rolesExplored: new Set(items.map((a) => a.industry_profile_id || a.role_id || a.roleId)).size,
       rolesTrend: "Information Technology — IT",
     };
   }
 
-  const scores = completed.map((a) => Number(a.readinessScore ?? a.readiness_score ?? 0));
+  const scores = scoredCompleted.map((a) => extractHistoryReadinessPercentage(a) as number);
   const avgScore = Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length);
 
   let readinessTrend = "Average across evaluations";
-  if (completed.length >= 2) {
+  if (scoredCompleted.length >= 2) {
     const latest = scores[0];
     const prev = scores[1];
     const diff = latest - prev;
@@ -484,16 +690,15 @@ export function deriveOverviewStats(
       readinessTrend = "Same as previous";
     }
   } else {
-    readinessTrend = `Latest: ${scores[0]}%`;
+    readinessTrend = `Latest: ${Math.round(scores[0])}%`;
   }
 
-  let topRole = completed[0];
-  let maxScore = Number(topRole.readinessScore ?? topRole.readiness_score ?? 0);
-  for (const item of completed) {
-    const s = Number(item.readinessScore ?? item.readiness_score ?? 0);
-    if (s > maxScore) {
-      maxScore = s;
-      topRole = item;
+  let topRole = scoredCompleted[0];
+  let maxScore = scores[0];
+  for (let i = 0; i < scoredCompleted.length; i++) {
+    if (scores[i] > maxScore) {
+      maxScore = scores[i];
+      topRole = scoredCompleted[i];
     }
   }
 
@@ -506,11 +711,12 @@ export function deriveOverviewStats(
     items.map((a) => a.industry_profile_id || a.role_id || a.roleId),
   ).size;
 
+  const totalInitiated = totalCount || items.length;
   return {
     overallReadiness: avgScore,
     readinessTrend,
-    analysesCompleted: totalCount || items.length,
-    analysesTrend: totalCount > items.length ? `Showing ${items.length} of ${totalCount}` : `${completed.length} completed`,
+    analysesCompleted: totalInitiated,
+    analysesTrend: totalInitiated > items.length ? `Showing ${items.length} of ${totalInitiated}` : `${scoredCompleted.length} completed`,
     topMatchingRole: topRoleDisplay,
     matchPercentage: Math.round(maxScore),
     rolesExplored: distinctRoles,
@@ -518,43 +724,82 @@ export function deriveOverviewStats(
   };
 }
 
+// Derives a qualitative tier badge only when a numeric readiness percentage exists
+function resolveQualitativeTier(score: number | null, status: AnalysisStatus): string {
+  if (status === "FAILED") return "Assessment Failed";
+  if (status === "PENDING" || status === "PROCESSING") return "In Progress";
+  if (score === null) return "Score Unavailable";
+  if (score >= 80) return "High Readiness";
+  if (score >= 60) return "Moderate Readiness";
+  if (score >= 40) return "Developing Readiness";
+  return "Low Readiness";
+}
+
 // Combines analysis detail and report endpoints into a unified modal result
 export async function fetchDetailedAnalysisResult(analysisId: string): Promise<DetailedAnalysisResult> {
   const detail = await readinessApi.getAnalysisById(analysisId);
 
   let report: AnalysisReportResponse | null = null;
-  try {
-    report = await readinessApi.getAnalysisReport(analysisId);
-  } catch {
-    report = null;
+  if (detail.status === "COMPLETED") {
+    try {
+      report = await readinessApi.getAnalysisReport(analysisId);
+    } catch {
+      report = null;
+    }
   }
 
-  const rawScore = report?.readinessSummary?.readinessScore ?? detail.readiness_score ?? 0;
-  const score = Math.round(Number(rawScore) || 0);
+  const c04ScorePct =
+    detail.c04_payload && typeof detail.c04_payload.readinessScore === "number"
+      ? normalizeUnitScoreToPercentage(detail.c04_payload.readinessScore)
+      : null;
 
-  const tier =
-    report?.readinessSummary?.tier ||
-    (score >= 80 ? "Excellent Readiness" : score >= 60 ? "Good Readiness" : "Moderate Readiness");
+  const rawScore =
+    report?.readinessSummary?.readinessScore ??
+    detail.readiness_percentage ??
+    c04ScorePct ??
+    null;
+
+  const score =
+    rawScore !== null && rawScore !== undefined && Number.isFinite(Number(rawScore))
+      ? Math.round(Number(rawScore))
+      : null;
+
+  const baselinePct = extractDetailBaselinePercentage(detail);
+  const baselineRounded = baselinePct !== null ? Math.round(baselinePct) : null;
+
+  const tier = report?.readinessSummary?.tier || resolveQualitativeTier(score, detail.status);
 
   const skills: ReadinessSkillResult[] = (detail.skill_results || []).map((sr) => {
     const exp = report?.skillExplanations?.find(
-      (e) => (e.industryRequirementId && e.industryRequirementId === sr.industry_requirement_id) || e.skillName === sr.required_skill_name,
+      (e) =>
+        (e.industryRequirementId && e.industryRequirementId === sr.industry_requirement_id) ||
+        e.skillName === sr.required_skill_name,
     );
+    const satisfaction = sr.readiness_satisfaction ?? exp?.satisfaction ?? undefined;
+    const coverage = sr.capability_coverage ?? sr.coverage_coefficient ?? exp?.coverageCredit ?? 0;
     return {
       id: sr.id || sr.industry_requirement_id || sr.required_skill_name,
       requiredSkillName: sr.required_skill_name,
-      matchedSkillName: sr.matched_skill_name || undefined,
-      matchType: sr.match_type || "MISSING",
-      relationshipId: sr.relationship_id || undefined,
-      coverageCredit: sr.coverage_credit ?? 0,
-      requiredProficiency: sr.required_proficiency || "INTERMEDIATE",
-      userProficiency: sr.user_proficiency || undefined,
-      gap: sr.gap ?? undefined,
-      resultStatus: sr.result_status || "MISSING",
+      matchedSkillName: sr.matched_skill_name || exp?.matchedSkillName || undefined,
+      matchType: sr.match_type || exp?.matchType || "NONE",
+      relationshipId: sr.relationship_id || exp?.relationshipId || undefined,
+      relationshipType: sr.relationship_type || exp?.relationshipType || undefined,
+      relationshipDirection: sr.relationship_direction || exp?.relationshipDirection || undefined,
+      relationshipCoefficient: sr.relationship_coefficient ?? exp?.relationshipCoefficient ?? undefined,
+      matchedViaAlias: exp?.matchedViaAlias ?? false,
+      coverageCredit: coverage,
+      requiredProficiency: sr.required_proficiency_level ?? exp?.requiredProficiency ?? null,
+      requiredProficiencyScore: sr.required_proficiency_score ?? undefined,
+      userProficiency: sr.user_proficiency_level ?? exp?.userProficiency ?? undefined,
+      userProficiencyScore: sr.user_proficiency_score ?? undefined,
+      proficiencySource: sr.proficiency_source ?? undefined,
+      gap: sr.gap ?? exp?.gap ?? undefined,
+      resultStatus: sr.result_status || exp?.resultStatus || "MISSING",
       explanation: exp?.explanation || exp?.contributionExplanation,
       evidenceConfidence: sr.evidence_confidence ?? exp?.evidenceConfidence ?? undefined,
-      satisfaction: sr.satisfaction ?? exp?.satisfaction ?? undefined,
+      satisfaction,
       industryWeight: sr.industry_weight ?? exp?.industryWeight ?? undefined,
+      weightedContribution: sr.weighted_contribution ?? undefined,
       readinessContribution: exp?.readinessContribution ?? undefined,
       maxPotentialContribution: exp?.maxPotentialContribution ?? undefined,
     };
@@ -566,10 +811,14 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
         id: exp.industryRequirementId || exp.skillName,
         requiredSkillName: exp.skillName,
         matchedSkillName: exp.matchedSkillName || undefined,
-        matchType: exp.matchType || "MISSING",
+        matchType: exp.matchType || "NONE",
         relationshipId: exp.relationshipId || undefined,
+        relationshipType: exp.relationshipType || undefined,
+        relationshipDirection: exp.relationshipDirection || undefined,
+        relationshipCoefficient: exp.relationshipCoefficient ?? undefined,
+        matchedViaAlias: exp.matchedViaAlias ?? false,
         coverageCredit: exp.coverageCredit ?? 0,
-        requiredProficiency: exp.requiredProficiency || "INTERMEDIATE",
+        requiredProficiency: exp.requiredProficiency ?? null,
         userProficiency: exp.userProficiency || undefined,
         gap: exp.gap ?? undefined,
         resultStatus: exp.resultStatus || "MISSING",
@@ -586,40 +835,61 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
   const totalRequirements =
     report?.readinessSummary?.totalRequirements ?? detail.skill_results?.length ?? skills.length;
 
-  // Fully satisfied count: requirements where satisfaction achieves 100% (>= 0.999)
-  // Does NOT treat COVERED skills as fully satisfied if satisfaction is below 1
+  const unassessedCount =
+    report?.readinessSummary?.unassessedCount ??
+    skills.filter((s) => isUnassessedSkillResult(s)).length;
+
+  const assessableRequirements =
+    report?.readinessSummary?.assessableRequirements ??
+    Math.max(0, totalRequirements - unassessedCount);
+
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
-    detail.skill_results?.filter((s) => (s.satisfaction !== null && s.satisfaction !== undefined ? s.satisfaction >= 0.999 : s.result_status === "SATISFIED")).length ??
-    skills.filter((s) => (s.satisfaction !== undefined ? s.satisfaction >= 0.999 : s.resultStatus === "SATISFIED")).length;
+    skills.filter(
+      (s) =>
+        !isUnassessedSkillResult(s) &&
+        (s.satisfaction !== undefined
+          ? s.satisfaction >= 0.999
+          : s.resultStatus === "MATCHED" || s.resultStatus === "SATISFIED"),
+    ).length;
 
-  // Partial count: requirements with satisfaction between 0 and 1, including covered skills with evidence confidence < 1
   const partialCount =
     report?.readinessSummary?.partialCount ??
-    detail.skill_results?.filter((s) => (s.satisfaction !== null && s.satisfaction !== undefined ? s.satisfaction > 0 && s.satisfaction < 0.999 : s.result_status === "PARTIAL" || s.result_status === "PARTIALLY_COVERED")).length ??
-    skills.filter((s) => (s.satisfaction !== undefined ? s.satisfaction > 0 && s.satisfaction < 0.999 : s.resultStatus === "PARTIAL" || s.resultStatus === "PARTIALLY_COVERED")).length;
+    skills.filter(
+      (s) =>
+        !isUnassessedSkillResult(s) &&
+        (s.satisfaction !== undefined
+          ? s.satisfaction > 0 && s.satisfaction < 0.999
+          : s.resultStatus === "PARTIALLY_COVERED" || s.resultStatus === "PARTIAL"),
+    ).length;
+
+  const deficientCount = report?.readinessSummary?.deficientCount ?? 0;
 
   const missingCount =
-    (report?.readinessSummary?.missingCount ?? 0) + (report?.readinessSummary?.deficientCount ?? 0) ||
-    detail.skill_results?.filter((s) => s.result_status === "MISSING" || s.result_status === "DEFICIENT" || s.match_type === "MISSING").length ||
-    skills.filter((s) => s.resultStatus === "MISSING" || s.resultStatus === "DEFICIENT" || s.matchType === "MISSING").length;
+    report !== null
+      ? (report.readinessSummary?.missingCount ?? 0) + deficientCount
+      : skills.filter((s) => isMissingSkillResult(s)).length;
 
-  // Matched count: requirements where candidate has a demonstrated matching skill
-  const matchedCount =
-    detail.skill_results?.filter((s) => s.match_type !== "MISSING" && s.match_type !== "UNASSESSED" && (s.coverage_credit > 0 || s.result_status !== "MISSING")).length ??
-    skills.filter((s) => s.matchType !== "MISSING" && s.matchType !== "UNASSESSED" && (s.coverageCredit > 0 || s.resultStatus !== "MISSING")).length;
+  const matchedCount = skills.filter((s) => isMatchedSkillResult(s)).length;
 
   let explanation =
     report?.readinessSummary?.summaryText ||
     report?.readinessSummary?.interpretation ||
-    detail.error_message ||
+    detail.failure_message ||
     "";
 
   if (!explanation) {
-    if (matchedCount === totalRequirements && totalRequirements > 0 && satisfiedCount === 0) {
-      explanation = `All ${totalRequirements} skills match your profile with zero capability gaps. Your readiness score of ${score}% reflects developing evidence confidence rather than missing skills. Verifying skills with certificates or assessments will increase your score.`;
+    if (detail.status === "FAILED") {
+      explanation =
+        detail.failure_code === "NO_ASSESSABLE_REQUIREMENTS"
+          ? "This role analysis could not compute a readiness score because no assessable industry requirements were found."
+          : "This career readiness analysis did not complete successfully.";
+    } else if (detail.status === "PENDING" || detail.status === "PROCESSING") {
+      explanation = "This career readiness analysis is still in progress.";
+    } else if (matchedCount === assessableRequirements && assessableRequirements > 0 && satisfiedCount === 0 && score !== null) {
+      explanation = `All ${assessableRequirements} assessable skills match your profile with zero capability gaps. Your readiness score of ${score}% reflects developing evidence confidence rather than missing skills. Verifying skills with certificates or assessments will increase your score.`;
     } else {
-      explanation = `Evaluated ${totalRequirements} requirement(s) for role '${detail.role_name || "Target Role"}'. ${satisfiedCount} fully satisfied, ${partialCount} partial, and ${missingCount} missing.`;
+      explanation = `Evaluated ${totalRequirements} requirement(s) for role '${detail.role_name || "Target Role"}'. ${satisfiedCount} fully satisfied, ${partialCount} partial, ${missingCount} missing${unassessedCount > 0 ? `, and ${unassessedCount} unassessed` : ""}.`;
     }
   }
 
@@ -631,7 +901,7 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
       priorityRank: ps.priorityRank,
       learningPriority: ps.learningPriority,
       gap: ps.gap,
-      requiredProficiency: prioExp?.requiredProficiency,
+      requiredProficiency: ps.requiredProficiencyLevel ?? prioExp?.requiredProficiency ?? null,
       explanation: prioExp?.explanation,
     };
   });
@@ -644,7 +914,7 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
         priorityRank: pe.priorityRank,
         learningPriority: pe.learningPriority,
         gap: pe.gap,
-        requiredProficiency: pe.requiredProficiency,
+        requiredProficiency: pe.requiredProficiency ?? null,
         explanation: pe.explanation,
       });
     }
@@ -654,18 +924,22 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
     analysisId: detail.analysis_id || analysisId,
     roleId: detail.role_id || detail.industry_profile_id || "",
     roleName: detail.role_name || report?.roleName || "Target Role",
-    careerLevel: detail.career_level || "Junior",
+    careerLevel: formatCareerLevel(detail.career_level),
+    status: detail.status,
     readinessScore: score,
-    baselineReadinessScore:
-      detail.baseline_readiness_score !== null && detail.baseline_readiness_score !== undefined
-        ? Math.round(Number(detail.baseline_readiness_score))
-        : undefined,
+    baselineReadinessScore: baselineRounded,
     tier,
     explanation,
+    failureCode: detail.failure_code ?? null,
+    failureMessage: detail.failure_message ?? null,
     totalRequirements,
+    assessableRequirements,
     satisfiedCount,
     partialCount,
+    deficientCount,
     missingCount,
+    unassessedCount,
+    matchedCount,
     skills,
     prioritySkills,
   };

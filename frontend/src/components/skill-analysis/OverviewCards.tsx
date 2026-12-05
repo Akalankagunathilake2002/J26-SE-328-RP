@@ -8,12 +8,12 @@ interface OverviewCardsProps {
 }
 
 const defaultStats: OverviewMetrics = {
-  overallReadiness: 0,
+  overallReadiness: null,
   readinessTrend: "No analyses yet",
   analysesCompleted: 0,
   analysesTrend: "Start your first analysis",
   topMatchingRole: "No roles\nevaluated",
-  matchPercentage: 0,
+  matchPercentage: null,
   rolesExplored: 0,
   rolesTrend: "Information Technology — IT",
 };
@@ -43,7 +43,7 @@ export function OverviewCards({ stats = defaultStats, loading = false }: Overvie
               <div className="h-9 w-20 bg-ink/10 rounded animate-pulse" />
             ) : (
               <span className="text-3xl sm:text-4xl font-black text-ink">
-                {stats.overallReadiness}%
+                {stats.overallReadiness !== null ? `${stats.overallReadiness}%` : "—"}
               </span>
             )}
           </div>
@@ -95,7 +95,7 @@ export function OverviewCards({ stats = defaultStats, loading = false }: Overvie
           </div>
           <div>
             <span className="bg-[#4f46e5] text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-block shadow-[1px_1px_0px_#000]">
-              {stats.matchPercentage}% match
+              {stats.matchPercentage !== null ? `${stats.matchPercentage}% match` : "No scored match"}
             </span>
           </div>
         </div>

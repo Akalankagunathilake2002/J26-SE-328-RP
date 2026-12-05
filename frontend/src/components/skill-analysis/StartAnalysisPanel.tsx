@@ -21,16 +21,44 @@ import {
   type DetailedAnalysisResult,
   type TargetRoleOption,
 } from "./types";
-import { readinessApi } from "@/lib/readinessApi";
+import {
+  ReadinessApiError,
+  readinessApi,
+  type IndustryProfileItem,
+} from "@/lib/readinessApi";
 
 interface StartAnalysisPanelProps {
   userId?: string;
   studentName?: string;
   onAnalysisSuccess?: (analysisId: string, result: DetailedAnalysisResult) => void;
+  onAnalysisFailure?: () => void;
+}
+
+interface SubmitFeedbackState {
+  title: string;
+  message: string;
+  variant: "error" | "warning";
+}
+
+// Maps backend v1.2 industry profile snapshots into dropdown options
+function mapProfilesToOptions(profiles: IndustryProfileItem[]): TargetRoleOption[] {
+  return profiles.map((p) => ({
+    id: p.industry_profile_id,
+    roleId: p.role_id || p.industry_profile_id,
+    label: `${p.role_name} — ${formatCareerLevel(p.career_level)}`,
+    roleName: p.role_name,
+    careerLevel: formatCareerLevel(p.career_level),
+    domainName: p.domain_name || p.domain || "Information Technology",
+  }));
 }
 
 // Target role selection and analysis trigger panel connected to the C03 Readiness Engine
-export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: StartAnalysisPanelProps) {
+export function StartAnalysisPanel({
+  userId,
+  studentName,
+  onAnalysisSuccess,
+  onAnalysisFailure,
+}: StartAnalysisPanelProps) {
   const [roles, setRoles] = useState<TargetRoleOption[]>([]);
   const [rolesLoading, setRolesLoading] = useState(true);
   const [rolesError, setRolesError] = useState<string | null>(null);
@@ -42,23 +70,16 @@ export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: S
   const [isApiDone, setIsApiDone] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<DetailedAnalysisResult | null>(null);
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitFeedback, setSubmitFeedback] = useState<SubmitFeedbackState | null>(null);
 
-  // Fetch real target industry profiles from the Readiness Engine on mount
+  // Fetch real published industry profiles from the Readiness Engine on mount
   useEffect(() => {
     let ignore = false;
     readinessApi
-      .getIndustryProfiles({ status: "active" })
+      .getIndustryProfiles({ status: "PUBLISHED" })
       .then((profiles) => {
         if (ignore) return;
-        const options: TargetRoleOption[] = profiles.map((p) => ({
-          id: p.industry_profile_id,
-          roleId: p.role_id || p.industry_profile_id,
-          label: `${p.role_name} — ${formatCareerLevel(p.career_level)}`,
-          roleName: p.role_name,
-          careerLevel: formatCareerLevel(p.career_level),
-          domainName: p.domain_name || "Information Technology",
-        }));
+        const options = mapProfilesToOptions(profiles);
         setRoles(options);
         if (options.length > 0) {
           setSelectedRoleId((prev) => (prev && options.some((o) => o.id === prev) ? prev : options[0].id));
@@ -82,15 +103,8 @@ export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: S
     setRolesLoading(true);
     setRolesError(null);
     try {
-      const profiles = await readinessApi.getIndustryProfiles({ status: "active" });
-      const options: TargetRoleOption[] = profiles.map((p) => ({
-        id: p.industry_profile_id,
-        roleId: p.role_id || p.industry_profile_id,
-        label: `${p.role_name} — ${formatCareerLevel(p.career_level)}`,
-        roleName: p.role_name,
-        careerLevel: formatCareerLevel(p.career_level),
-        domainName: p.domain_name || "Information Technology",
-      }));
+      const profiles = await readinessApi.getIndustryProfiles({ status: "PUBLISHED" });
+      const options = mapProfilesToOptions(profiles);
       setRoles(options);
       if (options.length > 0) {
         setSelectedRoleId((prev) => (prev && options.some((o) => o.id === prev) ? prev : options[0].id));
@@ -112,7 +126,7 @@ export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: S
       return;
     }
 
-    setSubmitError(null);
+    setSubmitFeedback(null);
     setIsApiDone(false);
     setAnalysisResult(null);
     setIsLoadingModalOpen(true);
@@ -135,11 +149,43 @@ export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: S
     } catch (err) {
       setIsLoadingModalOpen(false);
       setIsApiDone(false);
-      setSubmitError(
-        err instanceof Error
-          ? err.message
-          : "Career readiness analysis failed. Please verify backend services and try again.",
-      );
+      onAnalysisFailure?.();
+
+      if (err instanceof ReadinessApiError) {
+        if (err.isNoAssessableRequirements()) {
+          setSubmitFeedback({
+            variant: "warning",
+            title: "Role Requirements Unassessable",
+            message:
+              err.message ||
+              "No assessable industry requirements were found for this role, so a readiness percentage could not be calculated.",
+          });
+          return;
+        }
+        if (err.statusCode === 400) {
+          setSubmitFeedback({
+            variant: "error",
+            title: "Profile Unavailable",
+            message: err.message,
+          });
+          return;
+        }
+        setSubmitFeedback({
+          variant: "error",
+          title: err.statusCode === 0 ? "Connection Failed" : "Analysis Failed",
+          message: err.message,
+        });
+        return;
+      }
+
+      setSubmitFeedback({
+        variant: "error",
+        title: "Analysis Failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Career readiness analysis failed. Please verify backend services and try again.",
+      });
     }
   };
 
@@ -160,13 +206,23 @@ export function StartAnalysisPanel({ userId, studentName, onAnalysisSuccess }: S
         <h2 className="font-extrabold text-lg sm:text-xl text-ink">Start New Analysis</h2>
       </div>
 
-      {/* Submission error message banner */}
-      {submitError && (
-        <div className="mb-4 bg-red-50 border-2 border-red-500 rounded-xl p-3.5 flex items-start gap-3 shadow-[2px_2px_0px_#ef4444]">
-          <AlertCircle className="size-5 text-red-600 shrink-0 mt-0.5" />
-          <div className="flex-1 text-xs sm:text-sm font-semibold text-red-800">
-            <p className="font-bold">Analysis Failed</p>
-            <p className="mt-0.5">{submitError}</p>
+      {/* Submission feedback banner for unassessable roles or request errors */}
+      {submitFeedback && (
+        <div
+          className={`mb-4 rounded-xl p-3.5 flex items-start gap-3 border-2 ${
+            submitFeedback.variant === "warning"
+              ? "bg-amber-50 border-amber-500 text-amber-900 shadow-[2px_2px_0px_#d97706]"
+              : "bg-red-50 border-red-500 text-red-800 shadow-[2px_2px_0px_#ef4444]"
+          }`}
+        >
+          <AlertCircle
+            className={`size-5 shrink-0 mt-0.5 ${
+              submitFeedback.variant === "warning" ? "text-amber-600" : "text-red-600"
+            }`}
+          />
+          <div className="flex-1 text-xs sm:text-sm font-semibold">
+            <p className="font-bold">{submitFeedback.title}</p>
+            <p className="mt-0.5">{submitFeedback.message}</p>
           </div>
         </div>
       )}

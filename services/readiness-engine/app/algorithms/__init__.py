@@ -16,6 +16,7 @@ from app.algorithms.priorities import (
     PrioritySkillResult,
     calculate_learning_priorities,
     format_c04_payload,
+    percentage_to_unit_readiness_score,
     prioritize_from_readiness,
 )
 from app.algorithms.readiness import (
@@ -64,6 +65,7 @@ __all__ = [
     "calculate_skill_gaps",
     "format_c04_payload",
     "match_skills",
+    "percentage_to_unit_readiness_score",
     "prioritize_from_readiness",
     "score_readiness",
 ]

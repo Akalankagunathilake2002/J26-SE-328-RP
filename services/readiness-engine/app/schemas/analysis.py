@@ -40,7 +40,7 @@ class AnalysisCreateRequest(BaseModel):
     snapshot_id: uuid.UUID | None = Field(
         None,
         validation_alias=AliasChoices("snapshot_id", "snapshotId"),
-        description="Optional SSKS knowledge snapshot UUID; defaults to active snapshot",
+        description="Deprecated optional field retained for request compatibility; v1.2 queries live SSKS",
     )
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
@@ -59,22 +59,26 @@ class AnalysisCreateRequest(BaseModel):
         return self
 
 
-# Item in the C04 prioritySkills list conforming to the agreed external contract
+# Item in the C04 prioritySkills list conforming to the v1.2 contract
 class PrioritySkillOut(BaseModel):
     skillId: str = Field(..., description="Canonical skill identifier from SSKS")
     skillName: str = Field(..., description="Standardized preferred name of the skill")
     priorityRank: int = Field(..., description="1-indexed rank of learning priority")
     learningPriority: float = Field(
-        ..., description="Computed priority score = demand_weight * gap"
+        ..., description="Computed priority score = demand_weight * gap (0.0 to 1.0)"
     )
     gap: float = Field(
-        ..., description="Remaining capability gap to achieve required proficiency"
+        ..., description="Remaining capability gap to achieve required proficiency (0.0 to 1.0)"
+    )
+    requiredProficiencyLevel: str | None = Field(
+        None,
+        description="Required industry proficiency tier (BEGINNER, INTERMEDIATE, ADVANCED), if available",
     )
 
     model_config = ConfigDict(populate_by_name=True)
 
 
-# Target C04 external JSON response shape matching to-C04 contract
+# Target C04 external JSON response shape (normalized 0-1 readiness scale)
 class C04AnalysisResponse(BaseModel):
     analysisId: str = Field(
         ..., description="Unique UUID string of the completed analysis"
@@ -83,10 +87,11 @@ class C04AnalysisResponse(BaseModel):
     roleId: str = Field(..., description="Target role identifier")
     roleName: str = Field(..., description="Target role title")
     readinessScore: float | None = Field(
-        None, description="Overall career readiness score on a 0-100 percentage scale"
+        None, description="Overall career readiness score on a 0-1 normalized scale"
     )
     baselineReadinessScore: float | None = Field(
-        None, description="Baseline readiness score using exact matching only"
+        None,
+        description="Baseline readiness score using exact matching only on a 0-1 normalized scale",
     )
     prioritySkills: list[PrioritySkillOut] = Field(
         default_factory=list,
@@ -96,44 +101,57 @@ class C04AnalysisResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
-# Per-skill detailed assessment output for diagnostics and audit
+# Per-skill detailed assessment output aligned with v1.2 analysis_skill_results
 class SkillResultDetailOut(BaseModel):
     id: uuid.UUID
-    industry_requirement_id: uuid.UUID | None
+    industry_requirement_id: uuid.UUID
+    user_skill_profile_skill_id: uuid.UUID | None = None
     required_skill_name: str
-    matched_skill_name: str | None
+    matched_skill_name: str | None = None
     match_type: str
-    relationship_id: str | None
-    coverage_credit: float
-    required_proficiency: str
-    user_proficiency: str | None
-    evidence_confidence: float | None
-    industry_weight: float | None
-    satisfaction: float | None
-    gap: float | None
+    relationship_id: uuid.UUID | None = None
+    relationship_type: str | None = None
+    relationship_direction: str | None = None
+    relationship_coefficient: float | None = None
+    industry_weight: float
+    required_proficiency_level: str | None = None
+    required_proficiency_score: float | None = None
+    user_proficiency_level: str | None = None
+    user_proficiency_score: float | None = None
+    proficiency_source: str | None = None
+    coverage_coefficient: float | None = None
+    proficiency_alignment: float | None = None
+    evidence_confidence: float | None = None
+    capability_coverage: float | None = None
+    readiness_satisfaction: float | None = None
+    gap: float | None = None
+    weighted_contribution: float | None = None
     result_status: str
 
     model_config = ConfigDict(from_attributes=True)
 
 
-# Detailed analysis status and persistence record
+# Detailed analysis status and persistence record aligned with v1.2 readiness.analyses
 class AnalysisDetailResponse(BaseModel):
     analysis_id: uuid.UUID
     user_id: uuid.UUID
     user_skill_profile_id: uuid.UUID
     industry_profile_id: uuid.UUID
-    snapshot_id: uuid.UUID
+    ssks_knowledge_version: str
     role_id: str | None = None
     role_name: str | None = None
+    profile_type: str | None = None
     career_level: str | None = None
     matching_method: str
     scoring_config_version: str
-    readiness_score: float | None
-    baseline_readiness_score: float | None = None
+    readiness_percentage: float | None = None
+    baseline_readiness_percentage: float | None = None
+    total_demand_weight: float | None = None
     status: str
     started_at: datetime
-    completed_at: datetime | None
-    error_message: str | None
+    completed_at: datetime | None = None
+    failure_code: str | None = None
+    failure_message: str | None = None
     skill_results: list[SkillResultDetailOut] = Field(default_factory=list)
     priority_skills: list[PrioritySkillOut] = Field(default_factory=list)
     c04_payload: dict[str, Any] | None = None
@@ -141,70 +159,83 @@ class AnalysisDetailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Summary item returned by analysis history endpoints with canonical fields and legacy aliases
+# Summary item returned by analysis history endpoints (0-100 UI scale with compatibility aliases)
 class AnalysisHistoryItem(BaseModel):
     # Core identifiers and profile relationships
     analysis_id: uuid.UUID = Field(
         ..., description="Unique UUID identifier of the analysis"
     )
-    analysisId: str = Field(..., description="Legacy alias for analysis_id")
+    analysisId: str = Field(..., description="Compatibility alias for analysis_id")
     user_id: uuid.UUID = Field(
         ..., description="User UUID associated with student skill profile"
     )
     user_skill_profile_id: uuid.UUID = Field(
-        ..., description="UUID of the student skill profile evaluated"
+        ..., description="UUID of the student skill profile snapshot evaluated"
     )
     industry_profile_id: uuid.UUID = Field(
-        ..., description="UUID of the target industry profile evaluated"
+        ..., description="UUID of the target industry profile snapshot evaluated"
     )
-    snapshot_id: uuid.UUID | None = Field(
-        None, description="Knowledge snapshot UUID used for taxonomy and matching"
+    ssks_knowledge_version: str | None = Field(
+        None, description="Analysis-scoped SSKS provenance descriptor used during execution"
     )
 
-    # Target role information
+    # Target role or vacancy information
     role_id: str = Field(
-        ..., description="Target role identifier (e.g. RL-000003)"
+        ..., description="Target role or vacancy identifier (e.g. RL-000003)"
     )
-    roleId: str = Field(..., description="Legacy alias for role_id")
+    roleId: str = Field(..., description="Compatibility alias for role_id")
     role_name: str | None = Field(
-        None, description="Target role title if available"
+        None, description="Target role observed title if available"
     )
-    roleName: str | None = Field(None, description="Legacy alias for role_name")
+    roleName: str | None = Field(None, description="Compatibility alias for role_name")
+    profile_type: str | None = Field(
+        None, description="Industry snapshot type: ROLE or VACANCY"
+    )
     career_level: str | None = Field(
-        None, description="Career level of the target role (e.g. ENTRY_LEVEL)"
+        None, description="Career level of the target role (e.g. JUNIOR, MID_LEVEL)"
     )
 
-    # Configuration, scoring results, and lifecycle status
+    # Configuration, UI 0-100 readiness percentages, and v1.2 lifecycle status
     matching_method: str = Field(
         "RELATIONSHIP_AWARE", description="Matching method used in analysis"
     )
     scoring_config_version: str | None = Field(
         None, description="Scoring configuration version"
     )
-    readiness_score: float | None = Field(
-        None, description="Overall career readiness score"
+    readiness_percentage: float | None = Field(
+        None,
+        description="Overall career readiness percentage on a 0-100 scale, or None if uncalculated",
     )
     readinessScore: float | None = Field(
-        None, description="Legacy alias for readiness_score"
+        None,
+        description="UI compatibility alias mapped to readiness_percentage (0-100 scale)",
     )
-    baseline_readiness_score: float | None = Field(
-        None, description="Baseline readiness score using exact matching"
+    baseline_readiness_percentage: float | None = Field(
+        None,
+        description="Baseline readiness percentage using exact matching on a 0-100 scale",
     )
     baselineReadinessScore: float | None = Field(
-        None, description="Legacy alias for baseline_readiness_score"
+        None,
+        description="UI compatibility alias mapped to baseline_readiness_percentage (0-100 scale)",
     )
     status: str = Field(
-        ..., description="Analysis status: PENDING, RUNNING, COMPLETED, or FAILED"
+        ..., description="Analysis status: PENDING, PROCESSING, COMPLETED, or FAILED"
+    )
+    failure_code: str | None = Field(
+        None, description="Structured failure code if status is FAILED"
+    )
+    failure_message: str | None = Field(
+        None, description="Failure diagnostic details if status is FAILED"
     )
     started_at: datetime = Field(
         ..., description="Timestamp when analysis was created or started"
     )
-    createdAt: datetime = Field(..., description="Legacy alias for started_at")
+    createdAt: datetime = Field(..., description="Compatibility alias for started_at")
     completed_at: datetime | None = Field(
         None, description="Timestamp when analysis completed or failed"
     )
     completedAt: datetime | None = Field(
-        None, description="Legacy alias for completed_at"
+        None, description="Compatibility alias for completed_at"
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -228,9 +259,11 @@ class CandidateDiscoveryRunOut(BaseModel):
     analysis_id: uuid.UUID
     embedding_model: str
     similarity_threshold: float
+    max_submissions: int | None = None
     status: str
     candidates_submitted_count: int
     started_at: datetime
-    completed_at: datetime | None
+    completed_at: datetime | None = None
+    error_summary: str | None = None
 
     model_config = ConfigDict(from_attributes=True)

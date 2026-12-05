@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import logging
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import func, or_, select, update
@@ -9,14 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.algorithms import (
+    AliasInput,
     MatchingMethod,
     MatchingPolicy,
+    RelationshipInput,
     RequirementInput,
     StudentSkillInput,
     calculate_learning_priorities,
     calculate_skill_gaps,
     format_c04_payload,
     match_skills,
+    percentage_to_unit_readiness_score,
     score_readiness,
 )
 from app.models.analysis import (
@@ -27,6 +32,16 @@ from app.models.analysis import (
     AnalysisStatus,
 )
 from app.models.profiles import IndustryProfile, UserSkillProfile
+from app.repositories import (
+    C02ProfileAvailability,
+    IngestionStatus,
+    ReadinessSnapshotRepository,
+    SSKSAliasRecord,
+    SSKSRelationshipRecord,
+    SSKSRepository,
+    UpstreamC01Repository,
+    UpstreamC02Repository,
+)
 from app.schemas.analysis import AnalysisCreateRequest
 from app.schemas.profile_validation import (
     validate_industry_profile,
@@ -35,23 +50,293 @@ from app.schemas.profile_validation import (
 from app.schemas.report import AnalysisReportResponse
 from app.services.candidate_discovery_service import CandidateDiscoveryService
 from app.services.explanation_service import build_analysis_explanation_report
-from app.services.profile_loader import (
-    load_snapshot_knowledge,
-    resolve_industry_profile,
-    resolve_snapshot,
-    resolve_user_profile,
-)
+from app.services.profile_loader import ProfileNotFoundError
 
 logger = logging.getLogger(__name__)
 
 
+class UnavailableUpstreamProfileError(ProfileNotFoundError):
+    """Raised when an upstream C02 structured student profile is unavailable."""
+
+
+class UnassessableAnalysisError(ValueError):
+    """Raised when all requirements in an analysis are UNASSESSED and completion is blocked."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        analysis: Analysis,
+        overall_readiness: Any,
+        c04_payload: dict[str, Any],
+    ) -> None:
+        super().__init__(message)
+        self.analysis = analysis
+        self.overall_readiness = overall_readiness
+        self.c04_payload = c04_payload
+
+
+def _to_decimal(value: float | Decimal | None, places: int = 4) -> Decimal | None:
+    if value is None:
+        return None
+    quant = Decimal("1") if places <= 0 else Decimal(f"1e-{places}")
+    dec = value if isinstance(value, Decimal) else Decimal(str(float(value)))
+    return dec.quantize(quant, rounding=ROUND_HALF_UP)
+
+
+def _to_uuid_or_none(value: uuid.UUID | str | None) -> uuid.UUID | None:
+    if value is None or value == "":
+        return None
+    return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+
+
+def _normalize_matching_method(raw_method: str | None) -> str:
+    if raw_method is None:
+        return MatchingMethod.RELATIONSHIP_AWARE.value
+    normalized = raw_method.strip().upper()
+    if normalized not in (
+        MatchingMethod.RELATIONSHIP_AWARE.value,
+        MatchingMethod.EXACT_BASELINE.value,
+    ):
+        raise ValueError(
+            f"Unsupported matching_method '{raw_method}'; expected 'RELATIONSHIP_AWARE' or 'EXACT_BASELINE'"
+        )
+    return normalized
+
+
+def _build_ssks_provenance_descriptor(
+    aliases: list[SSKSAliasRecord],
+    relationships: list[SSKSRelationshipRecord],
+    queried_at: datetime,
+) -> str:
+    """Create an analysis-scoped metadata label without implying global SSKS versioning."""
+    hasher = hashlib.sha256()
+    for a in sorted(aliases, key=lambda x: str(x.alias_id)):
+        hasher.update(f"A:{a.alias_id}:{a.skill_id}:{a.normalized_alias};".encode())
+    for r in sorted(relationships, key=lambda x: str(x.relationship_id)):
+        hasher.update(
+            f"R:{r.relationship_id}:{r.source_skill_id}:{r.target_skill_id}:{r.relationship_type}:{r.updated_at.isoformat()};".encode()
+        )
+    digest = hasher.hexdigest()[:12]
+    ts = queried_at.strftime("%Y%m%dT%H%M%SZ")
+    descriptor = f"ssks-live:{ts}:a={len(aliases)}:r={len(relationships)}:{digest}"
+    return descriptor[:100]
+
+
 class AnalysisService:
     def __init__(
-        self, candidate_discovery_service: CandidateDiscoveryService | None = None
+        self,
+        candidate_discovery_service: CandidateDiscoveryService | None = None,
+        c01_repo: UpstreamC01Repository | None = None,
+        c02_repo: UpstreamC02Repository | None = None,
+        ssks_repo: SSKSRepository | None = None,
+        readiness_repo: ReadinessSnapshotRepository | None = None,
     ) -> None:
         self.candidate_discovery_service = (
             candidate_discovery_service or CandidateDiscoveryService()
         )
+        self.c01_repo = c01_repo or UpstreamC01Repository()
+        self.c02_repo = c02_repo or UpstreamC02Repository()
+        self.ssks_repo = ssks_repo or SSKSRepository()
+        self.readiness_repo = readiness_repo or ReadinessSnapshotRepository()
+
+    # Resolve student profile from immutable snapshot or ingest from structured C02 tables
+    async def _resolve_student_snapshot(
+        self,
+        session: AsyncSession,
+        request: AnalysisCreateRequest,
+    ) -> UserSkillProfile:
+        if request.user_skill_profile_id is not None:
+            existing = await self.readiness_repo.get_user_snapshot_by_id(
+                session, request.user_skill_profile_id
+            )
+            if existing is not None:
+                return existing
+
+            by_source = await self.readiness_repo.get_user_snapshot_by_source_profile_id(
+                session, request.user_skill_profile_id
+            )
+            if by_source is not None:
+                return by_source
+
+            lookup = await self.c02_repo.get_profile_by_id(
+                session, request.user_skill_profile_id
+            )
+        elif request.user_id is not None:
+            lookup = await self.c02_repo.get_latest_profile_for_user(
+                session, request.user_id
+            )
+        else:
+            raise ProfileNotFoundError(
+                "Ambiguous student selection: specify user_skill_profile_id or user_id",
+                profile_type="user_skill_profile",
+            )
+
+        if lookup.status == C02ProfileAvailability.UNAVAILABLE or lookup.profile is None:
+            raise UnavailableUpstreamProfileError(
+                lookup.reason
+                or "Structured C02 student profile is unavailable for snapshot ingestion",
+                profile_type="user_skill_profile",
+                identifier=str(request.user_skill_profile_id or request.user_id),
+            )
+
+        ingestion = await self.readiness_repo.ingest_student_profile_snapshot(
+            session, lookup
+        )
+        if ingestion.status == IngestionStatus.UNAVAILABLE or ingestion.snapshot is None:
+            raise UnavailableUpstreamProfileError(
+                ingestion.reason or "Failed to ingest C02 student profile snapshot",
+                profile_type="user_skill_profile",
+                identifier=str(request.user_skill_profile_id or request.user_id),
+            )
+        return ingestion.snapshot
+
+    # Resolve industry profile from immutable snapshot or ingest from published C01 tables
+    async def _resolve_industry_snapshot(
+        self,
+        session: AsyncSession,
+        request: AnalysisCreateRequest,
+    ) -> IndustryProfile:
+        if request.industry_profile_id is not None:
+            existing = await self.readiness_repo.get_industry_snapshot_by_id(
+                session, request.industry_profile_id
+            )
+            if existing is not None:
+                return existing
+
+            by_source = await self.readiness_repo.get_industry_snapshot_by_source_profile_id(
+                session, request.industry_profile_id
+            )
+            if by_source is not None:
+                return by_source
+
+            bundle = await self.c01_repo.get_profile_bundle_by_id(
+                session, request.industry_profile_id, published_only=True
+            )
+            if bundle is None:
+                raise ProfileNotFoundError(
+                    f"Industry profile '{request.industry_profile_id}' not found in C03 snapshots or published C01 profiles",
+                    profile_type="industry_profile",
+                    identifier=str(request.industry_profile_id),
+                )
+            ingestion = await self.readiness_repo.ingest_industry_profile_snapshot(
+                session, bundle
+            )
+            assert ingestion.snapshot is not None
+            return ingestion.snapshot
+
+        if request.role_id is None:
+            raise ProfileNotFoundError(
+                "Ambiguous industry selection: specify industry_profile_id or role_id",
+                profile_type="industry_profile",
+            )
+
+        target = request.role_id.strip()
+        parsed_uuid = None
+        try:
+            parsed_uuid = uuid.UUID(target)
+        except ValueError:
+            parsed_uuid = None
+
+        headers = []
+        if parsed_uuid is not None:
+            headers = await self.c01_repo.list_published_profiles(
+                session, candidate_role_id=parsed_uuid, limit=1
+            )
+            if not headers:
+                headers = await self.c01_repo.list_published_profiles(
+                    session, vacancy_id=parsed_uuid, limit=1
+                )
+        else:
+            headers = await self.c01_repo.list_published_profiles(
+                session, role_id=target, limit=1
+            )
+
+        if not headers:
+            raise ProfileNotFoundError(
+                f"No published C01 industry profile found for target '{target}'",
+                profile_type="industry_profile",
+                identifier=target,
+            )
+
+        bundle = await self.c01_repo.get_profile_bundle_by_id(
+            session, headers[0].profile_id, published_only=True
+        )
+        if bundle is None:
+            raise ProfileNotFoundError(
+                f"Published C01 industry profile '{headers[0].profile_id}' could not be loaded",
+                profile_type="industry_profile",
+                identifier=str(headers[0].profile_id),
+            )
+        ingestion = await self.readiness_repo.ingest_industry_profile_snapshot(
+            session, bundle
+        )
+        assert ingestion.snapshot is not None
+        return ingestion.snapshot
+
+    # Load verified SSKS aliases and relationships directly from live authoritative schema
+    async def _load_ssks_knowledge(
+        self,
+        session: AsyncSession,
+        industry_profile: IndustryProfile,
+        user_profile: UserSkillProfile,
+    ) -> tuple[list[AliasInput], list[RelationshipInput], str]:
+        queried_at = datetime.now(UTC)
+        alias_records = await self.ssks_repo.get_verified_aliases(session)
+
+        involved_skill_ids: set[str] = {
+            r.skill_id.strip()
+            for r in industry_profile.requirements
+            if r.skill_id and r.skill_id.strip()
+        }
+        involved_skill_ids.update(
+            s.skill_id.strip()
+            for s in user_profile.skills
+            if s.skill_id and s.skill_id.strip()
+        )
+        # Include canonical IDs reachable via student alias terms so alias-plus-relationship chains resolve
+        alias_norm_map = {a.normalized_alias.strip().lower(): a.skill_id for a in alias_records}
+        for s in user_profile.skills:
+            terms = [s.primary_observed_term, s.standard_name, *(s.observed_terms or [])]
+            for term in terms:
+                if term:
+                    mapped_id = alias_norm_map.get(term.strip().lower())
+                    if mapped_id:
+                        involved_skill_ids.add(mapped_id)
+
+        rel_records = (
+            await self.ssks_repo.get_verified_relationships(
+                session, skill_ids=sorted(involved_skill_ids)
+            )
+            if involved_skill_ids
+            else []
+        )
+
+        aliases = [
+            AliasInput(
+                alias_id=str(a.alias_id),
+                skill_id=a.skill_id,
+                alias_text=a.alias_text,
+                normalized_alias=a.normalized_alias,
+                verification_status=a.verification_status,
+            )
+            for a in alias_records
+        ]
+        relationships = [
+            RelationshipInput(
+                relationship_id=str(r.relationship_id),
+                source_skill_id=r.source_skill_id,
+                target_skill_id=r.target_skill_id,
+                relationship_type=r.relationship_type,
+                verification_status=r.verification_status,
+                evidence_note=r.evidence_note,
+            )
+            for r in rel_records
+        ]
+        provenance_version = _build_ssks_provenance_descriptor(
+            alias_records, rel_records, queried_at
+        )
+        return aliases, relationships, provenance_version
 
     # Orchestrate the complete C03 Career Readiness Analysis Pipeline
     async def run_analysis(
@@ -61,29 +346,17 @@ class AnalysisService:
         background_tasks: Any | None = None,
         enable_candidate_discovery: bool = True,
     ) -> tuple[Analysis, dict[str, Any]]:
-        # 1. Resolve student and industry profiles directly from PostgreSQL database
-        user_profile = await resolve_user_profile(
-            session=session,
-            profile_id=request.user_skill_profile_id,
-            user_id=request.user_id,
-            allow_fixture_fallback=False,
-        )
-        industry_profile = await resolve_industry_profile(
-            session=session,
-            profile_id=request.industry_profile_id,
-            role_id=request.role_id,
-            allow_fixture_fallback=False,
-        )
+        primary_method = _normalize_matching_method(request.matching_method)
 
-        # 2. Resolve knowledge snapshot and matching knowledge directly from PostgreSQL
-        snapshot = await resolve_snapshot(
+        # 1. Resolve or create immutable student and industry snapshots
+        user_profile = await self._resolve_student_snapshot(session, request)
+        industry_profile = await self._resolve_industry_snapshot(session, request)
+
+        # 2. Load verified aliases and relationships directly from SSKS
+        aliases, relationships, ssks_knowledge_version = await self._load_ssks_knowledge(
             session=session,
-            snapshot_id=request.snapshot_id,
-            allow_fixture_fallback=False,
-        )
-        aliases, relationships = await load_snapshot_knowledge(
-            session=session,
-            snapshot_id=snapshot.snapshot_id,
+            industry_profile=industry_profile,
+            user_profile=user_profile,
         )
 
         # 3. Create persistent analysis record in PENDING status
@@ -94,30 +367,46 @@ class AnalysisService:
             user_id=user_profile.user_id,
             user_skill_profile_id=user_profile.id,
             industry_profile_id=industry_profile.id,
-            snapshot_id=snapshot.snapshot_id,
-            matching_method=request.matching_method or MatchingMethod.RELATIONSHIP_AWARE.value,
+            ssks_knowledge_version=ssks_knowledge_version,
+            matching_method=primary_method,
             scoring_config_version=request.scoring_config_version,
             status=AnalysisStatus.PENDING.value,
+            readiness_percentage=None,
+            total_demand_weight=None,
             started_at=start_time,
         )
         session.add(analysis)
         await session.commit()
 
         try:
-            # Transition status to RUNNING as pipeline execution begins
-            await session.execute(
+            # Transition PENDING -> PROCESSING (v1.2 lifecycle)
+            transition_res = await session.execute(
                 update(Analysis)
-                .where(Analysis.analysis_id == analysis_id)
-                .values(status=AnalysisStatus.RUNNING.value)
+                .where(
+                    Analysis.analysis_id == analysis_id,
+                    Analysis.status == AnalysisStatus.PENDING.value,
+                )
+                .values(status=AnalysisStatus.PROCESSING.value)
+                .execution_options(synchronize_session=False)
             )
+            if getattr(transition_res, "rowcount", 1) == 0:
+                raise RuntimeError(
+                    f"Analysis {analysis_id} could not transition from PENDING to PROCESSING"
+                )
             await session.commit()
-            analysis.status = AnalysisStatus.RUNNING.value
+            analysis = (
+                await session.execute(
+                    select(Analysis)
+                    .where(Analysis.analysis_id == analysis_id)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
 
-            # 4. Validate industry and student skill profiles before algorithm execution
+            # 4. Validate immutable snapshot inputs before algorithm execution
             validate_industry_profile(industry_profile)
             validate_user_skill_profile(user_profile)
 
-            # 5. Prepare algorithm inputs
+            # 5. Prepare algorithm inputs strictly from immutable snapshot rows
             req_inputs = [
                 RequirementInput(
                     requirement_id=r.id,
@@ -125,7 +414,12 @@ class AnalysisService:
                     standard_name=r.standard_name,
                     mapping_status=r.mapping_status,
                     required_proficiency=r.required_proficiency_level,
-                    demand_weight=r.demand_weight,
+                    demand_weight=float(r.demand_weight),
+                    required_proficiency_score=(
+                        float(r.required_proficiency_score)
+                        if r.required_proficiency_score is not None
+                        else None
+                    ),
                 )
                 for r in industry_profile.requirements
             ]
@@ -135,10 +429,10 @@ class AnalysisService:
                     skill_record_id=s.id,
                     skill_id=s.skill_id,
                     standard_name=s.standard_name,
-                    primary_observed_term=s.primary_observed_term,
+                    primary_observed_term=s.primary_observed_term or "",
                     observed_terms=list(s.observed_terms or []),
                     mapping_status=s.mapping_status,
-                    proficiency_level=s.proficiency_level,
+                    proficiency_level=s.proficiency_level or "INTERMEDIATE",
                 )
                 for s in user_profile.skills
             ]
@@ -146,8 +440,13 @@ class AnalysisService:
             req_scoring_data = [
                 {
                     "id": r.id,
-                    "demand_weight": r.demand_weight,
-                    "required_proficiency": r.required_proficiency_score,
+                    "demand_weight": float(r.demand_weight),
+                    "required_proficiency": (
+                        float(r.required_proficiency_score)
+                        if r.required_proficiency_score is not None
+                        else None
+                    ),
+                    "required_proficiency_level": r.required_proficiency_level,
                     "skill_id": r.skill_id,
                     "standard_name": r.standard_name,
                     "mapping_status": r.mapping_status,
@@ -157,14 +456,18 @@ class AnalysisService:
             stu_scoring_data = [
                 {
                     "id": s.id,
-                    "student_proficiency": s.proficiency_score,
-                    "evidence_confidence": s.evidence_confidence,
+                    "student_proficiency": (
+                        float(s.proficiency_score)
+                        if s.proficiency_score is not None
+                        else None
+                    ),
+                    "evidence_confidence": float(s.evidence_confidence),
+                    "proficiency_source": s.proficiency_source,
                 }
                 for s in user_profile.skills
             ]
 
-            # Step 1: Automatic Dual Matching
-            # Run baseline exact matching
+            # Step 1: Dual matching & Phase 3A scoring
             baseline_policy = MatchingPolicy(
                 method=MatchingMethod.EXACT_BASELINE,
                 version=request.scoring_config_version,
@@ -184,33 +487,37 @@ class AnalysisService:
                 scoring_version=request.scoring_config_version,
             )
 
-            # Run relationship-aware matching (exact matches take precedence, augmented by verified taxonomy relationships)
             rel_policy = MatchingPolicy(
                 method=MatchingMethod.RELATIONSHIP_AWARE,
                 version=request.scoring_config_version,
             )
-            matching_results = match_skills(
+            rel_matching_results = match_skills(
                 req_inputs,
                 stu_inputs,
                 aliases=aliases,
                 relationships=relationships,
                 policy=rel_policy,
             )
+
+            if primary_method == MatchingMethod.EXACT_BASELINE.value:
+                matching_results = baseline_matching_results
+                overall_readiness = baseline_readiness
+            else:
+                matching_results = rel_matching_results
+                overall_readiness = score_readiness(
+                    requirements=req_scoring_data,
+                    matching_results=matching_results,
+                    student_skills=stu_scoring_data,
+                    matching_method=MatchingMethod.RELATIONSHIP_AWARE.value,
+                    scoring_version=request.scoring_config_version,
+                )
+
             matching_by_req_id = {
                 str(m.industry_requirement_id): m for m in matching_results
             }
             student_skill_by_id = {str(s.id): s for s in user_profile.skills}
 
-            # Step 2: Primary Readiness Scoring
-            overall_readiness = score_readiness(
-                requirements=req_scoring_data,
-                matching_results=matching_results,
-                student_skills=stu_scoring_data,
-                matching_method=MatchingMethod.RELATIONSHIP_AWARE.value,
-                scoring_version=request.scoring_config_version,
-            )
-
-            # Step 3: Skill Gaps
+            # Step 2: Skill Gaps & Priorities
             skill_gaps = calculate_skill_gaps(overall_readiness.requirement_results)
             gaps_by_req_id = {str(g.industry_requirement_id): g for g in skill_gaps}
             readiness_by_req_id = {
@@ -218,37 +525,42 @@ class AnalysisService:
                 for r in overall_readiness.requirement_results
             }
 
-            # Step 4: Learning Priorities
             priorities = calculate_learning_priorities(
                 skill_gaps, include_covered=False
             )
 
-            # Step 5: C04 Payload Assembly
+            # Step 3: C04 & Baseline Payload Assembly (normalized 0-1 C04 readinessScore)
             role_title = (
                 industry_profile.primary_observed_title
-                or industry_profile.role_name
+                or industry_profile.role_id
                 or "Target Industry Role"
             )
             resolved_role_id = (
                 industry_profile.role_id
-                or industry_profile.candidate_role_id
+                or (
+                    str(industry_profile.candidate_role_id)
+                    if industry_profile.candidate_role_id
+                    else None
+                )
+                or (
+                    str(industry_profile.vacancy_id)
+                    if industry_profile.vacancy_id
+                    else None
+                )
                 or str(industry_profile.id)
             )
             c04_payload = format_c04_payload(
                 priority_skills=priorities,
                 role_name=role_title,
-                readiness_score=overall_readiness.overall_readiness,
+                readiness_percentage=overall_readiness.overall_readiness,
                 analysis_id=analysis.analysis_id,
                 user_id=user_profile.user_id,
                 role_id=resolved_role_id,
             )
-            c04_payload["baselineReadinessScore"] = (
-                round(float(baseline_readiness.overall_readiness), 4)
-                if baseline_readiness.overall_readiness is not None
-                else None
+            c04_payload["baselineReadinessScore"] = percentage_to_unit_readiness_score(
+                baseline_readiness.overall_readiness
             )
 
-            # Build baseline C04 payload for comparison persistence
             baseline_gaps = calculate_skill_gaps(baseline_readiness.requirement_results)
             baseline_priorities = calculate_learning_priorities(
                 baseline_gaps, include_covered=False
@@ -256,114 +568,264 @@ class AnalysisService:
             baseline_payload = format_c04_payload(
                 priority_skills=baseline_priorities,
                 role_name=role_title,
-                readiness_score=baseline_readiness.overall_readiness,
+                readiness_percentage=baseline_readiness.overall_readiness,
                 analysis_id=analysis.analysis_id,
                 user_id=user_profile.user_id,
                 role_id=resolved_role_id,
             )
 
-            # Step 6: Atomic Persistence of Detailed Results
+            # Build per-requirement skill results aligned to v1.2 columns & constraints
+            skill_result_rows: list[AnalysisSkillResult] = []
+            match_provenance_by_req_id: dict[str, dict[str, Any]] = {}
             for req in industry_profile.requirements:
                 req_str_id = str(req.id)
                 match_res = matching_by_req_id.get(req_str_id)
                 gap_res = gaps_by_req_id.get(req_str_id)
                 readiness_item = readiness_by_req_id.get(req_str_id)
 
+                matched_stu = None
                 matched_stu_id = None
-                matched_stu_name = None
-                matched_stu_prof = None
-
                 if match_res and match_res.selected_student_skill_id:
                     matched_stu = student_skill_by_id.get(
                         str(match_res.selected_student_skill_id)
                     )
-                    if matched_stu:
+                    if matched_stu is not None:
                         matched_stu_id = matched_stu.id
-                        matched_stu_name = matched_stu.standard_name
-                        matched_stu_prof = matched_stu.proficiency_level
 
-                skill_result = AnalysisSkillResult(
+                # Enforce trigger invariant: NULL required_proficiency_score must stay UNASSESSED
+                effective_result_status = (
+                    "UNASSESSED"
+                    if req.required_proficiency_score is None
+                    else (gap_res.gap_classification if gap_res else "MISSING")
+                )
+                effective_match_type = (
+                    readiness_item.match_type
+                    if readiness_item is not None
+                    else (match_res.match_type if match_res else "NONE")
+                )
+
+                sr = AnalysisSkillResult(
                     id=uuid.uuid4(),
                     analysis_id=analysis.analysis_id,
+                    user_skill_profile_id=user_profile.id,
+                    industry_profile_id=industry_profile.id,
                     industry_requirement_id=req.id,
                     user_skill_profile_skill_id=matched_stu_id,
-                    required_skill_name=req.standard_name,
-                    matched_skill_name=matched_stu_name,
-                    match_type=match_res.match_type if match_res else "MISSING",
-                    relationship_id=(
+                    match_type=effective_match_type,
+                    relationship_id=_to_uuid_or_none(
                         match_res.selected_relationship_id if match_res else None
                     ),
-                    coverage_credit=match_res.coverage_credit if match_res else 0.0,
-                    required_proficiency=req.required_proficiency_level,
-                    user_proficiency=matched_stu_prof,
-                    evidence_confidence=(
-                        readiness_item.evidence_confidence if readiness_item else None
+                    relationship_type=(
+                        match_res.selected_relationship_type if match_res else None
                     ),
-                    industry_weight=req.demand_weight,
-                    satisfaction=(
-                        readiness_item.readiness_satisfaction if readiness_item else 0.0
+                    relationship_direction=(
+                        match_res.relationship_direction if match_res else None
                     ),
-                    gap=gap_res.capability_gap if gap_res else None,
-                    result_status=gap_res.gap_classification if gap_res else "MISSING",
+                    relationship_coefficient=_to_decimal(
+                        match_res.relationship_coefficient if match_res else None, 4
+                    ),
+                    industry_weight=_to_decimal(req.demand_weight, 4)
+                    or Decimal("0.0000"),
+                    required_proficiency_score=_to_decimal(
+                        req.required_proficiency_score, 4
+                    ),
+                    user_proficiency_score=_to_decimal(
+                        matched_stu.proficiency_score if matched_stu is not None else None,
+                        4,
+                    ),
+                    coverage_coefficient=_to_decimal(
+                        readiness_item.coverage_credit
+                        if readiness_item is not None
+                        else (match_res.coverage_credit if match_res else 0.0),
+                        4,
+                    ),
+                    proficiency_alignment=_to_decimal(
+                        readiness_item.proficiency_alignment
+                        if readiness_item is not None
+                        else None,
+                        4,
+                    ),
+                    evidence_confidence=_to_decimal(
+                        readiness_item.evidence_confidence
+                        if readiness_item is not None
+                        else None,
+                        4,
+                    ),
+                    capability_coverage=_to_decimal(
+                        readiness_item.capability_coverage
+                        if readiness_item is not None
+                        else None,
+                        4,
+                    ),
+                    readiness_satisfaction=_to_decimal(
+                        readiness_item.readiness_satisfaction
+                        if readiness_item is not None
+                        else None,
+                        4,
+                    ),
+                    gap=_to_decimal(gap_res.capability_gap if gap_res else None, 4),
+                    weighted_contribution=_to_decimal(
+                        readiness_item.weighted_contribution
+                        if readiness_item is not None
+                        else None,
+                        4,
+                    ),
+                    result_status=effective_result_status,
                 )
-                session.add(skill_result)
+                skill_result_rows.append(sr)
+                if match_res is not None:
+                    match_provenance_by_req_id[req_str_id] = {
+                        "matched_via_alias": match_res.matched_via_alias,
+                        "matched_alias_id": match_res.matched_alias_id,
+                        "matched_alias_text": match_res.matched_alias_text,
+                    }
 
+            # Step 4: Guard non-calculated / all-UNASSESSED analyses before completion
+            if (
+                not overall_readiness.is_calculated
+                or overall_readiness.overall_readiness is None
+            ):
+                failed_time = datetime.now(UTC)
+                failure_code = (overall_readiness.status or "NO_ASSESSABLE_REQUIREMENTS")[
+                    :80
+                ]
+                failure_msg = overall_readiness.explanation
+                session.add_all(skill_result_rows)
+                await session.flush()
+                await session.execute(
+                    update(Analysis)
+                    .where(
+                        Analysis.analysis_id == analysis_id,
+                        Analysis.status == AnalysisStatus.PROCESSING.value,
+                    )
+                    .values(
+                        status=AnalysisStatus.FAILED.value,
+                        readiness_percentage=None,
+                        total_demand_weight=_to_decimal(
+                            overall_readiness.total_included_demand_weight, 4
+                        ),
+                        failure_code=failure_code,
+                        failure_message=failure_msg,
+                        completed_at=failed_time,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                await session.commit()
+                analysis = (
+                    await session.execute(
+                        select(Analysis)
+                        .where(Analysis.analysis_id == analysis_id)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one()
+                raise UnassessableAnalysisError(
+                    failure_msg,
+                    analysis=analysis,
+                    overall_readiness=overall_readiness,
+                    c04_payload=c04_payload,
+                )
+
+            # Build priority skill rows
+            priority_rows: list[AnalysisPrioritySkill] = []
             for p in priorities:
-                priority_entry = AnalysisPrioritySkill(
-                    id=uuid.uuid4(),
-                    analysis_id=analysis.analysis_id,
-                    skill_id=p.required_canonical_skill_id,
-                    skill_name=p.required_skill_name,
-                    priority_rank=p.priority_rank,
-                    learning_priority_score=p.learning_priority,
-                    gap=p.capability_gap,
-                    required_proficiency=str(p.required_proficiency),
-                    user_proficiency=(
-                        str(p.student_proficiency)
-                        if p.student_proficiency is not None
-                        else None
-                    ),
+                priority_rows.append(
+                    AnalysisPrioritySkill(
+                        id=uuid.uuid4(),
+                        analysis_id=analysis.analysis_id,
+                        skill_id=p.required_canonical_skill_id,
+                        skill_name=p.required_skill_name,
+                        priority_rank=p.priority_rank,
+                        learning_priority=_to_decimal(p.learning_priority, 4)
+                        or Decimal("0.0000"),
+                        gap=_to_decimal(p.capability_gap, 4) or Decimal("0.0000"),
+                        required_proficiency_level=p.required_proficiency_level,
+                    )
                 )
-                session.add(priority_entry)
 
-            report = AnalysisReport(
+            # Persist child results and reports BEFORE transitioning to COMPLETED
+            readiness_pct = _to_decimal(overall_readiness.overall_readiness, 2)
+            total_weight_dec = _to_decimal(
+                overall_readiness.total_included_demand_weight, 4
+            )
+            complete_time = datetime.now(UTC)
+
+            c04_report = AnalysisReport(
                 id=uuid.uuid4(),
                 analysis_id=analysis.analysis_id,
+                report_type="C04_PAYLOAD",
+                generation_method="SERIALIZED_PAYLOAD",
+                status="GENERATED",
                 report_version="1.0",
                 report_payload=c04_payload,
-                generation_method=MatchingMethod.RELATIONSHIP_AWARE.value,
-                status="READY",
             )
-            session.add(report)
-
             baseline_report = AnalysisReport(
                 id=uuid.uuid4(),
                 analysis_id=analysis.analysis_id,
+                report_type="BASELINE",
+                generation_method="RULE_BASED",
+                status="GENERATED",
                 report_version="exact_baseline_v1.0",
                 report_payload=baseline_payload,
-                generation_method=MatchingMethod.EXACT_BASELINE.value,
-                status="READY",
             )
-            session.add(baseline_report)
 
-            # Complete analysis record atomically with child results and report
-            complete_time = datetime.now(UTC)
-            await session.execute(
+            # Pre-generate explanation report without mutating ORM relationship attributes
+            req_by_id = {str(r.id): r for r in industry_profile.requirements}
+            explanation_response = build_analysis_explanation_report(
+                analysis,
+                match_provenance_by_req_id=match_provenance_by_req_id,
+                industry_profile_override=industry_profile,
+                skill_results_override=skill_result_rows,
+                priority_skills_override=priority_rows,
+                readiness_percentage_override=readiness_pct,
+                status_override=AnalysisStatus.COMPLETED.value,
+                completed_at_override=complete_time,
+                requirements_by_id=req_by_id,
+                student_skills_by_id=student_skill_by_id,
+            )
+            explanation_report = AnalysisReport(
+                id=uuid.uuid4(),
+                analysis_id=analysis.analysis_id,
+                report_type="EXPLANATION",
+                generation_method="TEMPLATE",
+                status="GENERATED",
+                report_version="explanation_v1.2",
+                report_payload=explanation_response.model_dump(mode="json"),
+            )
+
+            session.add_all(skill_result_rows)
+            session.add_all(priority_rows)
+            session.add_all([c04_report, baseline_report, explanation_report])
+            await session.flush()
+
+            finalize_res = await session.execute(
                 update(Analysis)
-                .where(Analysis.analysis_id == analysis_id)
+                .where(
+                    Analysis.analysis_id == analysis_id,
+                    Analysis.status == AnalysisStatus.PROCESSING.value,
+                )
                 .values(
-                    readiness_score=overall_readiness.overall_readiness,
+                    readiness_percentage=readiness_pct,
+                    total_demand_weight=total_weight_dec,
                     status=AnalysisStatus.COMPLETED.value,
                     completed_at=complete_time,
                 )
+                .execution_options(synchronize_session=False)
             )
+            if getattr(finalize_res, "rowcount", 1) == 0:
+                raise RuntimeError(
+                    f"Analysis {analysis_id} could not transition from PROCESSING to COMPLETED"
+                )
             await session.commit()
 
-            analysis.readiness_score = overall_readiness.overall_readiness
-            analysis.status = AnalysisStatus.COMPLETED.value
-            analysis.completed_at = complete_time
+            analysis = (
+                await session.execute(
+                    select(Analysis)
+                    .where(Analysis.analysis_id == analysis_id)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
 
-            # Trigger asynchronous candidate discovery across all profile and requirement skills
+            # Optional non-blocking candidate discovery hook after COMPLETED commit
             if enable_candidate_discovery:
                 try:
                     all_req_skill_ids = [
@@ -378,17 +840,15 @@ class AnalysisService:
                     ]
                     verified_pairs: set[tuple[str, str]] = set()
                     for rel in relationships:
-                        src = getattr(rel, "source_skill_id", None)
-                        tgt = getattr(rel, "target_skill_id", None)
-                        if src and tgt:
-                            verified_pairs.add((src, tgt))
-                            verified_pairs.add((tgt, src))
+                        if rel.source_skill_id and rel.target_skill_id:
+                            verified_pairs.add((rel.source_skill_id, rel.target_skill_id))
+                            verified_pairs.add((rel.target_skill_id, rel.source_skill_id))
 
                     async def _safe_discovery_runner() -> None:
                         try:
                             await self.candidate_discovery_service.run_candidate_discovery(
                                 analysis_id=analysis.analysis_id,
-                                snapshot_id=snapshot.snapshot_id,
+                                snapshot_id=request.snapshot_id or analysis.analysis_id,
                                 requirement_skill_ids=all_req_skill_ids,
                                 student_skill_ids=all_stu_skill_ids,
                                 verified_relationship_pairs=verified_pairs,
@@ -410,27 +870,34 @@ class AnalysisService:
 
             return analysis, c04_payload
 
+        except UnassessableAnalysisError:
+            raise
         except Exception as exc:
-            # Atomic rollback of all uncommitted child rows and operations
+            # Atomic rollback of all uncommitted child rows and failed state transition
             await session.rollback()
             failed_time = datetime.now(UTC)
             clean_error = str(exc)
+            err_code = type(exc).__name__[:80]
             await session.execute(
                 update(Analysis)
-                .where(Analysis.analysis_id == analysis_id)
+                .where(
+                    Analysis.analysis_id == analysis_id,
+                    Analysis.status.in_(
+                        [AnalysisStatus.PENDING.value, AnalysisStatus.PROCESSING.value]
+                    ),
+                )
                 .values(
                     status=AnalysisStatus.FAILED.value,
-                    error_message=clean_error,
+                    failure_code=err_code,
+                    failure_message=clean_error,
                     completed_at=failed_time,
                 )
+                .execution_options(synchronize_session=False)
             )
             await session.commit()
-            analysis.status = AnalysisStatus.FAILED.value
-            analysis.error_message = clean_error
-            analysis.completed_at = failed_time
             raise
 
-    # Retrieve analysis record along with its child results and reports
+    # Retrieve analysis record along with its child results, snapshot targets, and reports
     async def get_analysis_by_id(
         self,
         session: AsyncSession,
@@ -439,7 +906,12 @@ class AnalysisService:
         stmt = (
             select(Analysis)
             .options(
-                selectinload(Analysis.skill_results),
+                selectinload(Analysis.skill_results).selectinload(
+                    AnalysisSkillResult.industry_requirement
+                ),
+                selectinload(Analysis.skill_results).selectinload(
+                    AnalysisSkillResult.user_skill_profile_skill
+                ),
                 selectinload(Analysis.priority_skills),
                 selectinload(Analysis.reports),
                 selectinload(Analysis.industry_profile),
@@ -461,7 +933,6 @@ class AnalysisService:
     ) -> tuple[list[Analysis], int]:
         filter_conditions = []
         if user_id is not None:
-            # Filter analyses associated directly with user_id or linked student profiles
             user_profile_subquery = select(UserSkillProfile.id).where(
                 UserSkillProfile.user_id == user_id
             )
@@ -474,15 +945,26 @@ class AnalysisService:
         if status is not None:
             filter_conditions.append(Analysis.status == status.strip().upper())
 
+        role_filter_expr = None
+        if role_id is not None:
+            clean_role = role_id.strip()
+            try:
+                role_uuid = uuid.UUID(clean_role)
+            except ValueError:
+                role_uuid = None
+            if role_uuid is not None:
+                role_filter_expr = or_(
+                    IndustryProfile.role_id == clean_role,
+                    IndustryProfile.candidate_role_id == role_uuid,
+                    IndustryProfile.vacancy_id == role_uuid,
+                )
+            else:
+                role_filter_expr = IndustryProfile.role_id == clean_role
+
         # Count total matching records
         count_stmt = select(func.count(Analysis.analysis_id))
-        if role_id is not None:
-            count_stmt = count_stmt.join(Analysis.industry_profile).where(
-                or_(
-                    IndustryProfile.role_id == role_id,
-                    IndustryProfile.candidate_role_id == role_id,
-                )
-            )
+        if role_filter_expr is not None:
+            count_stmt = count_stmt.join(Analysis.industry_profile).where(role_filter_expr)
         if filter_conditions:
             count_stmt = count_stmt.where(*filter_conditions)
 
@@ -494,13 +976,8 @@ class AnalysisService:
             selectinload(Analysis.industry_profile),
             selectinload(Analysis.reports),
         )
-        if role_id is not None:
-            items_stmt = items_stmt.join(Analysis.industry_profile).where(
-                or_(
-                    IndustryProfile.role_id == role_id,
-                    IndustryProfile.candidate_role_id == role_id,
-                )
-            )
+        if role_filter_expr is not None:
+            items_stmt = items_stmt.join(Analysis.industry_profile).where(role_filter_expr)
         if filter_conditions:
             items_stmt = items_stmt.where(*filter_conditions)
 
@@ -514,7 +991,7 @@ class AnalysisService:
 
         return records, total
 
-    # Retrieve or generate deterministic explanation report for completed analysis
+    # Retrieve persisted explanation report or generate deterministically without mutating COMPLETED rows
     async def get_or_generate_explanation_report(
         self,
         session: AsyncSession,
@@ -527,27 +1004,11 @@ class AnalysisService:
         if analysis.status != AnalysisStatus.COMPLETED.value:
             return analysis, None
 
-        # Check if explanation report was already persisted with latest version
         for rep in analysis.reports:
-            if rep.report_version == "explanation_v1.1":
+            if rep.report_type == "EXPLANATION" and rep.status == "GENERATED":
                 return analysis, AnalysisReportResponse.model_validate(
                     rep.report_payload
                 )
 
-        # Generate deterministic report from persisted results
-        report_response = build_analysis_explanation_report(analysis)
-
-        # Persist report to avoid duplicate generation on repeated requests
-        new_report = AnalysisReport(
-            id=uuid.uuid4(),
-            analysis_id=analysis.analysis_id,
-            report_version="explanation_v1.1",
-            report_payload=report_response.model_dump(mode="json"),
-            generation_method="DETERMINISTIC_TEMPLATES",
-            status="READY",
-        )
-        session.add(new_report)
-        await session.commit()
-        analysis.reports.append(new_report)
-
-        return analysis, report_response
+        # Build deterministically from persisted snapshot and child rows without post-COMPLETED INSERT
+        return analysis, build_analysis_explanation_report(analysis)

@@ -14,7 +14,7 @@ from app.algorithms.readiness import (
 class GapClassification(str, Enum):
     MISSING = "MISSING"
     PARTIALLY_COVERED = "PARTIALLY_COVERED"
-    COVERED = "COVERED"
+    MATCHED = "MATCHED"
     UNASSESSED = "UNASSESSED"
 
 
@@ -22,7 +22,7 @@ class GapClassification(str, Enum):
 @dataclass(frozen=True)
 class SkillGapInput:
     requirement_id: UUID | str
-    required_proficiency: float
+    required_proficiency: float | None
     capability_coverage: float
     coverage_credit: float = 0.0
     student_proficiency: float | None = None
@@ -33,6 +33,7 @@ class SkillGapInput:
     match_type: str = "EXACT"
     evidence_confidence: float | None = None
     explanation: str = ""
+    required_proficiency_level: str | None = None
 
 
 # Evaluated capability gap and classification for a single industry requirement
@@ -41,7 +42,7 @@ class SkillGapResult:
     industry_requirement_id: UUID | str
     required_canonical_skill_id: str | None
     required_skill_name: str
-    required_proficiency: float
+    required_proficiency: float | None
     student_proficiency: float | None
     coverage_credit: float
     capability_coverage: float
@@ -52,6 +53,7 @@ class SkillGapResult:
     evidence_confidence: float | None
     is_actionable: bool
     explanation: str
+    required_proficiency_level: str | None = None
 
 
 # Validate non-negative finite numeric field
@@ -116,10 +118,10 @@ def _validate_unit_ratio(
     return float_val
 
 
-# Extract field value supporting dataclasses, objects, and dictionaries
+# Extract first non-None field value supporting dataclasses, objects, and dictionaries
 def _extract_val(obj: Any, *keys: str, default: Any = None) -> Any:
     for k in keys:
-        if isinstance(obj, dict) and k in obj:
+        if isinstance(obj, dict) and k in obj and obj[k] is not None:
             return obj[k]
         if hasattr(obj, k):
             val = getattr(obj, k)
@@ -150,6 +152,7 @@ def calculate_single_skill_gap(
     raw_req_prof = _extract_val(
         item, "required_proficiency", "required_proficiency_score"
     )
+    req_prof_level = _extract_val(item, "required_proficiency_level")
     raw_cap_cov = _extract_val(item, "capability_coverage")
     raw_cov_credit = _extract_val(item, "coverage_credit", default=0.0)
     raw_stu_prof = _extract_val(item, "student_proficiency", "proficiency_score")
@@ -158,16 +161,27 @@ def calculate_single_skill_gap(
     )
     raw_evidence_conf = _extract_val(item, "evidence_confidence")
 
-    # Validate numerical inputs against domain constraints
-    required_proficiency = _validate_required_proficiency(raw_req_prof, req_id)
-    capability_coverage = _validate_unit_ratio(
-        "capability_coverage", raw_cap_cov, req_id, allow_none=False
+    is_unassessed = (
+        assessment_status.upper() == RequirementAssessmentStatus.UNASSESSED.value
+        or match_type.upper() == "UNASSESSED"
+        or raw_req_prof is None
     )
-    assert capability_coverage is not None
 
+    # Validate numerical inputs without crashing when required_proficiency is NULL
+    required_proficiency = (
+        _validate_required_proficiency(raw_req_prof, req_id)
+        if raw_req_prof is not None
+        else None
+    )
+    capability_coverage = (
+        _validate_unit_ratio(
+            "capability_coverage", raw_cap_cov, req_id, allow_none=is_unassessed
+        )
+        or 0.0
+    )
     coverage_credit = (
         _validate_unit_ratio(
-            "coverage_credit", raw_cov_credit, req_id, allow_none=False
+            "coverage_credit", raw_cov_credit, req_id, allow_none=is_unassessed
         )
         or 0.0
     )
@@ -179,11 +193,8 @@ def calculate_single_skill_gap(
         "evidence_confidence", raw_evidence_conf, req_id, allow_none=True
     )
 
-    # Exclude unassessed taxonomy requirements from actionable skill gaps
-    if (
-        assessment_status == RequirementAssessmentStatus.UNASSESSED.value
-        or match_type.upper() == "UNASSESSED"
-    ):
+    # Exclude unassessed or proficiency-missing requirements from actionable skill gaps
+    if is_unassessed or required_proficiency is None:
         return SkillGapResult(
             industry_requirement_id=req_id,
             required_canonical_skill_id=skill_id,
@@ -199,7 +210,8 @@ def calculate_single_skill_gap(
             evidence_confidence=evidence_confidence,
             is_actionable=False,
             explanation=explanation
-            or "Requirement is unassessed in SSKS taxonomy and excluded from actionable gap results",
+            or "Requirement is unassessed (missing canonical mapping or required proficiency) and excluded from gap results",
+            required_proficiency_level=req_prof_level,
         )
 
     # Algorithm 3A: capability_gap = required_proficiency * (1.0 - capability_coverage)
@@ -207,7 +219,7 @@ def calculate_single_skill_gap(
     raw_gap = required_proficiency * (1.0 - capability_coverage)
     capability_gap = max(0.0, round(raw_gap, 6))
 
-    # Classify assessable requirements into MISSING, PARTIALLY_COVERED, or COVERED
+    # Classify assessable requirements into MISSING, PARTIALLY_COVERED, or MATCHED
     if capability_coverage <= 1e-9:
         gap_classification = GapClassification.MISSING.value
         is_actionable = True
@@ -216,9 +228,9 @@ def calculate_single_skill_gap(
         )
     elif capability_gap <= 1e-9 or capability_coverage >= (1.0 - 1e-9):
         capability_gap = 0.0
-        gap_classification = GapClassification.COVERED.value
+        gap_classification = GapClassification.MATCHED.value
         is_actionable = False
-        default_explanation = "Skill fully covered; no remaining development gap"
+        default_explanation = "Skill fully matched; no remaining development gap"
     else:
         gap_classification = GapClassification.PARTIALLY_COVERED.value
         is_actionable = True
@@ -239,6 +251,7 @@ def calculate_single_skill_gap(
         evidence_confidence=evidence_confidence,
         is_actionable=is_actionable,
         explanation=explanation or default_explanation,
+        required_proficiency_level=req_prof_level,
     )
 
 
