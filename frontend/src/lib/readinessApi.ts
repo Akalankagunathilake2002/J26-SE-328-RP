@@ -46,6 +46,8 @@ export interface ReadinessHealthResponse {
 export interface IndustryProfileItem {
   industry_profile_id: string;
   id?: string | null;
+  source_profile_id?: string | null;
+  profile_type?: "ROLE" | "VACANCY" | (string & {}) | null;
   role_id: string | null;
   role_name: string;
   career_level: string | null;
@@ -55,6 +57,35 @@ export interface IndustryProfileItem {
   primary_observed_title: string | null;
   profile_version: string | null;
   profile_status: IndustryProfileStatus | null;
+  published_at?: string | null;
+}
+
+export interface IndustryProfileSyncItem {
+  source_profile_id: string;
+  snapshot_id: string | null;
+  profile_type: string;
+  role_id: string | null;
+  vacancy_id: string | null;
+  primary_observed_title: string;
+  profile_version: string;
+  mapping_status: string;
+  profile_status: string;
+  outcome: string;
+  reason: string | null;
+}
+
+export interface IndustryProfileSyncSummary {
+  synchronized_at: string;
+  triggered_by: string | null;
+  newly_discovered_count: number;
+  created_snapshots_count: number;
+  already_synchronized_count: number;
+  no_longer_published_count: number;
+  excluded_count: number;
+  conflict_count: number;
+  failed_count: number;
+  active_catalogue_count: number;
+  items: IndustryProfileSyncItem[];
 }
 
 export interface IndustryProfileQueryParams {
@@ -424,6 +455,17 @@ export const readinessApi = {
     return fetchReadinessJson<CandidateDiscoveryRun[]>(
       `${API_BASE}/readiness/analyses/${encodeURIComponent(analysisId)}/candidate-discovery`,
       `Failed to retrieve candidate discovery runs for ${analysisId}`,
+    );
+  },
+
+  // Explicitly trigger admin industry profile synchronization via the authenticated Next.js proxy
+  async syncIndustryProfiles(): Promise<IndustryProfileSyncSummary> {
+    return fetchReadinessJson<IndustryProfileSyncSummary>(
+      "/api/readiness/sync",
+      "Failed to synchronize published industry profiles",
+      {
+        method: "POST",
+      },
     );
   },
 };

@@ -1,7 +1,6 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.profiles import IndustryProfile, UserSkillProfile
@@ -9,7 +8,10 @@ from app.repositories.readiness_repo import (
     IngestionStatus,
     ReadinessSnapshotRepository,
 )
-from app.repositories.upstream_c01_repo import UpstreamC01Repository
+from app.repositories.upstream_c01_repo import (
+    UpstreamC01Repository,
+    is_c01_profile_eligible,
+)
 from app.repositories.upstream_c02_repo import (
     C02ProfileAvailability,
     UpstreamC02Repository,
@@ -17,7 +19,7 @@ from app.repositories.upstream_c02_repo import (
 
 
 class ProfileNotFoundError(ValueError):
-    """Raised when a required student or industry profile is unavailable."""
+    """Raised when a required student or industry profile is unavailable or ineligible."""
 
     def __init__(
         self,
@@ -101,7 +103,7 @@ async def resolve_industry_profile(
     readiness_repo: ReadinessSnapshotRepository | None = None,
     c01_repo: UpstreamC01Repository | None = None,
 ) -> IndustryProfile:
-    """Resolve an industry snapshot or ingest a published C01 profile without fallback."""
+    """Resolve an eligible published C01 profile snapshot without silently selecting archived versions."""
     if profile_id is None and role_id is None:
         raise ProfileNotFoundError(
             "Ambiguous profile selection: either 'profile_id' or 'role_id' must be specified",
@@ -113,19 +115,26 @@ async def resolve_industry_profile(
 
     if profile_id is not None:
         existing = await readiness.get_industry_snapshot_by_id(session, profile_id)
+        if existing is None:
+            existing = await readiness.get_industry_snapshot_by_source_profile_id(
+                session, profile_id
+            )
         if existing is not None:
+            live_hdr = await c01.get_profile_header(
+                session, existing.source_profile_id, published_only=False
+            )
+            if live_hdr is None or not is_c01_profile_eligible(live_hdr):
+                raise ProfileNotFoundError(
+                    f"Industry role profile '{profile_id}' is archived or no longer eligible in C01",
+                    profile_type="industry_profile",
+                    identifier=str(profile_id),
+                )
             return existing
-
-        by_source = await readiness.get_industry_snapshot_by_source_profile_id(
-            session, profile_id
-        )
-        if by_source is not None:
-            return by_source
 
         bundle = await c01.get_profile_bundle_by_id(
             session, profile_id, published_only=True
         )
-        if bundle is None:
+        if bundle is None or not is_c01_profile_eligible(bundle.header):
             raise ProfileNotFoundError(
                 f"Industry role profile could not be resolved from database (profile_id={profile_id})",
                 profile_type="industry_profile",
@@ -147,15 +156,15 @@ async def resolve_industry_profile(
     parsed_uuid = _parse_uuid(target)
     if parsed_uuid is not None:
         headers = await c01.list_published_profiles(
-            session, candidate_role_id=parsed_uuid, limit=1
+            session, candidate_role_id=parsed_uuid, eligible_only=True, limit=1
         )
         if not headers:
             headers = await c01.list_published_profiles(
-                session, vacancy_id=parsed_uuid, limit=1
+                session, vacancy_id=parsed_uuid, eligible_only=True, limit=1
             )
     else:
         headers = await c01.list_published_profiles(
-            session, role_id=target, limit=1
+            session, role_id=target, eligible_only=True, limit=1
         )
 
     if not headers:
@@ -168,7 +177,7 @@ async def resolve_industry_profile(
     bundle = await c01.get_profile_bundle_by_id(
         session, headers[0].profile_id, published_only=True
     )
-    if bundle is None:
+    if bundle is None or not is_c01_profile_eligible(bundle.header):
         raise ProfileNotFoundError(
             f"Industry role profile could not be resolved from database (role_id={target})",
             profile_type="industry_profile",
@@ -186,46 +195,18 @@ async def list_industry_profiles(
     career_level: str | None = None,
     status: str | None = "PUBLISHED",
     latest_only: bool = True,
+    *,
+    readiness_repo: ReadinessSnapshotRepository | None = None,
 ) -> list[IndustryProfile]:
-    """Query C03 industry profile snapshots filtered by v1.2 status and metadata columns."""
-    stmt = select(IndustryProfile)
-
-    if domain_id:
-        stmt = stmt.where(IndustryProfile.domain_id == domain_id)
-    if career_level:
-        stmt = stmt.where(IndustryProfile.career_level == career_level)
-    if status:
-        stmt = stmt.where(IndustryProfile.profile_status == status)
-
-    stmt = stmt.order_by(
-        IndustryProfile.primary_observed_title.asc(),
-        IndustryProfile.career_level.asc(),
-        IndustryProfile.published_at.desc(),
-        IndustryProfile.received_at.desc(),
+    """Query synchronized C03 industry snapshots intersecting live C01 status and eligibility."""
+    readiness = readiness_repo or ReadinessSnapshotRepository()
+    return await readiness.list_synchronized_industry_catalogue(
+        session,
+        domain_id=domain_id,
+        career_level=career_level,
+        status_filter=status,
+        latest_only=latest_only,
     )
-
-    result = await session.execute(stmt)
-    records = list(result.scalars().all())
-
-    if not latest_only:
-        return records
-
-    seen: set[tuple[str, str]] = set()
-    deduped: list[IndustryProfile] = []
-    for record in records:
-        role_key = (
-            record.role_id
-            or (str(record.candidate_role_id) if record.candidate_role_id else None)
-            or record.primary_observed_title
-            or str(record.id)
-        ).strip().lower()
-        level_key = (record.career_level or "").strip().lower()
-        key = (role_key, level_key)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(record)
-
-    return deduped
 
 
 async def get_industry_profile_by_id(

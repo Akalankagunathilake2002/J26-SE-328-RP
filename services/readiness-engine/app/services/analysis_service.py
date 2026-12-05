@@ -42,6 +42,7 @@ from app.repositories import (
     UpstreamC01Repository,
     UpstreamC02Repository,
 )
+from app.repositories.upstream_c01_repo import is_c01_profile_eligible
 from app.schemas.analysis import AnalysisCreateRequest
 from app.schemas.profile_validation import (
     validate_industry_profile,
@@ -201,21 +202,28 @@ class AnalysisService:
             existing = await self.readiness_repo.get_industry_snapshot_by_id(
                 session, request.industry_profile_id
             )
+            if existing is None:
+                existing = await self.readiness_repo.get_industry_snapshot_by_source_profile_id(
+                    session, request.industry_profile_id
+                )
             if existing is not None:
+                live_hdr = await self.c01_repo.get_profile_header(
+                    session, existing.source_profile_id, published_only=False
+                )
+                if live_hdr is None or not is_c01_profile_eligible(live_hdr):
+                    raise ProfileNotFoundError(
+                        f"Industry profile '{request.industry_profile_id}' is archived or no longer eligible in C01 and cannot be used for a new analysis",
+                        profile_type="industry_profile",
+                        identifier=str(request.industry_profile_id),
+                    )
                 return existing
-
-            by_source = await self.readiness_repo.get_industry_snapshot_by_source_profile_id(
-                session, request.industry_profile_id
-            )
-            if by_source is not None:
-                return by_source
 
             bundle = await self.c01_repo.get_profile_bundle_by_id(
                 session, request.industry_profile_id, published_only=True
             )
-            if bundle is None:
+            if bundle is None or not is_c01_profile_eligible(bundle.header):
                 raise ProfileNotFoundError(
-                    f"Industry profile '{request.industry_profile_id}' not found in C03 snapshots or published C01 profiles",
+                    f"Industry profile '{request.industry_profile_id}' not found in eligible published C01 profiles",
                     profile_type="industry_profile",
                     identifier=str(request.industry_profile_id),
                 )
@@ -241,15 +249,15 @@ class AnalysisService:
         headers = []
         if parsed_uuid is not None:
             headers = await self.c01_repo.list_published_profiles(
-                session, candidate_role_id=parsed_uuid, limit=1
+                session, candidate_role_id=parsed_uuid, eligible_only=True, limit=1
             )
             if not headers:
                 headers = await self.c01_repo.list_published_profiles(
-                    session, vacancy_id=parsed_uuid, limit=1
+                    session, vacancy_id=parsed_uuid, eligible_only=True, limit=1
                 )
         else:
             headers = await self.c01_repo.list_published_profiles(
-                session, role_id=target, limit=1
+                session, role_id=target, eligible_only=True, limit=1
             )
 
         if not headers:
@@ -262,7 +270,7 @@ class AnalysisService:
         bundle = await self.c01_repo.get_profile_bundle_by_id(
             session, headers[0].profile_id, published_only=True
         )
-        if bundle is None:
+        if bundle is None or not is_c01_profile_eligible(bundle.header):
             raise ProfileNotFoundError(
                 f"Published C01 industry profile '{headers[0].profile_id}' could not be loaded",
                 profile_type="industry_profile",
