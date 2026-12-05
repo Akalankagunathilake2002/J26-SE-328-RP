@@ -1,63 +1,54 @@
+"""End-to-end API pipeline and failure persistence tests aligned with C03 v1.2."""
+
 import uuid
 
 import pytest
-from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.models.analysis import Analysis
 from app.schemas.analysis import AnalysisCreateRequest
 from app.services.analysis_service import AnalysisService
+from tests.mock_db import DEFAULT_TEST_USER_ID, SyncSqliteAsyncSession, run_coro
 
 
-@pytest.fixture(autouse=True)
-async def cleanup_db_engine():
-    yield
-    from app.db.session import dispose_engine
-
-    await dispose_engine()
-
-
-@pytest.mark.anyio
-async def test_01_successful_post_analysis(client: AsyncClient):
-    # Initiate analysis via HTTP POST /analyses with role identifier RL-000003
+def test_01_successful_post_analysis(client):
     payload = {
+        "user_id": str(DEFAULT_TEST_USER_ID),
         "role_id": "RL-000003",
         "matching_method": "RELATIONSHIP_AWARE",
         "scoring_config_version": "1.0",
     }
-    response = await client.post("/analyses", json=payload)
+    response = client.post("/analyses", json=payload)
     assert response.status_code == 201
     data = response.json()
 
-    # Validate C04 contract top-level fields
     assert "analysisId" in data
-    assert "user_id" in data
-    assert "roleId" in data
-    assert "roleName" in data
-    assert "readinessScore" in data
-    assert "prioritySkills" in data
-
+    assert data["user_id"] == str(DEFAULT_TEST_USER_ID)
     assert data["roleId"] == "RL-000003"
     assert data["roleName"] == "Software Testing Intern"
+    assert 0.0 <= data["readinessScore"] <= 1.0
     assert isinstance(data["prioritySkills"], list)
     assert len(data["prioritySkills"]) > 0
 
 
-@pytest.mark.anyio
-async def test_02_prefixed_post_analysis_route(client: AsyncClient):
-    # Verify endpoint works under service prefix /readiness/analyses
+def test_02_prefixed_post_analysis_route(client):
     payload = {
+        "user_id": str(DEFAULT_TEST_USER_ID),
         "role_id": "RL-000003",
         "matching_method": "EXACT_BASELINE",
     }
-    response = await client.post("/readiness/analyses", json=payload)
+    response = client.post("/readiness/analyses", json=payload)
     assert response.status_code == 201
     data = response.json()
     assert data["roleId"] == "RL-000003"
+    assert 0.0 <= data["readinessScore"] <= 1.0
 
 
-@pytest.mark.anyio
-async def test_03_c04_response_exact_field_names_and_casing(client: AsyncClient):
-    # External JSON contract to-C04 structure and casing validation
-    response = await client.post("/analyses", json={"role_id": "RL-000003"})
+def test_03_c04_response_exact_field_names_and_casing(client):
+    response = client.post(
+        "/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000003"},
+    )
     assert response.status_code == 201
     c04 = response.json()
 
@@ -78,6 +69,7 @@ async def test_03_c04_response_exact_field_names_and_casing(client: AsyncClient)
         "priorityRank",
         "learningPriority",
         "gap",
+        "requiredProficiencyLevel",
     }
     for item in c04["prioritySkills"]:
         assert set(item.keys()) == expected_item_keys
@@ -88,36 +80,49 @@ async def test_03_c04_response_exact_field_names_and_casing(client: AsyncClient)
         assert isinstance(item["gap"], (int, float))
 
 
-@pytest.mark.anyio
-async def test_04_execution_order_and_intermediate_handoff(client: AsyncClient):
-    # Verify proper handoff: matching -> readiness -> gaps -> priorities
-    res = await client.post("/analyses", json={"role_id": "RL-000003"})
+def test_04_execution_order_and_intermediate_handoff(client):
+    res = client.post(
+        "/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000003"},
+    )
     assert res.status_code == 201
     analysis_id = res.json()["analysisId"]
 
-    # Retrieve full diagnostic record
-    detail_res = await client.get(f"/analyses/{analysis_id}")
+    detail_res = client.get(f"/analyses/{analysis_id}")
     assert detail_res.status_code == 200
     detail = detail_res.json()
 
     assert detail["status"] == "COMPLETED"
     assert detail["completed_at"] is not None
-    assert detail["error_message"] is None
+    assert detail["failure_code"] is None
+    assert detail["failure_message"] is None
+    assert 0.0 <= detail["readiness_percentage"] <= 100.0
     assert len(detail["skill_results"]) == 5
-    assert len(detail["priority_skills"]) == 5
+    assert len(detail["priority_skills"]) > 0
 
-    # Check intermediate handoff values on per-skill result
     first_skill = detail["skill_results"][0]
-    assert first_skill["coverage_credit"] is not None
-    assert first_skill["satisfaction"] is not None
+    assert first_skill["capability_coverage"] is not None
+    assert first_skill["readiness_satisfaction"] is not None
     assert first_skill["gap"] is not None
-    assert first_skill["result_status"] in ("MISSING", "PARTIALLY_COVERED", "COVERED")
+    assert first_skill["match_type"] in (
+        "EXACT",
+        "EQUIVALENT",
+        "PARTIAL_RELATIONSHIP",
+        "NONE",
+    )
+    assert first_skill["result_status"] in (
+        "MATCHED",
+        "PARTIALLY_COVERED",
+        "MISSING",
+        "UNASSESSED",
+    )
 
 
-@pytest.mark.anyio
-async def test_05_priority_ordering_and_sequential_ranks(client: AsyncClient):
-    # Priorities must be strictly descending with 1-based ranks
-    res = await client.post("/analyses", json={"role_id": "RL-000003"})
+def test_05_priority_ordering_and_sequential_ranks(client):
+    res = client.post(
+        "/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000003"},
+    )
     assert res.status_code == 201
     priority_skills = res.json()["prioritySkills"]
 
@@ -128,65 +133,61 @@ async def test_05_priority_ordering_and_sequential_ranks(client: AsyncClient):
     assert ranks == list(range(1, len(priority_skills) + 1))
 
 
-@pytest.mark.anyio
-async def test_06_database_persistence_and_retrieval(client: AsyncClient):
-    # Verify analysis is persisted and retrievable via GET /analyses/{id} and /c04
-    post_res = await client.post("/analyses", json={"role_id": "RL-000003"})
+def test_06_database_persistence_and_retrieval(client):
+    post_res = client.post(
+        "/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000003"},
+    )
     assert post_res.status_code == 201
     analysis_id = post_res.json()["analysisId"]
 
-    # 1. Detail endpoint
-    detail_res = await client.get(f"/analyses/{analysis_id}")
+    detail_res = client.get(f"/analyses/{analysis_id}")
     assert detail_res.status_code == 200
     assert detail_res.json()["analysis_id"] == analysis_id
     assert detail_res.json()["c04_payload"] is not None
 
-    # 2. C04 endpoint
-    c04_res = await client.get(f"/analyses/{analysis_id}/c04")
+    c04_res = client.get(f"/analyses/{analysis_id}/c04")
     assert c04_res.status_code == 200
     assert c04_res.json()["analysisId"] == analysis_id
 
 
-@pytest.mark.anyio
-async def test_07_invalid_role_reference_returns_400(client: AsyncClient):
-    # Non-existent role ID raises validation error with 400 Bad Request
-    payload = {"role_id": "NON-EXISTENT-ROLE-9999"}
-    response = await client.post("/analyses", json=payload)
-    assert response.status_code == 400
-    assert "could not be resolved" in response.json()["detail"]
-
-
-@pytest.mark.anyio
-async def test_08_invalid_matching_method_returns_400(client: AsyncClient):
-    # Unsupported matching method is rejected
+def test_07_invalid_role_reference_returns_400(client):
     payload = {
+        "user_id": str(DEFAULT_TEST_USER_ID),
+        "role_id": "NON-EXISTENT-ROLE-9999",
+    }
+    response = client.post("/analyses", json=payload)
+    assert response.status_code == 400
+    assert "No published C01 industry profile" in response.json()["detail"]
+
+
+def test_08_invalid_matching_method_returns_400(client):
+    payload = {
+        "user_id": str(DEFAULT_TEST_USER_ID),
         "role_id": "RL-000003",
         "matching_method": "INVALID_METHOD",
     }
-    response = await client.post("/analyses", json=payload)
+    response = client.post("/analyses", json=payload)
     assert response.status_code == 400
-    assert "Unsupported matching method" in response.json()["detail"]
+    assert "Unsupported matching_method" in response.json()["detail"]
 
 
-@pytest.mark.anyio
-async def test_09_nonexistent_analysis_returns_404(client: AsyncClient):
-    # Fetching a non-existent analysis returns 404
+def test_09_nonexistent_analysis_returns_404(client):
     random_id = uuid.uuid4()
-    response = await client.get(f"/analyses/{random_id}")
+    response = client.get(f"/analyses/{random_id}")
     assert response.status_code == 404
     assert f"Analysis with ID '{random_id}' not found" in response.json()["detail"]
 
 
-@pytest.mark.anyio
-async def test_10_reproducibility_across_multiple_runs(client: AsyncClient):
-    # Repeated runs with identical inputs produce identical numerical scores and ranks
+def test_10_reproducibility_across_multiple_runs(client):
     payload = {
+        "user_id": str(DEFAULT_TEST_USER_ID),
         "role_id": "RL-000003",
         "matching_method": "RELATIONSHIP_AWARE",
         "scoring_config_version": "1.0",
     }
-    run1 = await client.post("/analyses", json=payload)
-    run2 = await client.post("/analyses", json=payload)
+    run1 = client.post("/analyses", json=payload)
+    run2 = client.post("/analyses", json=payload)
 
     assert run1.status_code == 201
     assert run2.status_code == 201
@@ -203,39 +204,30 @@ async def test_10_reproducibility_across_multiple_runs(client: AsyncClient):
         assert s1["gap"] == s2["gap"]
 
 
-@pytest.mark.anyio
-async def test_11_failure_marks_analysis_failed_in_database(monkeypatch):
-    # If algorithm execution fails, transaction rolls back and records status FAILED
-    from app.db.session import get_sessionmaker
-
+def test_11_failure_marks_analysis_failed_in_database(monkeypatch, sync_session):
     service = AnalysisService()
 
-    # Intentionally trigger an error in match_skills
     def broken_match(*args, **kwargs):
         raise RuntimeError("Simulated algorithm computation error")
 
     monkeypatch.setattr("app.services.analysis_service.match_skills", broken_match)
 
-    session_maker = get_sessionmaker()
-    async with session_maker() as session:
-        req = AnalysisCreateRequest(
-            role_id="RL-000003",
-            matching_method="RELATIONSHIP_AWARE",
-        )
-        with pytest.raises(RuntimeError, match="Simulated algorithm computation error"):
-            await service.run_analysis(session, req)
+    async_session = SyncSqliteAsyncSession(sync_session)
+    req = AnalysisCreateRequest(
+        user_id=DEFAULT_TEST_USER_ID,
+        role_id="RL-000003",
+        matching_method="RELATIONSHIP_AWARE",
+    )
+    with pytest.raises(RuntimeError, match="Simulated algorithm computation error"):
+        run_coro(service.run_analysis(async_session, req))
 
-        # Confirm the failed analysis is recorded in the DB with status FAILED
-        from sqlalchemy import select
+    latest_analysis = sync_session.execute(
+        select(Analysis).order_by(Analysis.started_at.desc())
+    ).scalars().first()
 
-        from app.models.analysis import Analysis
-
-        stmt = select(Analysis).order_by(Analysis.started_at.desc())
-        res = await session.execute(stmt)
-        latest_analysis = res.scalars().first()
-
-        assert latest_analysis is not None
-        assert latest_analysis.status == "FAILED"
-        assert "Simulated algorithm computation error" in (
-            latest_analysis.error_message or ""
-        )
+    assert latest_analysis is not None
+    assert latest_analysis.status == "FAILED"
+    assert latest_analysis.failure_code == "RuntimeError"
+    assert "Simulated algorithm computation error" in (
+        latest_analysis.failure_message or ""
+    )

@@ -848,7 +848,6 @@ class AnalysisService:
                         try:
                             await self.candidate_discovery_service.run_candidate_discovery(
                                 analysis_id=analysis.analysis_id,
-                                snapshot_id=request.snapshot_id or analysis.analysis_id,
                                 requirement_skill_ids=all_req_skill_ids,
                                 student_skill_ids=all_stu_skill_ids,
                                 verified_relationship_pairs=verified_pairs,

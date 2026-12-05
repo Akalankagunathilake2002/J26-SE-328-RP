@@ -60,7 +60,8 @@ def test_02_verified_alias_normalization_to_same_canonical_id():
 
     assert len(results) == 1
     res = results[0]
-    assert res.match_type == MatchType.ALIAS.value
+    assert res.match_type == MatchType.EXACT.value
+    assert res.matched_via_alias is True
     assert res.coverage_credit == 1.0
     assert res.result_status == MatchResultStatus.MATCHED.value
     assert res.matched_canonical_skill_id == "SK-000458"
@@ -93,7 +94,7 @@ def test_03_exact_baseline_does_not_award_credit_from_relationship():
     assert len(results) == 1
     res = results[0]
     # In exact baseline, relationship matches are ignored
-    assert res.match_type == MatchType.MISSING.value
+    assert res.match_type == MatchType.NONE.value
     assert res.coverage_credit == 0.0
     assert res.result_status == MatchResultStatus.MISSING.value
     assert res.selected_student_skill_id is None
@@ -196,7 +197,7 @@ def test_06_inverse_relationship_direction_receives_no_credit():
     assert len(results) == 1
     res = results[0]
     # General skill does not satisfy specialized skill requirement
-    assert res.match_type == MatchType.MISSING.value
+    assert res.match_type == MatchType.NONE.value
     assert res.coverage_credit == 0.0
     assert res.result_status == MatchResultStatus.MISSING.value
 
@@ -322,7 +323,7 @@ def test_11_missing_student_skill_produces_missing_result():
 
     assert len(results) == 1
     res = results[0]
-    assert res.match_type == MatchType.MISSING.value
+    assert res.match_type == MatchType.NONE.value
     assert res.coverage_credit == 0.0
     assert res.result_status == MatchResultStatus.MISSING.value
     assert res.selected_student_skill_id is None
@@ -343,7 +344,7 @@ def test_12_unresolved_industry_requirement_produces_unassessed():
 
     assert len(results) == 1
     res = results[0]
-    assert res.match_type == MatchType.UNASSESSED.value
+    assert res.match_type == MatchType.NONE.value
     assert res.coverage_credit == 0.0
     assert res.result_status == MatchResultStatus.UNASSESSED.value
     assert res.selected_student_skill_id is None
@@ -533,7 +534,7 @@ def test_17_invalid_ids_malformed_relationships_and_invalid_coefficients():
 
     results = match_skills([req], [student_skill], relationships=[malformed_rel])
     assert len(results) == 1
-    assert results[0].match_type == MatchType.MISSING.value
+    assert results[0].match_type == MatchType.NONE.value
 
 
 def test_18_idempotent_and_deterministic_outputs():

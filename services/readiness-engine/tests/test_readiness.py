@@ -5,6 +5,7 @@ import pytest
 
 from app.algorithms.matching import RequirementInput, StudentSkillInput, match_skills
 from app.algorithms.readiness import (
+    RequirementAssessmentStatus,
     RequirementReadinessInput,
     ScoringStatus,
     calculate_readiness,
@@ -333,15 +334,17 @@ def test_15_missing_required_inputs():
             )
         )
 
-    with pytest.raises(ValueError, match="cannot be None"):
-        calculate_single_requirement_readiness(
-            RequirementReadinessInput(
-                requirement_id="REQ-2",
-                demand_weight=1.0,
-                required_proficiency=None,  # type: ignore[arg-type]
-                coverage_credit=1.0,
-            )
+    # In v1.2, nullable required_proficiency classifies the requirement as UNASSESSED
+    unassessed_res = calculate_single_requirement_readiness(
+        RequirementReadinessInput(
+            requirement_id="REQ-2",
+            demand_weight=1.0,
+            required_proficiency=None,
+            coverage_credit=1.0,
         )
+    )
+    assert unassessed_res.assessment_status == RequirementAssessmentStatus.UNASSESSED.value
+    assert unassessed_res.readiness_satisfaction == 0.0
 
     with pytest.raises(ValueError, match="cannot be None"):
         calculate_single_requirement_readiness(

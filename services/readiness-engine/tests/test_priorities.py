@@ -213,7 +213,7 @@ def test_04_zero_priority_and_fully_covered_skills():
             capability_coverage=1.0,
             capability_gap=0.0,
             assessment_status="ASSESSED",
-            gap_classification=GapClassification.COVERED.value,
+            gap_classification=GapClassification.MATCHED.value,
             demand_weight=1.0,
             evidence_confidence=1.0,
             is_actionable=False,
@@ -493,7 +493,7 @@ def test_09_c04_output_contract_exact_keys_and_casing():
     assert c04_payload["user_id"] == str(user_uuid)
     assert c04_payload["roleId"] == str(role_uuid)
     assert c04_payload["roleName"] == "Software Testing Intern"
-    assert c04_payload["readinessScore"] == 60.0
+    assert c04_payload["readinessScore"] == 0.6
 
     # Validate exact prioritySkills items
     assert len(c04_payload["prioritySkills"]) == 2
@@ -504,6 +504,7 @@ def test_09_c04_output_contract_exact_keys_and_casing():
         "priorityRank",
         "learningPriority",
         "gap",
+        "requiredProficiencyLevel",
     }
     assert set(first_skill.keys()) == expected_item_keys
     assert first_skill["skillId"] == "SK-000458"
