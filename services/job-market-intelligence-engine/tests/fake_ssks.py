@@ -1,8 +1,8 @@
 """A stand-in for the Shared Skill Knowledge Service, used as the SSKSClient's requests session. No network.
 
 It answers like SSKS does since its candidate entity pipeline (PRs #79–#82): /normalize/skills and /roles,
-/candidates/entities (201, or 409 with an error_code, or 422) and /candidates/entities/status. Tests play the
-SSKS admin with ``decide`` and ``forget``.
+/candidates/entities (201, or 409 with an error_code, or 422), /candidates/entities/status and
+GET /roles/{id}/domains. Tests play the SSKS admin with ``decide`` and ``forget``.
 """
 
 import json
@@ -24,6 +24,16 @@ ROLES = {
     "barista": ("MATCHED", "CANONICAL_NAME", "RL-000077", "Barista"),
     "software engineer": ("MATCHED", "CANONICAL_NAME", "RL-000030", "Software Engineer"),
 }
+# SSKS role id → its domains (SSKS links every role to one)
+ROLE_DOMAINS = {
+    "RL-000077": ["DOM-HOS"],
+    "RL-000030": ["DOM-IT"],
+    "RL-000018": ["DOM-HR"],
+    "RL-000016": ["DOM-HR"],
+    "RL-000002": ["DOM-HR"],
+    "RL-000035": ["DOM-HR"],
+    "RL-000010": ["DOM-BUS"],
+}
 
 
 class FakeResponse:
@@ -37,9 +47,11 @@ class FakeResponse:
 
 
 class FakeSSKS:
-    def __init__(self, skills=None, roles=None, down=False, key=None):
+    def __init__(self, skills=None, roles=None, down=False, key=None, domains=None):
         self.skills = SKILLS if skills is None else skills
         self.roles = ROLES if roles is None else roles
+        self.domains = dict(ROLE_DOMAINS if domains is None else domains)
+        self.refuse_domains = False  # an SSKS from before services could read role domains (401)
         self.down = down
         self.key = key  # set: refuse callers without this X-Internal-Service-Key (401)
         self.calls: list[tuple[str, dict]] = []
@@ -69,6 +81,24 @@ class FakeSSKS:
             return self._submit(json)
         if path == "/candidates/entities/status":
             return self._status(json["candidate_entity_ids"])
+        return FakeResponse(404, {"detail": "Not Found"})
+
+    def get(self, url, headers=None, timeout=None):
+        path = url.rsplit("/ssks", 1)[-1]
+        self.calls.append((path, None))
+        self.headers = headers or {}
+        if self.down:
+            raise requests.ConnectionError("refused")
+        if self.fail and path.startswith(self.fail_on):
+            return FakeResponse(self.fail.pop(0), {"detail": "Service temporarily unavailable"})
+        if self.refuse_domains or (self.key is not None and self.headers.get("X-Internal-Service-Key") != self.key):
+            return FakeResponse(401, {"detail": "Not authenticated"})
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "roles" and parts[2] == "domains":
+            if parts[1] not in self.domains:
+                return FakeResponse(404, {"detail": f"Role '{parts[1]}' not found"})
+            return FakeResponse(200, [{"domain_id": d, "name": d, "code": d[4:], "description": None,
+                                       "status": "ACTIVE"} for d in self.domains[parts[1]]])
         return FakeResponse(404, {"detail": "Not Found"})
 
     @staticmethod
@@ -140,6 +170,9 @@ class FakeSSKS:
     def forget(self, name, entity_type="SKILL"):
         cid, _ = self.candidate(name, entity_type)
         del self.candidates[cid]
+
+    def asked_domains(self):
+        return [p.split("/")[2] for p, body in self.calls if p.startswith("/roles/") and p.endswith("/domains")]
 
     def sent(self, path="/candidates/entities"):
         return [body for p, body in self.calls if p == path]

@@ -14,6 +14,8 @@ Rules:
   live job of a verified company is saved, its unknown role and skills are proposed to SSKS in the background
   (``after_vacancy_change``); when the ids change (a new candidate, or SSKS's decision, see
   app/processing/ssks_candidates.py) ``refresh_vacancy_profiles`` writes a new profile version.
+- domain_id: the SSKS domain of the job's role (GET /ssks/roles/{id}/domains), else the company sector's
+  (`ssks_domains` in config/sector_mapping.yaml; "Other" has none).
 - An application keeps a copy of what the student agreed to share (name, email, phone, education, note, CV).
   Withdrawing deletes it, CV included.
 """
@@ -32,7 +34,7 @@ from sqlalchemy import and_, delete, func, insert, select, update
 from sqlalchemy.engine import Connection, Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.collectors.config import load_settings
+from app.collectors.config import load_sector_domains, load_settings
 from app.companies.skills import EDUCATION_LABELS, EDUCATION_OPTIONS
 from app.database.companies import (
     application_cvs,
@@ -49,7 +51,7 @@ from app.database.contract import (
     role_profiles,
 )
 from app.database.candidates import ROLE, SKILL, Known, Mapping, resolve
-from app.database.role_profiles import lexicon_links
+from app.database.role_profiles import domain_of, lexicon_links
 from app.integrations.ssks import PENDING as NOT_LOOKED_UP
 from app.integrations.ssks import SSKSClient, SSKSMatch
 from app.processing.roles import RoleTaxonomy, base_role, is_vague
@@ -82,7 +84,8 @@ def today() -> date:
 
 # --- the skill list, the role taxonomy and SSKS skill ids (loaded once) -----------------------------
 
-_shared: dict = {"lexicon": None, "taxonomy": None, "ids": None, "matches": {}, "ids_at": 0.0, "client": None}
+_shared: dict = {"lexicon": None, "taxonomy": None, "ids": None, "matches": {}, "ids_at": 0.0, "client": None,
+                 "sector_domains": None}
 
 
 def lexicon() -> SkillLexicon:
@@ -106,6 +109,7 @@ def ssks() -> SSKSClient | None:
     if client is None or client.base_url != url.rstrip("/"):
         client = _shared["client"] = SSKSClient(url, timeout=SSKS_TIMEOUT, retries=0)
     client.reachable = None  # this process runs for days: ask again after SSKS was down
+    client.domains_refused = False
     return client
 
 
@@ -132,6 +136,14 @@ def role_mapping(name: str, known: Known, client: SSKSClient | None) -> tuple[Ma
     match = client.lookup_roles([name])[name] if client is not None and not by_hand else NOT_LOOKED_UP
     ids = [by_hand] if by_hand else [match.ssk_id] if match.counted else []
     return resolve(ids, known, ROLE, name), match
+
+
+def vacancy_domain(role: Mapping, sector: str | None, client: SSKSClient | None) -> str | None:
+    """A job's SSKS domain: its role's in SSKS, else its company's sector's (none for "Other")."""
+    if _shared["sector_domains"] is None:
+        _shared["sector_domains"] = load_sector_domains()
+    role_domains = client.role_domains([role.canonical_id]) if client is not None and role.canonical_id else {}
+    return domain_of(role.canonical_id, sector, role_domains, _shared["sector_domains"])
 
 
 def skill_mappings(names: list[str], known: Known, client: SSKSClient | None) -> dict[str, tuple[Mapping, SSKSMatch]]:
@@ -319,7 +331,8 @@ def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, 
         candidate_role_id=role.candidate_id, primary_observed_title=data.title, observed_titles=[data.title],
         mapping_status=role.status,
         profile_status="PUBLISHED" if published else "DRAFT", profile_version=f"v{len(versions) + 1}",
-        career_level=data.career_level, domain_id=None, sector=sector, job_posting_count=1, ads_with_text=1,
+        career_level=data.career_level, domain_id=vacancy_domain(role, sector, client), sector=sector,
+        job_posting_count=1, ads_with_text=1,
         observation_period_from=None, observation_period_to=None, published_at=now if published else None,
         created_at=now,
     ))
@@ -690,8 +703,8 @@ def propose_vacancy_candidates(engine: Engine, client: SSKSClient | None, now: d
 
 def refresh_vacancy_profiles(engine: Engine, now: datetime, client: SSKSClient | None = None,
                              vacancy_ids: list[uuid.UUID] | None = None) -> int:
-    """Write a new profile version for every job whose role or skill ids changed (a new SSKS candidate, or SSKS
-    approved or rejected one). Returns how many were written."""
+    """Write a new profile version for every job whose role or skill ids or domain changed (a new SSKS candidate,
+    SSKS approved or rejected one, or SSKS's domain of the role). Returns how many were written."""
     written = 0
     with engine.begin() as conn:
         known = Known.load(conn)
@@ -713,7 +726,7 @@ def refresh_vacancy_profiles(engine: Engine, now: datetime, client: SSKSClient |
             mappings = skill_mappings([s["name"] for s in skills], known, client)
             stored = _stored_ids(conn, profile_id)
             new = {name: (m.canonical_id, m.candidate_id) for name, (m, _) in mappings.items()}
-            if stored == ((role.canonical_id, role.candidate_id), new):
+            if stored == ((role.canonical_id, role.candidate_id, vacancy_domain(role, r.sector, client)), new):
                 continue
             conn.execute(update(company_vacancies).where(company_vacancies.c.vacancy_id == r.vacancy_id)
                          .values(role_id=role.canonical_id, candidate_role_id=role.candidate_id))
@@ -763,9 +776,9 @@ def _current_profile_ids(conn: Connection, vacancy_ids: list[uuid.UUID]) -> dict
 
 
 def _stored_ids(conn: Connection, profile_id: uuid.UUID) -> tuple:
-    p = conn.execute(select(role_profiles.c.role_id, role_profiles.c.candidate_role_id)
+    p = conn.execute(select(role_profiles.c.role_id, role_profiles.c.candidate_role_id, role_profiles.c.domain_id)
                      .where(role_profiles.c.profile_id == profile_id)).one()
     r = role_profile_requirements.c
     skills = {row.standard_name: (row.skill_id, row.candidate_skill_id) for row in conn.execute(
         select(r.standard_name, r.skill_id, r.candidate_skill_id).where(r.profile_id == profile_id))}
-    return (p.role_id, p.candidate_role_id), skills
+    return (p.role_id, p.candidate_role_id, p.domain_id), skills

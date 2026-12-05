@@ -53,7 +53,7 @@ job-market-intelligence-engine/
 │   ├── role_taxonomy.yaml   job titles → roles and seniority (editable)
 │   └── skills_lexicon.yaml  skills with their aliases (editable)
 ├── scripts/sync.sh          sync with a log file
-├── tests/                   251 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
+├── tests/                   263 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -147,6 +147,9 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
   SSKS is asked 3 times (1 s and 2 s apart) before C01 gives up for that run; a wrong or missing key (401/403)
   is not retried, and the log names the setting to fix.
 - Job roles are normalized too (`POST /ssks/normalize/roles`), without their seniority (see below).
+- Each SSKS role's domain (`GET /ssks/roles/{id}/domains`, `DOM-IT`, `DOM-HR`, `DOM-BUS` …) becomes the
+  profile's `domain_id` (cached like the lookups). SSKS has let services read it since 5 Dec 2026; an older SSKS
+  answers 401, and the profiles then get their sector's domain (see below).
 - Skills and roles SSKS doesn't know are proposed to it as candidates: see [SSKS candidates](#ssks-candidates).
 
 ### SSKS candidates
@@ -207,7 +210,15 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
 
 - Only roles with an SSKS role id or candidate id are published (the contract needs one): `ssks_role_id`
   in `config/role_taxonomy.yaml`, else SSKS's match of the role name, else an approved candidate (VERIFIED),
-  else a candidate waiting for review (CANDIDATE). Career level comes from the title's seniority.
+  else a candidate waiting for review (CANDIDATE). Career level comes from the title's seniority. SSKS can't
+  match taxonomy names like "Payroll" or "Network / Systems Administrator", so those have a hand-set id where
+  SSKS has a clear equivalent (14 roles on 5 Dec 2026).
+- One profile per SSKS role (or candidate) and career level: role names with the same id are one profile,
+  titled with the name of most of its ads.
+- `domain_id`: the role's domain in SSKS; for roles SSKS doesn't know yet (candidates), or when SSKS can't
+  say, the domain of the ads' main sector (`ssks_domains` in `config/sector_mapping.yaml`: IT → `DOM-IT`,
+  HR → `DOM-HR`, Management → `DOM-BUS`, Agriculture → `DOM-AGR`). Company jobs work the same way, with the
+  company's sector ("Other" has no domain). A new domain is a new version, like any other change.
 - `demand_weight` = ads asking for the skill ÷ ads with readable text for that role and level.
   Skills get an SSKS id from the lexicon, an exact/alias SSKS match or an approved candidate, else a
   candidate id (CANDIDATE); otherwise they are UNMAPPED. Proficiency is never invented.
@@ -219,7 +230,9 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
   content changes, and the previous published one becomes ARCHIVED.
 
 First run on Neon (24 Nov 2026): 11 published and 16 draft profiles for 10 roles, 581 requirements
-(229 with an SSKS skill id).
+(229 with an SSKS skill id). Checked on the same ads on 5 Dec 2026 against the live SSKS (nothing written):
+22 of 84 roles have an SSKS id (108 of 221 ads, was 91), and all 47 profiles get a domain from SSKS
+(`DOM-IT` 18, `DOM-HR` 15, `DOM-BUS` 14).
 
 ## Database (PostgreSQL)
 
@@ -275,7 +288,8 @@ pages are `/company/*`, `/admin/companies` and `/jobs` (tabs All jobs and My app
    in the description with the same lexicon as Market Pulse; the company marks each skill Required or Preferred.
    The skills are the vacancy's `VACANCY` role profile (`demand_weight` 1.0 Required, 0.5 Preferred), so C03
    can use it later. Each save writes a new profile version (v1, v2 …). The job's role and skills get SSKS ids
-   (or candidate ids) like the role profiles; a new version is written when they change.
+   (or candidate ids) and a `domain_id` like the role profiles; a new version is written when they change
+   (checked when the job is saved, after SSKS decides, and after each daily sync).
 3. An admin verifies the company (`/admin/companies`). A job is live when it is published, its company is
    verified and its closing date hasn't passed.
 4. A student applies: phone, education, an optional note, a PDF CV (up to 2 MB) and consent. The company sees

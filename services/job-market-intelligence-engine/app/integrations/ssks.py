@@ -15,6 +15,9 @@ answers services only when they send that key in the X-Internal-Service-Key head
   a new candidate, one already waiting for review, one already approved, or a name SSKS already knows.
 - ``candidate_statuses`` asks what happened to candidates (POST /ssks/candidates/entities/status, 500 ids
   per request): still pending, approved with a canonical SK-/RL- id, or rejected.
+- ``role_domains`` gives each SSKS role's domain id (GET /ssks/roles/{id}/domains; SSKS links every role to
+  one domain), cached like the lookups and asked again after ``recheck_days``. If SSKS refuses this read
+  (an SSKS from before services were allowed it), the roles get no domain and nothing else is affected.
 
 Errors: SSKSRefused when SSKS refuses C01 (401/403: the service key is missing or wrong), SSKSUnavailable
 when it can't be reached or answers with a server error (tried ``retries`` more times first, waiting
@@ -31,6 +34,7 @@ import json
 import logging
 import time
 import unicodedata
+from urllib.parse import quote
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -50,6 +54,7 @@ SERVICE_KEY_HEADER = "X-Internal-Service-Key"
 REFUSED = "SSKS refused C01 ({status}): set SKILLBRIDGE_SSKS_SERVICE_KEY to SSKS's INTERNAL_SERVICE_KEY"
 TEMPORARY = {429, 500, 502, 503, 504}  # worth trying again
 KINDS = {"skills": "/normalize/skills", "roles": "/normalize/roles"}
+CACHE_KINDS = (*KINDS, "role_domains")
 # SSKS's 409 answers to a candidate (error_code) → Submission.outcome
 CONFLICTS = {
     "PENDING_CANDIDATE_EXISTS": "pending",
@@ -147,6 +152,7 @@ class SSKSClient:
         self.retries = retries
         self.retry_wait = retry_wait
         self.reachable: bool | None = None  # None until SSKS was asked something
+        self.domains_refused = False  # SSKS refused to give C01 role domains (401/403) in this run
         self._cache: dict[str, dict[str, dict]] = self._load_cache()
 
     # --- normalization ---------------------------------------------------------------------------
@@ -242,16 +248,63 @@ class SSKSClient:
                 raise SSKSUnavailable(f"unexpected candidate status answer ({type(exc).__name__})") from exc
         return found, missing
 
+    # --- domains ---------------------------------------------------------------------------------
+
+    def role_domains(self, role_ids: Iterable[str]) -> dict[str, str | None]:
+        """The SSKS domain id of each SSKS role id, or None (a role SSKS doesn't know or links to no domain, or
+        SSKS couldn't be asked and never was before). Never raises."""
+        ids = list(dict.fromkeys(i for i in role_ids if i))
+        cache = self._cache.setdefault("role_domains", {})
+        to_ask = [i for i in ids if self._stale(cache.get(i))]
+        if to_ask and self.reachable is not False and not self.domains_refused:
+            checked_at = self.now()
+            try:
+                for role_id in to_ask:
+                    cache[role_id] = {"domain_id": self._ask_domain(role_id), "checked_at": checked_at}
+                self.reachable = True
+            except SSKSRefused as exc:
+                log.warning("%s. SSKS must let services read GET /roles/{id}/domains; until then role profiles "
+                            "get their sector's domain", exc)
+                self.domains_refused = True
+            except SSKSUnavailable as exc:
+                log.warning("SSKS not reachable (%s): role domains are asked again on the next run", exc)
+                self.reachable = False
+            self._save_cache()
+        return {i: cache[i]["domain_id"] if i in cache else None for i in ids}
+
+    def _stale(self, cached: dict | None) -> bool:
+        return cached is None or (
+            datetime.fromisoformat(self.now()) - datetime.fromisoformat(cached["checked_at"]) >= self.recheck)
+
+    def _ask_domain(self, role_id: str) -> str | None:
+        response = self._send("get", f"/roles/{quote(role_id, safe='')}/domains")
+        if response.status_code == 404:
+            return None
+        self._raise_for(response, "role domains")
+        try:
+            body = response.json()
+            domains = sorted(d["domain_id"] for d in body if d.get("status", "ACTIVE") == "ACTIVE")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SSKSUnavailable(f"unexpected role domains answer ({type(exc).__name__})") from exc
+        if len(domains) > 1:
+            log.info("SSKS role %s has %d domains (%s): %s is used", role_id, len(domains), ", ".join(domains),
+                     domains[0])
+        return domains[0] if domains else None
+
     # --- helpers ---------------------------------------------------------------------------------
 
     def _post(self, path: str, payload: dict):
-        """POST, trying again after a network error or a temporary server error."""
+        return self._send("post", path, payload)
+
+    def _send(self, method: str, path: str, payload: dict | None = None):
+        """GET or POST, trying again after a network error or a temporary server error."""
         headers = {SERVICE_KEY_HEADER: self.service_key} if self.service_key else {}
+        body = {"json": payload} if method == "post" else {}
         for attempt in range(self.retries + 1):
             last = attempt == self.retries
             try:
-                response = self.session.post(f"{self.base_url}{path}", json=payload, headers=headers,
-                                             timeout=self.timeout)
+                response = getattr(self.session, method)(f"{self.base_url}{path}", headers=headers,
+                                                         timeout=self.timeout, **body)
             except requests.RequestException as exc:
                 if last:
                     raise SSKSUnavailable(type(exc).__name__) from exc
@@ -272,8 +325,8 @@ class SSKSClient:
     def _load_cache(self) -> dict[str, dict[str, dict]]:
         if self.cache_path and self.cache_path.is_file():
             data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            return {kind: data.get(kind, {}) for kind in KINDS}
-        return {kind: {} for kind in KINDS}
+            return {kind: data.get(kind, {}) for kind in CACHE_KINDS}
+        return {kind: {} for kind in CACHE_KINDS}
 
     def _save_cache(self) -> None:
         if not self.cache_path or not self.persist_cache:

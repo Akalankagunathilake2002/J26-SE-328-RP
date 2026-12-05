@@ -8,11 +8,15 @@ role_profile_experience, role_profile_certifications and requirement_evidence. E
 after loading the ads.
 
 Rules (agreed in the contract unless marked "C01 choice"):
-- One ROLE profile per role and career level. A role is the taxonomy's name, or for other titles the title
-  without seniority, place and notes in brackets (`base_role`). Only roles with an SSKS id are published: the
-  contract needs a canonical or candidate role id. In order: `ssks_role_id` set by hand in
-  config/role_taxonomy.yaml, SSKS's match of the name (POST /normalize/roles), a candidate SSKS approved, or a
-  candidate waiting for review (mapping CANDIDATE, with SSKS's candidate id).
+- One ROLE profile per SSKS role and career level. A role name is the taxonomy's name, or for other titles
+  the title without seniority, place and notes in brackets (`base_role`). Its id, in order: `ssks_role_id` set
+  by hand in config/role_taxonomy.yaml, SSKS's match of the name (POST /normalize/roles), a candidate SSKS
+  approved, or a candidate waiting for review (mapping CANDIDATE, with SSKS's candidate id). Names with the
+  same id are one role (the profile is titled with the name of most of its ads). Roles without an id are not
+  published: the contract needs a canonical or candidate role id.
+- domain_id: the SSKS domain of the role (GET /ssks/roles/{id}/domains). For roles SSKS doesn't know yet
+  (candidates), or if SSKS can't say, the domain of the ads' main sector (`ssks_domains` in
+  config/sector_mapping.yaml, C01 choice).
 - Career level from the title's seniority (C01 choice): Trainee / Intern → INTERN, Assistant / Junior →
   JUNIOR, Executive / Officer → MID_LEVEL, Senior / Lead → SENIOR, Manager / Head → LEAD.
 - A skill's demand_weight = demand_frequency = ads asking for it ÷ ads with readable text, for that
@@ -48,7 +52,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Connection, Engine
 
 from app.collectors.base import utc_now
-from app.collectors.config import load_settings, load_sites
+from app.collectors.config import load_sector_domains, load_settings, load_sites
 from app.database.candidates import ROLE, SKILL, UNMAPPED, Known, Mapping, resolve, verified
 from app.database.contract import (
     metadata,
@@ -107,6 +111,7 @@ class PublishResult:
     skills_without_id: int = 0  # requirements written as UNMAPPED
     skills_as_candidates: int = 0  # requirements written with an SSKS candidate id
     candidate_roles: int = 0  # new versions written under an SSKS candidate role id
+    without_domain: int = 0  # new versions written without a domain_id
     candidates: Counter = field(default_factory=Counter)  # proposals sent to SSKS: outcome → count
 
 
@@ -118,7 +123,8 @@ class Profile:
     items: list[AnalysedAd]
     version: str
     skill_map: dict[str, Mapping]  # skill name → its SSKS id or candidate id
-    replaces: uuid.UUID | None = None  # the role's approved candidate id: profiles under it are archived
+    replaces: tuple[uuid.UUID, ...] = ()  # approved candidate ids of the role's names: profiles under them are archived
+    domain_id: str | None = None  # SSKS domain (DOM-…)
 
     @property
     def role_id(self) -> str | None:
@@ -131,6 +137,11 @@ class Profile:
     @property
     def with_text(self) -> list[AnalysedAd]:
         return [item for item in self.items if item.has_text]
+
+    @property
+    def sector(self) -> str | None:
+        sectors = Counter(s for item in self.items for s in item.ad.sectors)
+        return sectors.most_common(1)[0][0] if sectors else None
 
     def requirements(self) -> list[dict]:
         counts: Counter = Counter()
@@ -197,7 +208,7 @@ class Profile:
         return (len(self.items), len(self.with_text), reqs,
                 tuple(sorted((e["qualification_level"], e["job_ads_count"]) for e in education)),
                 tuple(sorted((c["certification_name"], c["job_ads_count"]) for c in certifications)),
-                tuple(sorted((self.experience() or {}).items())))
+                tuple(sorted((self.experience() or {}).items())), self.domain_id)
 
 
 def role_name(item: AnalysedAd) -> str:
@@ -241,28 +252,50 @@ def skill_mappings(analysed: list[AnalysedAd], lexicon_ids: dict[str, tuple[str,
     return mappings
 
 
+def domain_of(role_id: str | None, sector: str | None, role_domains: dict[str, str | None],
+              sector_domains: dict[str, str]) -> str | None:
+    """A profile's SSKS domain: its role's, else its sector's (roles SSKS doesn't know yet)."""
+    return (role_domains.get(role_id) if role_id else None) or sector_domains.get(sector or "")
+
+
 def build_profiles(
     analysed: list[AnalysedAd], taxonomy: RoleTaxonomy, version: str, lexicon_ids: dict[str, tuple[str, ...]],
     role_matches: dict[str, SSKSMatch] | None = None, known: Known | None = None,
+    role_domains: dict[str, str | None] | None = None, sector_domains: dict[str, str] | None = None,
+    mappings: dict[str, Mapping] | None = None,
 ) -> tuple[list[Profile], Counter]:
-    """One profile per (role with an SSKS id or candidate id, career level). Also the ads of roles without one."""
+    """One profile per (SSKS role id or candidate id, career level): role names with the same id are one role.
+    Also the ads of roles without one. ``role_domains``: SSKS role id → domain (SSKSClient.role_domains)."""
     known = known or Known(available=False)
+    role_domains = role_domains or {}
+    sector_domains = load_sector_domains() if sector_domains is None else sector_domains
     by_role = role_groups(analysed)
-    mappings = role_mappings(by_role, taxonomy, role_matches or {}, known)
+    if mappings is None:
+        mappings = role_mappings(by_role, taxonomy, role_matches or {}, known)
     skill_map = skill_mappings(analysed, lexicon_ids, known)
-    groups: dict[tuple[str, str], list[AnalysedAd]] = defaultdict(list)
+    groups: dict[tuple[str, str, str], list[AnalysedAd]] = defaultdict(list)
+    names: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
     unmapped: Counter = Counter()
     for role, items in by_role.items():
-        if mappings[role].status == UNMAPPED.status:
+        mapping = mappings[role]
+        if mapping.status == UNMAPPED.status:
             unmapped[role] += len(items)
             continue
+        role_key = mapping.canonical_id or str(mapping.candidate_id)
         for item in items:
-            groups[(role, CAREER_LEVEL.get(item.role.seniority, "MID_LEVEL"))].append(item)
-    profiles = [
-        Profile(role, mappings[role], level, items, version, skill_map,
-                known.approved_candidate(ROLE, role) if mappings[role].status == "VERIFIED" else None)
-        for (role, level), items in sorted(groups.items())
-    ]
+            key = (mapping.status, role_key, CAREER_LEVEL.get(item.role.seniority, "MID_LEVEL"))
+            groups[key].append(item)
+            names[key][role] += 1
+    profiles = []
+    for key, items in sorted(groups.items()):
+        role = min(names[key].items(), key=lambda pair: (-pair[1], pair[0]))[0]  # the name of most ads
+        mapping = mappings[role]
+        replaces = tuple(dict.fromkeys(
+            c for name in sorted(names[key]) if (c := known.approved_candidate(ROLE, name)) is not None
+        )) if mapping.status == "VERIFIED" else ()
+        profile = Profile(role, mapping, key[2], items, version, skill_map, replaces)
+        profile.domain_id = domain_of(mapping.canonical_id, profile.sector, role_domains, sector_domains)
+        profiles.append(profile)
     return profiles, unmapped
 
 
@@ -284,16 +317,18 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
                 .where(_same_role(profile), role_profiles.c.profile_status == "PUBLISHED")
                 .values(profile_status="ARCHIVED")
             ).rowcount
-        if profile.replaces is not None:  # the candidate was approved: its profiles give way to this one
+        if profile.replaces:  # the candidate was approved: its profiles give way to this one
             result.archived += conn.execute(
                 update(role_profiles)
-                .where(role_profiles.c.profile_type == "ROLE", role_profiles.c.candidate_role_id == profile.replaces,
+                .where(role_profiles.c.profile_type == "ROLE",
+                       role_profiles.c.candidate_role_id.in_(profile.replaces),
                        role_profiles.c.career_level == profile.career_level,
                        role_profiles.c.profile_status != "ARCHIVED")
                 .values(profile_status="ARCHIVED")
             ).rowcount
         _insert(conn, profile, version, status, now, result)
         result.candidate_roles += profile.mapping.status == "CANDIDATE"
+        result.without_domain += profile.domain_id is None
         if status == "PUBLISHED":
             result.published += 1
         else:
@@ -303,7 +338,6 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
 
 def _insert(conn: Connection, profile: Profile, version: str, status: str, now: datetime, result: PublishResult):
     items = profile.items
-    sectors = Counter(s for item in items for s in item.ad.sectors)
     dates = sorted(d for item in items if (d := _date(item.ad.collected_at)))
     profile_id = uuid.uuid4()
     conn.execute(role_profiles.insert().values(
@@ -311,8 +345,7 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
         candidate_role_id=profile.candidate_role_id, primary_observed_title=profile.role,
         observed_titles=sorted({item.ad.job_title for item in items if item.ad.job_title})[:50],
         mapping_status=profile.mapping.status, profile_status=status, profile_version=version,
-        career_level=profile.career_level, domain_id=None,
-        sector=sectors.most_common(1)[0][0] if sectors else None,
+        career_level=profile.career_level, domain_id=profile.domain_id, sector=profile.sector,
         job_posting_count=len(items), ads_with_text=len(profile.with_text),
         observation_period_from=dates[0] if dates else None, observation_period_to=dates[-1] if dates else None,
         published_at=now if status == "PUBLISHED" else None, created_at=now,
@@ -347,7 +380,8 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
 
 
 def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
-    p = conn.execute(select(role_profiles.c.job_posting_count, role_profiles.c.ads_with_text)
+    p = conn.execute(select(role_profiles.c.job_posting_count, role_profiles.c.ads_with_text,
+                            role_profiles.c.domain_id)
                      .where(role_profiles.c.profile_id == profile_id)).one()
     r = role_profile_requirements.c
     reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id, r.candidate_skill_id)
@@ -363,7 +397,7 @@ def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
     exp = conn.execute(select(x.job_ads_count, x.minimum_years).where(x.profile_id == profile_id)).first()
     experience = tuple(sorted({"job_ads_count": exp.job_ads_count, "minimum_years": float(exp.minimum_years)}.items())) if exp else ()
     return (p.job_posting_count, p.ads_with_text, reqs, tuple(map(tuple, education)),
-            tuple(map(tuple, certifications)), experience)
+            tuple(map(tuple, certifications)), experience, p.domain_id)
 
 
 def _free_version(conn: Connection, profile: Profile) -> str:
@@ -469,8 +503,11 @@ def publish_role_profiles(
         sent = submit_proposals(engine, client, ad_proposals(inputs, taxonomy, lexicon, known, min_ads), known, now)
         if sent:
             known = Known.load_from(engine)
+    mappings = role_mappings(inputs.groups, taxonomy, inputs.role_matches, known)
+    role_ids = sorted({m.canonical_id for m in mappings.values() if m.canonical_id})
+    domains = client.role_domains(role_ids) if client is not None else {}
     profiles, unmapped = build_profiles(inputs.analysed, taxonomy, inputs.version, inputs.lexicon_ids,
-                                        inputs.role_matches, known)
+                                        inputs.role_matches, known, domains, mappings=mappings)
     with engine.begin() as conn:
         result = publish(conn, profiles, now)
     result.unmapped_roles = unmapped
@@ -482,7 +519,8 @@ def summary(result: PublishResult) -> str:
     skipped = sum(result.unmapped_roles.values())
     sent = ", ".join(f"{n} {outcome}" for outcome, n in sorted(result.candidates.items()))
     return (f"role profiles: {result.published} published, {result.drafts} draft, {result.unchanged} unchanged, "
-            f"{result.archived} archived ({result.candidate_roles} new under an SSKS candidate role id); "
+            f"{result.archived} archived ({result.candidate_roles} new under an SSKS candidate role id, "
+            f"{result.without_domain} without a domain); "
             f"{result.requirements} requirements written ({result.skills_without_id} without an SSKS skill id, "
             f"{result.skills_as_candidates} with a candidate id); {skipped} ads of "
             f"{len(result.unmapped_roles)} roles skipped (no SSKS role id)"

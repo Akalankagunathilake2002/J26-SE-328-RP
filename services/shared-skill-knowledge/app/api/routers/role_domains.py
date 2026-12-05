@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, status
 from app.api.dependencies import (
     get_domain_association_service,
     require_admin,
-    require_authenticated_user,
+    require_authenticated_user_or_service,
 )
 from app.schemas.core import DomainOut
 from app.schemas.relationships import RoleDomainAssociationOut
@@ -20,7 +20,8 @@ router = APIRouter(prefix="/roles", tags=["roles", "domains"])
 async def list_role_domains(
     role_id: str,
     service: DomainAssociationService = Depends(get_domain_association_service),
-    _=Depends(require_authenticated_user),
+    # Read-only, so internal services may call it too: C01 fills role_profiles.domain_id from it.
+    _=Depends(require_authenticated_user_or_service),
 ):
     return await service.list_role_domains(role_id)
 
