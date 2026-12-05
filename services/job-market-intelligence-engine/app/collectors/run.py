@@ -31,6 +31,7 @@ import sys
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.collectors.base import BaseCollector, CollectResult, SyncResult, utc_now
@@ -203,18 +204,33 @@ def load_database(url: str, storage: Storage, sites: list[str]) -> bool:
 
 
 def publish_profiles(settings, storage: Storage, sites: list[str]) -> None:
-    """Publish the role profiles C03 reads (app/database/role_profiles.py). Never fatal."""
+    """Publish the role profiles C03 reads (app/database/role_profiles.py), then bring the company jobs'
+    profiles up to date with SSKS (new ids or domains: app/companies/store.py). Never fatal."""
     try:
         from sqlalchemy.exc import SQLAlchemyError
 
+        from app.companies import store
         from app.database.loader import connect
         from app.database.role_profiles import publish_role_profiles, summary
-
-        result = publish_role_profiles(connect(settings.database_url), sites, settings.ssks_url, storage.processed_dir)
-    except (SQLAlchemyError, ImportError) as exc:
+        from app.integrations.ssks import SSKSClient
+    except ImportError as exc:
+        log.error("role profiles not published (%s); the next run tries again", type(exc).__name__)
+        return
+    engine = connect(settings.database_url)
+    client = SSKSClient(settings.ssks_url, cache_path=storage.processed_dir / "ssks_cache.json") if settings.ssks_url else None
+    try:
+        result = publish_role_profiles(engine, sites, client=client)
+    except SQLAlchemyError as exc:
         log.error("role profiles not published (%s); the next run tries again", type(exc).__name__)
         return
     log.info(summary(result))
+    try:
+        written = store.refresh_vacancy_profiles(engine, datetime.now(timezone.utc), client)
+    except SQLAlchemyError as exc:
+        log.warning("company job profiles not checked (%s); the next run tries again", type(exc).__name__)
+        return
+    if written:
+        log.info("company job profiles: %d new versions (new SSKS ids or domains)", written)
 
 
 def log_result(site: str, result: CollectResult) -> None:

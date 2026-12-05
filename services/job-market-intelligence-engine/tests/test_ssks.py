@@ -342,3 +342,60 @@ def test_refusals_are_not_tried_again(tmp_path):
     with pytest.raises(SSKSRefused):
         c.candidate_statuses(["00000000-0000-0000-0000-000000000001"])
     assert len(ssks.calls) == 1
+
+
+# --- role domains -----------------------------------------------------------------------------------
+
+
+def test_role_domains_are_asked_once_and_cached(tmp_path):
+    ssks = FakeSSKS(key="k" * 40)
+    c = SSKSClient("http://ssks.test/ssks", cache_path=tmp_path / "ssks_cache.json", session=ssks,
+                   service_key="k" * 40, now=lambda: "2026-12-05T10:00:00+00:00", retry_wait=0)
+
+    assert c.role_domains(["RL-000030", "RL-000016", "RL-999999", None]) == {
+        "RL-000030": "DOM-IT", "RL-000016": "DOM-HR", "RL-999999": None}  # SSKS doesn't know RL-999999 (404)
+    assert ssks.asked_domains() == ["RL-000030", "RL-000016", "RL-999999"]
+    assert ssks.headers["X-Internal-Service-Key"] == "k" * 40
+
+    again = SSKSClient("http://ssks.test/ssks", cache_path=tmp_path / "ssks_cache.json", session=ssks,
+                       service_key="k" * 40, now=lambda: "2026-12-06T10:00:00+00:00", retry_wait=0)
+    assert again.role_domains(["RL-000030"]) == {"RL-000030": "DOM-IT"}
+    assert len(ssks.asked_domains()) == 3  # from the cache file
+    assert json.loads((tmp_path / "ssks_cache.json").read_text())["role_domains"]["RL-000030"]["domain_id"] == "DOM-IT"
+
+
+def test_role_domains_are_checked_again_after_a_week(tmp_path):
+    ssks = FakeSSKS()
+    client(tmp_path, ssks, now="2026-12-01T10:00:00+00:00").role_domains(["RL-000030"])
+    ssks.domains["RL-000030"] = ["DOM-BUS"]  # an SSKS admin moved the role
+    assert client(tmp_path, ssks, now="2026-12-05T10:00:00+00:00").role_domains(["RL-000030"]) == {"RL-000030": "DOM-IT"}
+    assert client(tmp_path, ssks, now="2026-12-08T10:00:00+00:00").role_domains(["RL-000030"]) == {"RL-000030": "DOM-BUS"}
+
+
+def test_a_role_with_several_domains_gets_the_first(tmp_path):
+    ssks = FakeSSKS(domains={"RL-000001": ["DOM-IT", "DOM-BUS"]})
+    assert client(tmp_path, ssks).role_domains(["RL-000001"]) == {"RL-000001": "DOM-BUS"}
+
+
+def test_refused_role_domains_leave_everything_else_working(tmp_path, caplog):
+    """An SSKS from before services could read role domains answers 401: no domain, but C01 carries on."""
+    ssks = FakeSSKS()
+    ssks.refuse_domains = True
+    c = client(tmp_path, ssks)
+    with caplog.at_level("WARNING"):
+        assert c.role_domains(["RL-000030", "RL-000016"]) == {"RL-000030": None, "RL-000016": None}
+    assert "GET /roles/{id}/domains" in caplog.text
+    assert c.domains_refused and c.reachable is not False
+    assert len(ssks.asked_domains()) == 1  # not every role: SSKS said no
+    c.role_domains(["RL-000010"])
+    assert len(ssks.asked_domains()) == 1  # not again in this run
+    assert c.lookup_roles(["Barista"])["Barista"].ssk_id == "RL-000077"  # lookups still work
+
+
+def test_ssks_down_keeps_the_domains_it_gave_before(tmp_path):
+    ssks = FakeSSKS()
+    client(tmp_path, ssks, now="2026-12-01T10:00:00+00:00").role_domains(["RL-000030"])
+    ssks.down = True
+    later = client(tmp_path, ssks, now="2026-12-20T10:00:00+00:00")
+    assert later.role_domains(["RL-000030", "RL-000016"]) == {"RL-000030": "DOM-IT", "RL-000016": None}
+    assert later.reachable is False

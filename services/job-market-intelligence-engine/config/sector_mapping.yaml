@@ -5,6 +5,15 @@
 
 sectors: [IT, HR, Management, Agriculture]
 
+# Each sector's domain in the Shared Skill Knowledge Service (GET /ssks/domains). A role profile's domain_id
+# is its role's domain in SSKS; this is only the fallback, for roles SSKS doesn't know yet (candidates) and
+# company jobs without an SSKS role. A company's "Other" sector has no domain.
+ssks_domains:
+  IT: DOM-IT
+  HR: DOM-HR
+  Management: DOM-BUS
+  Agriculture: DOM-AGR
+
 sites:
   topjobs:
     enabled: true

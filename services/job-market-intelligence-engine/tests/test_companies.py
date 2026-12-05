@@ -439,3 +439,35 @@ def test_saving_a_job_never_waits_for_a_broken_ssks(client, db, ssks):
 
     ssks.down = False  # the hourly reconciliation catches up
     assert store.propose_vacancy_candidates(db, store.ssks(), store.utc_now()) == {"created": 3}
+
+
+def test_a_jobs_domain_is_its_roles_in_ssks_else_its_companys_sector(client, db, ssks):
+    barista = company_with_job(client, title="Senior Barista")  # an IT company, but SSKS puts baristas elsewhere
+    growth = client.post("/jobs/company/vacancies", json=job(**GROWTH), headers=as_("hr")).json()["vacancy_id"]
+
+    assert current_profile(db, barista)[0].domain_id == "DOM-HOS"  # the role's domain in SSKS
+    profile, _, _ = current_profile(db, growth)
+    assert (profile.mapping_status, profile.domain_id) == ("CANDIDATE", "DOM-IT")  # SSKS doesn't know the role yet
+
+    client.patch("/jobs/company", json={"sector": "Other"}, headers=as_("hr"))  # "Other" has no domain
+    assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 1  # only the candidate role's job
+    assert current_profile(db, growth)[0].domain_id is None
+    assert current_profile(db, barista)[0].domain_id == "DOM-HOS"
+
+
+def test_job_profiles_written_before_domains_get_one(client, db, ssks):
+    vacancy_id = company_with_job(client, title="Senior Barista")
+    with db.begin() as conn:  # as written before C01 filled domain_id
+        conn.execute(role_profiles.update().where(role_profiles.c.vacancy_id == uuid.UUID(vacancy_id))
+                     .values(domain_id=None))
+
+    assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 1
+    profile, _, _ = current_profile(db, vacancy_id)
+    assert (profile.domain_id, profile.role_id) == ("DOM-HOS", "RL-000077")
+    assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 0
+
+
+def test_without_ssks_a_job_gets_its_sectors_domain(client, db):
+    vacancy_id = company_with_job(client, title="Senior Software Engineer")  # SKILLBRIDGE_SSKS_URL is empty
+    profile, _, _ = current_profile(db, vacancy_id)
+    assert (profile.role_id, profile.domain_id) == ("RL-000030", "DOM-IT")  # hand-set role id, sector's domain

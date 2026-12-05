@@ -280,6 +280,7 @@ Automated internal services (such as C01 and C02) authenticate without impersona
   - `POST /ssks/normalize/skills`
   - `POST /ssks/normalize/roles`
   - `POST /ssks/candidates/entities`
+  - `GET /ssks/roles/{role_id}/domains` (read-only; C01 fills its role profiles' `domain_id` from it)
 - **Denied:** Candidate review, candidate queues, merge-as-alias, canonical CRUD/retire, alias verification, embeddings, and all administrative operations.
 
 Example request from C01/C02:
@@ -295,7 +296,7 @@ Content-Type: application/json
 
 Important boundaries:
 
-- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or (for normalization and candidate entity submission only) a valid `X-Internal-Service-Key`.
+- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or (for normalization, candidate entity submission and reading a role's domains only) a valid `X-Internal-Service-Key`.
 - **Consumer Cache Synchronization (C03):** SSKS exports immutable, version-fingerprinted snapshots (`vYYYYMMDD-{hash}`) on demand. The Readiness Engine (C03) maintains an independent local cache in PostgreSQL. Automatic cache push/invalidation (e.g. webhooks or event bus) is not currently implemented; C03 must synchronize via periodic snapshot validation (`/ssks/snapshots/validate`) or manual snapshot import scripts.
 - **Test Suite Environment:** The automated test suite executes on SQLite + aiosqlite for fast, isolated verification. Live PostgreSQL schema migrations are managed via idempotent SQL migrations in `migrations/003_refine_and_verify_candidate_relationships.sql` and `app/db/session.py`.
 - **Snapshot Scope:** The snapshot schema exports canonical skills, verified aliases, active domains, and verified canonical relationships. Role snapshots are not currently included in the snapshot export schema.

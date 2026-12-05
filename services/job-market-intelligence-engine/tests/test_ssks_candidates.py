@@ -31,7 +31,7 @@ LATER = datetime(2026, 12, 3, 7, 0, tzinfo=timezone.utc)
 ADS = [  # (job id, title, status)
     ("1", "HR Executive", "active"), ("2", "HR Executive", "active"), ("3", "HR Executive", "active"),
     ("4", "Senior HR Executive", "active"),
-    ("5", "Payroll Officer", "active"),  # Payroll: one ad, no SSKS role id → not proposed
+    ("5", "Payroll Officer", "active"),  # Payroll: SSKS role id set by hand in the taxonomy → not proposed
     ("6", "HR Executive", EXPIRED),
     ("7", "Office Assistant - Colombo", "active"), ("8", "Senior Office Assistant", "active"),  # → "Office Assistant"
     ("9", "Barista", "active"), ("10", "Barista (Female)", "active"),  # SSKS knows "Barista": RL-000077
@@ -113,7 +113,7 @@ def test_unknown_skills_and_roles_in_two_ads_are_proposed(engine, client, ssks):
         ("SKILL", "Communication"), ("SKILL", "English"), ("SKILL", "HR administration & records"),
         ("SKILL", "Human resource management (HRM)"), ("SKILL", "Labour law & statutory compliance"),
         ("SKILL", "Payroll"), ("ROLE", "Office Assistant"),
-    }  # not Microsoft Excel (SSKS knows it), not the degree (a qualification), not Payroll the role (one ad)
+    }  # not Microsoft Excel (SSKS knows it), not the degree (a qualification), not Payroll the role (its id is set by hand)
     assert result.candidates == {"created": 7}
     assert {r.status for r in candidates(engine).values()} == {"PENDING"}
 

@@ -5,8 +5,10 @@
 # Patterns are case-insensitive regular expressions searched in the job title.
 # The first matching role wins, so list specific roles before general ones.
 # `sectors` (optional) limits a role to ads from those sectors.
-# `ssks_role_id` (optional) is the role's canonical id in the Shared Skill Knowledge Service. Only roles
-# with one are published to C03 as role profiles (app/database/role_profiles.py); the contract needs it.
+# `ssks_role_id` (optional) is the role's canonical id in the Shared Skill Knowledge Service, set by hand
+# where SSKS has a clear equivalent (SSKS can't match names like "A / B"). Without it C01 asks SSKS
+# (POST /normalize/roles) and otherwise proposes the role to SSKS as a candidate; roles with neither id are
+# not published to C03 (app/database/role_profiles.py). The role's domain_id comes from SSKS too.
 # Titles that match no role keep their own (cleaned) title and are marked as unmapped in the
 # skill profile, so this list can be extended.
 
@@ -21,8 +23,10 @@ roles:
     ssks_role_id: RL-000002  # SSKS: recruitment consultant
     patterns: ['recruit', 'talent acquisition', 'head ?hunt', 'sourcing specialist']
   - role: Payroll
+    ssks_role_id: RL-000054  # SSKS: Payroll Specialist
     patterns: ['payroll']
   - role: Training & Development
+    ssks_role_id: RL-000081  # SSKS: Learning and Development Officer
     patterns: ['\btraining\b', 'learning (and|&) development', '\bl ?& ?d\b']
   - role: HR Assistant
     ssks_role_id: RL-000035  # SSKS: Human Resources Assistants, Except Payroll and Timekeeping
@@ -51,6 +55,7 @@ roles:
     sectors: [IT]
     patterns: ['\bui\b', '\bux\b', 'designer', 'graphic']
   - role: Network / Systems Administrator
+    ssks_role_id: RL-000042  # SSKS: System Administrator
     sectors: [IT]
     patterns: ['network', 'system(s)? (administrator|admin|engineer)', 'it support', 'help ?desk', 'technical support', 'infrastructure']
   - role: Software Engineer / Developer
@@ -77,6 +82,7 @@ roles:
     sectors: [Management]
     patterns: ['operations?']
   - role: Business Development / Sales Manager
+    ssks_role_id: RL-000059  # SSKS: Business Development Manager
     sectors: [Management]
     patterns: ['business development', '\bsales\b', 'key account']
   - role: Finance / Accounting

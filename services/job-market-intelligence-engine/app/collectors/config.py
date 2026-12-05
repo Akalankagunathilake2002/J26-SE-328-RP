@@ -111,6 +111,11 @@ def load_sectors(path: Path = DEFAULT_MAPPING) -> list[str]:
     return list(yaml.safe_load(path.read_text(encoding="utf-8"))["sectors"])
 
 
+def load_sector_domains(path: Path = DEFAULT_MAPPING) -> dict[str, str]:
+    """Sector → SSKS domain id: the fallback domain of roles SSKS doesn't know yet."""
+    return dict(yaml.safe_load(path.read_text(encoding="utf-8")).get("ssks_domains") or {})
+
+
 def load_agriculture_keywords(path: Path = DEFAULT_MAPPING) -> list[str]:
     return list(yaml.safe_load(path.read_text(encoding="utf-8"))["agriculture_keywords"])
 
