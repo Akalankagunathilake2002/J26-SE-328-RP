@@ -1,5 +1,7 @@
+from sqlalchemy import MetaData
 from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
-    pass
+    # Bind all C03 ORM tables to the C03-owned readiness schema.
+    metadata = MetaData(schema="readiness")

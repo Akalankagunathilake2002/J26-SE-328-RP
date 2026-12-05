@@ -1,6 +1,5 @@
 from app.db.base import Base
 from app.db.session import (
-    create_tables,
     dispose_engine,
     get_engine,
     get_session,
@@ -9,7 +8,6 @@ from app.db.session import (
 
 __all__ = [
     "Base",
-    "create_tables",
     "dispose_engine",
     "get_engine",
     "get_session",

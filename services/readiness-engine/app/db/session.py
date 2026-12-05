@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -81,20 +80,6 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with get_sessionmaker()() as session:
         yield session
-
-
-async def create_tables(engine: AsyncEngine | None = None) -> None:
-    # Registers models on metadata before creating tables
-    import app.models  # noqa: F401
-
-    target_engine = engine or get_engine()
-    async with target_engine.begin() as connection:
-        if connection.dialect.name == "postgresql":
-            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-            await connection.execute(
-                text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp";')
-            )
-        await connection.run_sync(Base.metadata.create_all)
 
 
 async def dispose_engine() -> None:
