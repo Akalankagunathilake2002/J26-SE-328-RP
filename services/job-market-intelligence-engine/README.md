@@ -15,7 +15,7 @@ more job roles in the role taxonomy. See [Progress](#progress).
 | Site | Collected? | Why |
 |---|---|---|
 | topjobs.lk | Yes | No robots.txt restrictions and no scraping clause in its terms. Ads are mostly flyer images (OCR). |
-| itpro.lk | Yes | IT job board. Read through the RSS feeds it publishes; robots.txt allows them (10 s between requests) and its terms have no clause against it. Full-text ads, no OCR. No HR or Agriculture categories. |
+| itpro.lk | Yes | IT job board. Read through the RSS feeds it publishes; robots.txt allows them (10 s between requests) and its terms have no clause against it. Full-text ads, no OCR. No HR or Agriculture categories. **Since December 2026 its robots.txt disallows every feed, so nothing new is collected** (checked on 5 Dec 2026); its stored ads expire 30 days after they were last seen. |
 | xpress.jobs | No | Its terms prohibit scraping |
 | ikman.lk | No | Its terms forbid storing content without written permission |
 | jobeka.lk | No | Its terms allow only "personal, non-commercial transitory viewing" and forbid copying |
@@ -53,7 +53,7 @@ job-market-intelligence-engine/
 │   ├── role_taxonomy.yaml   job titles → roles and seniority (editable)
 │   └── skills_lexicon.yaml  skills with their aliases (editable)
 ├── scripts/sync.sh          sync with a log file
-├── tests/                   263 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
+├── tests/                   279 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -84,7 +84,9 @@ python -m app.collectors.schedule --status                           # the last 
 from every site's stored ads.
 
 A sync (`scripts/sync.sh`, or `run --sync`) marks every stored ad **active**, **expired**
-(closing date passed) or **removed** (taken down early), and downloads new ads only. An ad counts
+(closing date passed, or not seen on the site for 30 days) or **removed** (taken down early), and
+downloads new ads only. The 30 days cover ads without a closing date on a site that can no longer be
+checked (itpro.lk since December 2026); an ad seen again is active again. An ad counts
 as removed only if it is missing from both its listing and the site's own list of live ads:
 - **topjobs.lk:** the homepage, which lists every live ad posted directly by an employer. Ads posted
   through recruitment agencies are not on it, so they are never marked removed; they expire at
@@ -136,7 +138,7 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
 | `SKILLBRIDGE_SSKS_URL` | the Shared Skill Knowledge Service, e.g. `http://localhost:8080/ssks`. Not set: no SSKS IDs. |
 | `SKILLBRIDGE_SSKS_SERVICE_KEY` | SSKS's internal service key (its `INTERNAL_SERVICE_KEY`), sent as `X-Internal-Service-Key`. SSKS refuses services without it (401), so skills then get no SSKS IDs. In Docker it comes from `SSKS_INTERNAL_SERVICE_KEY` in `infrastructure/.env` (any random value of 32+ characters; the Neon override gives the same value to SSKS and C01). |
 | `SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES` | `true` (default) or `false`: whether C01 proposes the skills and roles SSKS doesn't know as candidates (see [SSKS candidates](#ssks-candidates)). In Docker: `C01_SSKS_SUBMIT_CANDIDATES` in `infrastructure/.env`. |
-| `SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS` | a skill or role from the ads is proposed once it is in this many active ads (default 2) |
+| `SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS` | a skill or role from the ads is proposed once it is in this many ads of the last 90 days (default 2) |
 
 - With SSKS, every skill mention is normalized (`POST /ssks/normalize/skills`, cached in
   `processed/ssks_cache.json`) and stored with its raw text, SSKS ID and match type (exact, alias,
@@ -160,7 +162,7 @@ admins decide. The code is `app/processing/ssks_candidates.py` (the rules are at
 (`infrastructure/neon/migrations/2026-12-03-c01-ssks-candidates.sql`).
 
 - **What is proposed** (after each sync, before the role profiles are published): lexicon skills (not
-  qualifications) without an SSKS id, and job roles without one, each in at least 2 active ads; and the unknown
+  qualifications) without an SSKS id, and job roles without one, each in at least 2 ads of the last 90 days; and the unknown
   role and skills of every live job of a verified company (right after it is saved or the company is verified,
   in the background). Vague roles that only name a level ("Executive", "Assistant Manager") are never proposed.
   A role is the taxonomy's name, or the title without seniority, a place or team after " - " and notes in
@@ -226,8 +228,16 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
   profiles written under a role's candidate id are archived.
 - Degrees go to education (`SLQF_1`…`SLQF_12`), professional qualifications and licences to
   certifications, "2–3 years" to experience (median of the minimums).
+- A profile counts every ad seen on its site in the last 90 days, still open or closed since: an ad that
+  closed last week still shows what employers ask for, and profiles don't jump with every ad that closes.
+  An ad leaves the profiles 90 days after it was last seen. (Market Pulse still shows only open ads.)
 - Fewer than 3 readable ads: DRAFT. Versions are immutable; a new one is written only when the
   content changes, and the previous published one becomes ARCHIVED.
+- Only the newest version of a role and level that still has ads in the 90 days stays current; all other
+  ROLE profiles are ARCHIVED, drafts too. So a role with fewer than 3 ads (or none) in the last 90 days has
+  no PUBLISHED profile, and C03 never reads one built from old ads. This is skipped in a run where
+  SSKS didn't answer every role name (or the candidate table couldn't be read), so that roles don't
+  disappear for one run because SSKS was down.
 
 First run on Neon (24 Nov 2026): 11 published and 16 draft profiles for 10 roles, 581 requirements
 (229 with an SSKS skill id). Checked on the same ads on 5 Dec 2026 against the live SSKS (nothing written):
@@ -345,7 +355,8 @@ By sector: IT 73, HR 50, Management 69, Agriculture 35 (an ad can be in more tha
 ### Known limitations
 
 - Only two sites can be collected (see [Sources](#sources)), and itpro.lk has IT and Management
-  ads only, so HR and Agriculture come from topjobs.lk alone.
+  ads only, so HR and Agriculture come from topjobs.lk alone. Since December 2026 itpro.lk's
+  robots.txt disallows its feeds, so topjobs.lk is the only source of new ads.
 - Almost every topjobs ad is a flyer image, so skills depend on OCR. Badly designed or garbled
   flyers give fewer or wrong skills, and only English text is read.
 - Skills are found by matching the skill list, so a skill missing from

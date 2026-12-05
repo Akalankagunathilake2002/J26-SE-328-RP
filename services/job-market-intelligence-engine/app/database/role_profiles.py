@@ -2,7 +2,8 @@
 
     python -m app.database.role_profiles      # needs SKILLBRIDGE_DATABASE_URL (and SKILLBRIDGE_SSKS_URL for skill ids)
 
-Reads the active ads from the database (the loader fills it) and writes the C01 → C03 contract tables of
+Reads the ads of the last WINDOW_DAYS (90) days from the database (the loader fills it) and writes the
+C01 → C03 contract tables of
 Skillaro_DB_Contract_v2: role_profiles, role_profile_requirements, role_profile_education,
 role_profile_experience, role_profile_certifications and requirement_evidence. Every sync run does this
 after loading the ads.
@@ -30,9 +31,16 @@ Rules (agreed in the contract unless marked "C01 choice"):
 - Qualifications are not skills: degrees go to role_profile_education (SLQF levels, C01 choice of codes
   SLQF_1…SLQF_12), professional qualifications and licences to role_profile_certifications.
 - Experience: the minimum years each ad states ("2–3 years" → 2); the profile keeps their median.
+- The ads of a profile: every ad seen on its site in the last WINDOW_DAYS (90) days, still open or closed
+  since (C01 choice). An ad that closed last week still shows what employers ask for, and profiles don't
+  jump with every ad that closes. An ad leaves the profiles 90 days after it was last seen.
 - Profiles from fewer than MIN_ADS_WITH_TEXT readable ads are DRAFT, so C03 can ignore them.
 - Versions never change once written (profile_version = the date of the newest sync). A new version is
   only written when the profile's content changed; the previous published version is then ARCHIVED.
+- Only the newest version of a role and level that still has ads in the window stays current; every other
+  ROLE profile is ARCHIVED, drafts too (C01 choice). So a role with fewer than MIN_ADS_WITH_TEXT ads in the
+  last 90 days, or none, has no PUBLISHED profile, and C03 never reads one built from old ads. This is done only when SSKS answered every role name and the candidate table could be read: otherwise
+  roles would lose their id for one run only, and their profiles would disappear until the next.
 """
 
 from __future__ import annotations
@@ -46,7 +54,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import Connection, Engine
@@ -73,6 +81,7 @@ from app.processing.ssks_candidates import role_proposals, skill_proposals, subm
 log = logging.getLogger(__name__)
 
 MIN_ADS_WITH_TEXT = 3  # fewer readable ads: the profile is DRAFT
+WINDOW_DAYS = 90  # a profile counts the ads seen on their site in this many days before publishing
 EVIDENCE_PER_REQUIREMENT = 5  # ads kept as evidence for each requirement
 
 CAREER_LEVEL = {
@@ -112,6 +121,8 @@ class PublishResult:
     skills_as_candidates: int = 0  # requirements written with an SSKS candidate id
     candidate_roles: int = 0  # new versions written under an SSKS candidate role id
     without_domain: int = 0  # new versions written without a domain_id
+    retired_published: int = 0  # PUBLISHED profiles archived: their role and level has too few ads in the window
+    nothing_retired: bool = False  # SSKS didn't answer every role name: old profiles were kept
     candidates: Counter = field(default_factory=Counter)  # proposals sent to SSKS: outcome → count
 
 
@@ -299,8 +310,11 @@ def build_profiles(
     return profiles, unmapped
 
 
-def publish(conn: Connection, profiles: list[Profile], now: datetime) -> PublishResult:
+def publish(conn: Connection, profiles: list[Profile], now: datetime, retire: bool = False) -> PublishResult:
+    """Write a new version of each changed profile. ``retire``: then archive every other ROLE profile (see
+    ``_retire``); only for runs in which every role got its id."""
     result = PublishResult()
+    current = []  # the version of each profile that stays current
     for profile in profiles:
         latest = conn.execute(
             select(role_profiles.c.profile_id, role_profiles.c.profile_version)
@@ -308,6 +322,7 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
         ).first()
         if latest is not None and _stored_fingerprint(conn, latest.profile_id) == profile.fingerprint():
             result.unchanged += 1
+            current.append(latest.profile_id)
             continue
         version = _free_version(conn, profile)
         status = "PUBLISHED" if len(profile.with_text) >= MIN_ADS_WITH_TEXT else "DRAFT"
@@ -326,14 +341,29 @@ def publish(conn: Connection, profiles: list[Profile], now: datetime) -> Publish
                        role_profiles.c.profile_status != "ARCHIVED")
                 .values(profile_status="ARCHIVED")
             ).rowcount
-        _insert(conn, profile, version, status, now, result)
+        current.append(_insert(conn, profile, version, status, now, result))
         result.candidate_roles += profile.mapping.status == "CANDIDATE"
         result.without_domain += profile.domain_id is None
         if status == "PUBLISHED":
             result.published += 1
         else:
             result.drafts += 1
+    if retire and profiles:  # no profile at all: more likely a broken run than an empty market
+        _retire(conn, current, result)
     return result
+
+
+def _retire(conn: Connection, current: list, result: PublishResult) -> None:
+    """Archive every ROLE profile that isn't the current version of a role and level built in this run: older
+    versions (drafts too), and roles and levels without ads in the window now."""
+    t = role_profiles.c
+    stale = conn.execute(select(t.profile_id, t.profile_status).where(
+        t.profile_type == "ROLE", t.profile_status != "ARCHIVED", t.profile_id.not_in(current))).all()
+    if stale:
+        conn.execute(update(role_profiles).where(t.profile_id.in_([row.profile_id for row in stale]))
+                     .values(profile_status="ARCHIVED"))
+    result.archived += len(stale)
+    result.retired_published += sum(row.profile_status == "PUBLISHED" for row in stale)
 
 
 def _insert(conn: Connection, profile: Profile, version: str, status: str, now: datetime, result: PublishResult):
@@ -377,6 +407,7 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
         conn.execute(role_profile_experience.insert().values(
             experience_req_id=uuid.uuid4(), profile_id=profile_id, relevant_experience_required=None,
             accepted_experience_types=None, **experience))
+    return profile_id
 
 
 def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
@@ -442,7 +473,7 @@ def lexicon_skill_ids(lexicon: SkillLexicon, ssks_url: str | None = None, cache_
 
 @dataclass
 class Inputs:
-    """The active ads and their SSKS answers, as publishing and proposing need them."""
+    """The ads of the window and their SSKS answers, as publishing and proposing need them."""
 
     analysed: list[AnalysedAd]
     version: str  # the date of the newest sync
@@ -452,8 +483,11 @@ class Inputs:
     role_matches: dict[str, SSKSMatch]
 
 
-def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None, lexicon: SkillLexicon) -> Inputs | None:
-    loaded = load_analysed(engine, sites, False, lexicon)
+def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None, lexicon: SkillLexicon,
+                now: datetime | None = None) -> Inputs | None:
+    """The ads seen in the WINDOW_DAYS before ``now`` (default: now)."""
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=WINDOW_DAYS)
+    loaded = load_analysed(engine, sites, False, lexicon, seen_since=since)
     if loaded is None:
         return None
     analysed, last_sync, loaded_at = loaded
@@ -494,7 +528,7 @@ def publish_role_profiles(
     now = now or datetime.now(timezone.utc)
     if client is None and ssks_url:
         client = SSKSClient(ssks_url, cache_path=(cache_dir / "ssks_cache.json") if cache_dir else None)
-    inputs = read_inputs(engine, sites, client, lexicon)
+    inputs = read_inputs(engine, sites, client, lexicon, now)
     if inputs is None:
         return PublishResult()
     known = Known.load_from(engine)
@@ -508,8 +542,12 @@ def publish_role_profiles(
     domains = client.role_domains(role_ids) if client is not None else {}
     profiles, unmapped = build_profiles(inputs.analysed, taxonomy, inputs.version, inputs.lexicon_ids,
                                         inputs.role_matches, known, domains, mappings=mappings)
+    # Without SSKS's answer for every role name, some roles have no id in this run only: retire nothing.
+    complete = (client is not None and known.available
+                and all(match.match_type != NOT_LOOKED_UP.match_type for match in inputs.role_matches.values()))
     with engine.begin() as conn:
-        result = publish(conn, profiles, now)
+        result = publish(conn, profiles, now, retire=complete)
+    result.nothing_retired = not complete
     result.unmapped_roles = unmapped
     result.candidates = sent
     return result
@@ -519,12 +557,14 @@ def summary(result: PublishResult) -> str:
     skipped = sum(result.unmapped_roles.values())
     sent = ", ".join(f"{n} {outcome}" for outcome, n in sorted(result.candidates.items()))
     return (f"role profiles: {result.published} published, {result.drafts} draft, {result.unchanged} unchanged, "
-            f"{result.archived} archived ({result.candidate_roles} new under an SSKS candidate role id, "
+            f"{result.archived} archived ({result.retired_published} published ones because their role and level "
+            f"has too few ads in the last {WINDOW_DAYS} days; {result.candidate_roles} new under an SSKS candidate role id, "
             f"{result.without_domain} without a domain); "
             f"{result.requirements} requirements written ({result.skills_without_id} without an SSKS skill id, "
             f"{result.skills_as_candidates} with a candidate id); {skipped} ads of "
             f"{len(result.unmapped_roles)} roles skipped (no SSKS role id)"
-            + (f"; SSKS candidates sent: {sent}" if sent else ""))
+            + (f"; SSKS candidates sent: {sent}" if sent else "")
+            + ("; old profiles kept: SSKS didn't answer every role name" if result.nothing_retired else ""))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
 from app.collectors.config import load_sectors
@@ -65,14 +65,18 @@ def profile_from_database(
 
 
 def load_analysed(
-    engine: Engine, sites: Sequence[str], include_inactive: bool, lexicon: SkillLexicon
+    engine: Engine, sites: Sequence[str], include_inactive: bool, lexicon: SkillLexicon,
+    seen_since: datetime | None = None,
 ) -> tuple[list[AnalysedAd], dict[str, str | None], str | None] | None:
     """The ads in the database as ``analyse`` leaves them, the newest sync per site, and the newest
-    load time. None when there are no ads."""
+    load time. None when there are no ads. ``seen_since``: instead of the active ads, every ad last seen
+    on its site at or after this time, open or closed since (the role profiles' window)."""
     by_name = {skill.name: skill for skill in lexicon.skills}
 
     a, k, s = job_ads.c, job_ad_skills.c, job_ad_sectors.c
     wanted = a.site.in_(list(sites)) if include_inactive else (a.site.in_(list(sites)) & (a.status == ACTIVE))
+    if seen_since is not None:
+        wanted = a.site.in_(list(sites)) & (func.coalesce(a.last_seen_at, a.collected_at) >= seen_since)
     joined = (a.site == k.site) & (a.job_id == k.job_id)
     with engine.connect() as conn:
         # Only the columns the profile needs: the ad texts are large and not used here.

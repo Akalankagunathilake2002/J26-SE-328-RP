@@ -9,7 +9,9 @@ A site module only says where its listing pages are and how to read its pages
 
 ``sync`` also keeps the status of every stored ad up to date (see ``next_status``):
 
-- **expired:** its closing date has passed.
+- **expired:** its closing date has passed, or it hasn't been seen on the site for ``UNSEEN_DAYS``
+  (30) days: its closing date is unknown, or the site can't be checked any more (itpro.lk's
+  robots.txt has disallowed its feeds since December 2026). Seen again, it is active again.
 - **removed:** taken down before its closing date. Ads drop off category pages while still live,
   so an ad counts as removed only if it is also missing from the site's homepage, which lists the
   live ads. Only ads the homepage would list can be confirmed this way (``listed_on_homepage``);
@@ -49,6 +51,7 @@ IMAGE_SIGNATURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8")
 SRI_LANKA = timezone(timedelta(hours=5, minutes=30))  # closing dates are Sri Lankan dates (no daylight saving)
 # The homepage must list at least this share of the category pages' ads that it should list.
 MIN_HOMEPAGE_COVERAGE = 0.8
+UNSEEN_DAYS = 30  # an active ad not seen on the site for this long counts as expired (C01 choice)
 
 
 class Response(Protocol):
@@ -97,11 +100,15 @@ def local_date(iso_utc: str) -> str:
     return datetime.fromisoformat(iso_utc).astimezone(SRI_LANKA).date().isoformat()
 
 
-def next_status(current: str, closing_date: str | None, today: str, *, seen: bool, homepage_checked: bool) -> str:
+def next_status(
+    current: str, closing_date: str | None, today: str, *, seen: bool, homepage_checked: bool,
+    last_seen: str | None = None,
+) -> str:
     """An ad's status after a sync.
 
     ``seen``: the ad is on a listing page or the homepage. ``homepage_checked``: the homepage was
     read, is trusted and would list this ad, so an ad missing from it really is gone.
+    ``last_seen``: when the ad was last on the site (UTC timestamp).
     """
     if closing_date and closing_date < today:
         return REMOVED if current == REMOVED else EXPIRED  # taken down early stays "removed"
@@ -109,7 +116,14 @@ def next_status(current: str, closing_date: str | None, today: str, *, seen: boo
         return ACTIVE
     if current == ACTIVE and homepage_checked:
         return REMOVED
+    if current == ACTIVE and last_seen and unseen_days(last_seen, today) >= UNSEEN_DAYS:
+        return EXPIRED
     return current  # without the homepage, missing from a category page proves nothing
+
+
+def unseen_days(last_seen: str, today: str) -> int:
+    """Days from the Sri Lankan date an ad was last seen to ``today`` (yyyy-mm-dd)."""
+    return (datetime.fromisoformat(today) - datetime.fromisoformat(local_date(last_seen))).days
 
 
 class BaseCollector(ABC):
@@ -251,7 +265,8 @@ class BaseCollector(ABC):
             current = meta["status"]
             homepage_checked = homepage_read and self.listed_on_homepage(listing["url"])
             status = next_status(
-                current, listing.get("closing_date"), today, seen=on_site, homepage_checked=homepage_checked
+                current, listing.get("closing_date"), today, seen=on_site, homepage_checked=homepage_checked,
+                last_seen=meta.get("last_seen_at", meta["collected_at"]),
             )
             if status == ACTIVE and not on_site and homepage_read and not homepage_checked:
                 result.unconfirmed += 1
@@ -329,7 +344,8 @@ class BaseCollector(ABC):
         """Rebuild every stored ad of this site from raw/ (no network).
 
         The status is the one set by the last sync, except that an ad whose closing date has
-        passed since then is already reported as expired.
+        passed since then, or that has now not been seen for ``UNSEEN_DAYS``, is already reported
+        as expired.
         """
         today = local_date(self.now())
         ads = []
@@ -343,10 +359,11 @@ class BaseCollector(ABC):
             ad.image_path = str(raw.image_path) if raw.image_path else None
             # A sync may have seen a later closing date on the listing page than the stored ad page.
             ad.closing_date = max(filter(None, [ad.closing_date, entry.closing_date]), default=None)
-            ad.status = next_status(
-                meta.get("status", ACTIVE), ad.closing_date, today, seen=False, homepage_checked=False
-            )
             ad.last_seen_at = meta.get("last_seen_at", meta["collected_at"])
+            ad.status = next_status(
+                meta.get("status", ACTIVE), ad.closing_date, today, seen=False, homepage_checked=False,
+                last_seen=ad.last_seen_at,
+            )
             ad.status_changed_at = meta.get("status_changed_at")
             ads.append(ad)
         return ads
