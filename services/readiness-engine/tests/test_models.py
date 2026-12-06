@@ -1,159 +1,135 @@
+"""Model and fixture integrity tests aligned with C03 v1.2 schema (18 tables)."""
+
+import uuid
+
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 import app.models  # noqa: F401
 from app.db.base import Base
+from tests.mock_db import EXPECTED_18_READINESS_TABLES, PROHIBITED_CACHE_TABLES
 
 
-def test_all_sixteen_models_registered():
-    expected_tables = {
-        "knowledge_snapshots",
-        "cached_skills",
-        "cached_aliases",
-        "cached_relationships",
-        "cached_skill_embeddings",
-        "user_skill_profiles",
-        "user_skill_profile_skills",
-        "skill_evidence",
-        "industry_profiles",
-        "industry_profile_requirements",
-        "industry_skill_evidence",
-        "analyses",
-        "analysis_skill_results",
-        "analysis_priority_skills",
-        "analysis_reports",
-        "candidate_discovery_runs",
-    }
+def test_all_eighteen_v1_2_models_registered():
     registered_tables = set(Base.metadata.tables.keys())
-    assert expected_tables.issubset(registered_tables)
-    assert len(registered_tables) == 16
+    assert registered_tables == EXPECTED_18_READINESS_TABLES
+    assert len(registered_tables) == 18
+    assert registered_tables.isdisjoint(PROHIBITED_CACHE_TABLES)
 
 
-def test_user_skill_profile_schema_fields():
+def test_user_skill_profile_and_analysis_schema_fields():
     tables = Base.metadata.tables
 
-    # 1. user_skill_profiles table and user_id column
-    usp_table = tables["user_skill_profiles"]
+    usp_table = tables["readiness.user_skill_profiles"]
     assert "user_id" in usp_table.columns
+    assert "source_profile_id" in usp_table.columns
     assert "profile_version" in usp_table.columns
     assert "student_id" not in usp_table.columns
-    # Uniqueness constraint on (user_id, profile_version)
-    uq_names = [
+    uq_names = {
         uc.name
         for uc in usp_table.constraints
         if uc.__class__.__name__ == "UniqueConstraint"
-    ]
-    assert "uq_user_skill_profile_version" in uq_names
+    }
+    assert "uq_user_skill_profiles_user_version" in uq_names
+    assert "uq_user_skill_profiles_source_profile" in uq_names
 
-    # 2. user_skill_profile_skills table and foreign key
-    usps_table = tables["user_skill_profile_skills"]
+    usps_table = tables["readiness.user_skill_profile_skills"]
     assert "user_skill_profile_id" in usps_table.columns
-    assert "student_profile_id" not in usps_table.columns
     assert any(
-        fk.target_fullname == "user_skill_profiles.id" for fk in usps_table.foreign_keys
+        fk.target_fullname == "readiness.user_skill_profiles.id"
+        for fk in usps_table.foreign_keys
     )
 
-    # 3. skill_evidence foreign key
-    se_table = tables["skill_evidence"]
+    se_table = tables["readiness.skill_evidence"]
     assert "user_skill_profile_skill_id" in se_table.columns
-    assert "student_profile_skill_id" not in se_table.columns
     assert any(
-        fk.target_fullname == "user_skill_profile_skills.id"
+        fk.target_fullname == "readiness.user_skill_profile_skills.id"
         for fk in se_table.foreign_keys
     )
 
-    # 4. analyses foreign key and user_id retention
-    analyses_table = tables["analyses"]
+    analyses_table = tables["readiness.analyses"]
     assert "user_id" in analyses_table.columns
     assert "user_skill_profile_id" in analyses_table.columns
-    assert "student_profile_id" not in analyses_table.columns
-    assert any(
-        fk.target_fullname == "user_skill_profiles.id"
-        for fk in analyses_table.foreign_keys
-    )
+    assert "ssks_knowledge_version" in analyses_table.columns
+    assert "readiness_percentage" in analyses_table.columns
+    assert "failure_code" in analyses_table.columns
+    assert "failure_message" in analyses_table.columns
+    assert "snapshot_id" not in analyses_table.columns
+    assert "readiness_score" not in analyses_table.columns
+    assert "error_message" not in analyses_table.columns
 
-    # 5. analysis_skill_results column renames
-    asr_table = tables["analysis_skill_results"]
+    asr_table = tables["readiness.analysis_skill_results"]
     assert "user_skill_profile_skill_id" in asr_table.columns
-    assert "student_profile_skill_id" not in asr_table.columns
-    assert "user_proficiency" in asr_table.columns
-    assert "student_proficiency" not in asr_table.columns
+    assert "required_proficiency_score" in asr_table.columns
+    assert "user_proficiency_score" in asr_table.columns
+    assert "readiness_satisfaction" in asr_table.columns
+    assert "relationship_type" in asr_table.columns
+    assert "relationship_direction" in asr_table.columns
+    assert "relationship_coefficient" in asr_table.columns
+    assert "coverage_credit" not in asr_table.columns
 
-    # 6. analysis_priority_skills column renames
-    aps_table = tables["analysis_priority_skills"]
-    assert "user_proficiency" in aps_table.columns
-    assert "student_proficiency" not in aps_table.columns
-
-
-def test_snapshot_child_foreign_keys():
-    snapshot_table = Base.metadata.tables["knowledge_snapshots"]
-    assert "snapshot_id" in snapshot_table.primary_key.columns
-
-    child_tables = [
-        "cached_skills",
-        "cached_aliases",
-        "cached_relationships",
-        "cached_skill_embeddings",
-    ]
-    for table_name in child_tables:
-        table = Base.metadata.tables[table_name]
-        fk_targets = [
-            (fk.parent.name, fk.target_fullname)
-            for fk in table.foreign_keys
-            if "knowledge_snapshots" in fk.target_fullname
-        ]
-        assert any(
-            parent == "snapshot_id" and target == "knowledge_snapshots.snapshot_id"
-            for parent, target in fk_targets
-        ), f"{table_name} missing foreign key to knowledge_snapshots.snapshot_id"
+    aps_table = tables["readiness.analysis_priority_skills"]
+    assert "learning_priority" in aps_table.columns
+    assert "required_proficiency_level" in aps_table.columns
+    assert "learning_priority_score" not in aps_table.columns
 
 
-def test_composite_primary_keys():
-    tables = Base.metadata.tables
+def test_neon_database_connection_blocked_in_tests():
+    import app.db.session as db_session
 
-    assert [c.name for c in tables["cached_skills"].primary_key.columns] == [
-        "snapshot_id",
-        "skill_id",
-    ]
-    assert [c.name for c in tables["cached_aliases"].primary_key.columns] == [
-        "snapshot_id",
-        "alias_id",
-    ]
-    assert [c.name for c in tables["cached_relationships"].primary_key.columns] == [
-        "snapshot_id",
-        "relationship_id",
-    ]
-    assert [c.name for c in tables["cached_skill_embeddings"].primary_key.columns] == [
-        "snapshot_id",
-        "skill_id",
-        "embedding_model",
-    ]
+    with pytest.raises(RuntimeError, match="Strict Database Isolation"):
+        db_session.get_engine()
 
 
-def test_embedding_column_pgvector():
-    embedding_col = Base.metadata.tables["cached_skill_embeddings"].columns["embedding"]
-    assert embedding_col.type.__class__.__name__ in ("Vector", "VECTOR")
+def test_sqlite_fixture_creates_schemas_constraints_and_triggers(sync_session):
+    for schema_name, expected_table in [
+        ("job_market", "role_profiles"),
+        ("skill_profile", "student_profiles"),
+        ("ssks", "skills"),
+        ("readiness", "analyses"),
+    ]:
+        row = sync_session.execute(
+            text(
+                f"SELECT name FROM {schema_name}.sqlite_master WHERE type='table' AND name=:t"
+            ),
+            {"t": expected_table},
+        ).fetchone()
+        assert row is not None
 
+    # Verify snapshot immutability trigger rejects mutation on readiness.industry_profiles
+    ind_id = str(uuid.uuid4())
+    sync_session.execute(
+        text(
+            """
+            INSERT INTO readiness.industry_profiles
+            (id, source_profile_id, profile_type, role_id, primary_observed_title, mapping_status, profile_status, profile_version, career_level)
+            VALUES (:id, :src, 'ROLE', 'RL-123456', 'Role', 'VERIFIED', 'PUBLISHED', '1.0', 'JUNIOR')
+            """
+        ),
+        {"id": ind_id, "src": str(uuid.uuid4())},
+    )
+    sync_session.commit()
 
-@pytest.mark.anyio
-async def test_create_tables_initialization(monkeypatch):
-    from unittest.mock import AsyncMock, MagicMock
+    with pytest.raises(Exception, match="Immutable readiness snapshot table"):
+        sync_session.execute(
+            text(
+                "UPDATE readiness.industry_profiles SET primary_observed_title='Tampered' WHERE id=:id"
+            ),
+            {"id": ind_id},
+        )
+    sync_session.rollback()
 
-    from app.db.session import create_tables
-
-    mock_conn = AsyncMock()
-    mock_conn.dialect.name = "postgresql"
-    mock_begin = MagicMock()
-    mock_begin.__aenter__.return_value = mock_conn
-
-    mock_engine = MagicMock()
-    mock_engine.begin.return_value = mock_begin
-
-    monkeypatch.setattr("app.db.session.get_engine", lambda: mock_engine)
-
-    await create_tables()
-
-    # Confirms extensions and metadata.create_all were executed
-    assert mock_conn.execute.await_count == 2
-    assert mock_conn.run_sync.await_count == 1
-    args, _ = mock_conn.run_sync.call_args
-    assert args[0] == Base.metadata.create_all
+    # Verify CHECK constraint rejects invalid demand_weight > 1 on industry_profile_requirements
+    with pytest.raises(IntegrityError):
+        sync_session.execute(
+            text(
+                """
+                INSERT INTO readiness.industry_profile_requirements
+                (id, industry_profile_id, source_requirement_id, skill_id, standard_name, mapping_status, skill_type, demand_weight)
+                VALUES (:id, :pid, :src, 'SK-000001', 'Python', 'VERIFIED', 'TECHNICAL', 1.5)
+                """
+            ),
+            {"id": str(uuid.uuid4()), "pid": ind_id, "src": str(uuid.uuid4())},
+        )
+    sync_session.rollback()

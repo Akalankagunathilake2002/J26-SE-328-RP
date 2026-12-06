@@ -1,18 +1,18 @@
-import asyncio
+"""Candidate discovery unit and integration tests aligned cleanly with C03 v1.2."""
+
+import json as json_mod
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import UTC, datetime
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.models.analysis import AnalysisStatus, CandidateDiscoveryRun
-from app.models.cache import CachedSkillEmbedding
-from app.models.profiles import (
-    IndustryProfile,
-    IndustryProfileRequirement,
-    UserSkillProfile,
-    UserSkillProfileSkill,
-)
+from app.models.analysis import Analysis, AnalysisStatus, CandidateDiscoveryRun
+from app.repositories.ssks_repo import skill_embeddings_table, skills_table
 from app.schemas.analysis import AnalysisCreateRequest
 from app.services.analysis_service import AnalysisService
 from app.services.candidate_discovery_service import (
@@ -23,44 +23,137 @@ from app.services.candidate_discovery_service import (
     generate_candidate_skill_pairs,
     submit_candidate_to_ssks,
 )
+from tests.mock_db import (
+    DEFAULT_TEST_USER_ID,
+    SqliteAsyncSessionMaker,
+    SyncSqliteAsyncSession,
+    create_v1_2_industry_profile,
+    create_v1_2_user_profile,
+    run_coro,
+)
 
 
-# 1. Cosine similarity calculation: normal cases
+def _make_session_factory(sync_session: Session) -> SqliteAsyncSessionMaker:
+    return SqliteAsyncSessionMaker(
+        sessionmaker(
+            bind=sync_session.get_bind(),
+            class_=Session,
+            expire_on_commit=False,
+        )
+    )
+
+
+def _seed_parent_analysis(sync_session: Session) -> uuid.UUID:
+    now = datetime.now(UTC)
+    uid = uuid.uuid4()
+    stu = create_v1_2_user_profile(
+        sync_session,
+        user_id=uid,
+        skills=[
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "proficiency_score": 0.7,
+                "proficiency_level": "INTERMEDIATE",
+                "evidence_confidence": 0.9,
+            }
+        ],
+    )
+    ind = create_v1_2_industry_profile(
+        sync_session,
+        role_id=f"RL-{uuid.uuid4().int % 900000 + 100000}",
+        role_title="Discovery Test Role",
+        requirements=[
+            {
+                "skill_id": "SK-000200",
+                "standard_name": "SQL",
+                "required_proficiency_level": "INTERMEDIATE",
+                "required_proficiency_score": 0.7,
+                "demand_weight": 1.0,
+            }
+        ],
+    )
+    analysis_id = uuid.uuid4()
+    sync_session.add(
+        Analysis(
+            analysis_id=analysis_id,
+            user_id=uid,
+            user_skill_profile_id=stu.id,
+            industry_profile_id=ind.id,
+            ssks_knowledge_version="live-ssks-v1",
+            matching_method="RELATIONSHIP_AWARE",
+            scoring_config_version="1.0",
+            status="COMPLETED",
+            readiness_percentage=Decimal("0.00"),
+            total_demand_weight=Decimal("1.0000"),
+            started_at=now,
+            completed_at=now,
+        )
+    )
+    sync_session.commit()
+    return analysis_id
+
+
+def _seed_ssks_embedding(
+    sync_session: Session,
+    skill_id: str,
+    embedding: list[float],
+    *,
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
+    status: str = "ACTIVE",
+) -> None:
+    now = datetime.now(UTC)
+    existing_skill = sync_session.execute(
+        select(skills_table.c.skill_id).where(skills_table.c.skill_id == skill_id)
+    ).first()
+    if existing_skill is None:
+        sync_session.execute(
+            skills_table.insert().values(
+                skill_id=skill_id,
+                preferred_name=f"Skill {skill_id}",
+                description=None,
+                skill_type="TECHNICAL",
+                skill_nature="SPECIFIC",
+                status=status,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    sync_session.execute(
+        skill_embeddings_table.insert().values(
+            skill_id=skill_id,
+            embedding_model=embedding_model,
+            embedding_dimension=len(embedding),
+            embedding_text_hash="a" * 64,
+            embedding=json_mod.dumps(embedding),
+            generated_at=now,
+        )
+    )
+    sync_session.commit()
+
+
 def test_01_cosine_similarity_normal_cases():
-    # Identical vectors
     assert compute_cosine_similarity([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0)
-    # Orthogonal vectors
     assert compute_cosine_similarity([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
-    # Opposite vectors
     assert compute_cosine_similarity([1.0, 0.0], [-1.0, 0.0]) == pytest.approx(-1.0)
-    # Scaled vectors
     sim = compute_cosine_similarity([3.0, 4.0], [4.0, 3.0])
     assert sim == pytest.approx(24.0 / 25.0)
 
 
-# 1. Cosine similarity calculation: zero vectors
 def test_02_cosine_similarity_zero_vectors():
-    # One zero vector
     assert compute_cosine_similarity([0.0, 0.0], [1.0, 2.0]) == 0.0
-    # Both zero vectors
     assert compute_cosine_similarity([0.0, 0.0], [0.0, 0.0]) == 0.0
 
 
-# 1. Cosine similarity calculation: incompatible and invalid vectors
 def test_03_cosine_similarity_incompatible_and_invalid():
-    # Dimension mismatch
     assert compute_cosine_similarity([1.0, 2.0], [1.0, 2.0, 3.0]) is None
-    # Expected dim mismatch
     assert compute_cosine_similarity([1.0, 2.0], [1.0, 2.0], expected_dim=384) is None
-    # Non-finite values
     assert compute_cosine_similarity([float("nan"), 1.0], [1.0, 2.0]) is None
     assert compute_cosine_similarity([float("inf"), 1.0], [1.0, 2.0]) is None
-    # None or empty inputs
     assert compute_cosine_similarity(None, [1.0, 2.0]) is None
     assert compute_cosine_similarity([], []) is None
 
 
-# 2. Configurable threshold behaviour
 def test_04_configurable_threshold_behaviour():
     from app.config.settings import Settings
 
@@ -70,31 +163,24 @@ def test_04_configurable_threshold_behaviour():
         CandidatePair("SK-03", "SK-13", 0.7500),
     ]
 
-    # Default threshold 0.60
     res_default = filter_and_rank_candidates(pairs, threshold=0.60, max_candidates=10)
     assert len(res_default) == 2
     assert {c.source_skill_id for c in res_default} == {"SK-02", "SK-03"}
 
-    # Higher threshold 0.70
     res_higher = filter_and_rank_candidates(pairs, threshold=0.70, max_candidates=10)
     assert len(res_higher) == 1
     assert res_higher[0].source_skill_id == "SK-03"
 
-    # Verify settings default is 0.60
     settings = Settings()
     assert settings.candidate_similarity_threshold == 0.60
 
-    # Verify environment variable override is preserved
     override_settings = Settings(candidate_similarity_threshold=0.72)
     assert override_settings.candidate_similarity_threshold == 0.72
 
 
-# 3. Exclusion of identical and verified-resolvable pairs
 def test_05_exclusion_of_identical_and_verified_relationships():
     unmatched_stu = ["SK-01", "SK-02", "SK-03"]
     unmatched_req = ["SK-01", "SK-04", "SK-05"]
-
-    # SK-02 and SK-04 have a verified relationship in the knowledge snapshot
     verified_pairs = {("SK-02", "SK-04"), ("SK-04", "SK-02")}
 
     pairs = generate_candidate_skill_pairs(
@@ -103,23 +189,15 @@ def test_05_exclusion_of_identical_and_verified_relationships():
         verified_relationship_pairs=verified_pairs,
     )
 
-    # Identical pair (SK-01, SK-01) excluded
     assert ("SK-01", "SK-01") not in pairs
-    # Verified pair (SK-02, SK-04) excluded
     assert ("SK-02", "SK-04") not in pairs
     assert ("SK-04", "SK-02") not in pairs
-
-    # Remaining valid pairs included
     assert ("SK-02", "SK-05") in pairs
     assert ("SK-03", "SK-04") in pairs
     assert ("SK-03", "SK-05") in pairs
 
 
-# Skills already used in other matches can participate in candidate discovery
 def test_05b_matched_skills_participate_in_discovery():
-    # Student has Python (SK-01) and MySQL (SK-02)
-    # Role requires Python (SK-01) and SQL (SK-03)
-    # In the analysis, SK-01 matched to SK-01, and SK-02 matched to SK-03 via verified relationship (SK-02, SK-03)
     student_skills = ["SK-01", "SK-02"]
     requirement_skills = ["SK-01", "SK-03"]
     verified_pairs = {("SK-02", "SK-03"), ("SK-03", "SK-02")}
@@ -130,80 +208,58 @@ def test_05b_matched_skills_participate_in_discovery():
         verified_relationship_pairs=verified_pairs,
     )
 
-    # Identical pair (SK-01, SK-01) is excluded
     assert ("SK-01", "SK-01") not in pairs
-    # Verified pair (SK-02, SK-03) is excluded
     assert ("SK-02", "SK-03") not in pairs
-    # But Python (SK-01) can participate in candidate discovery with SQL (SK-03)
     assert ("SK-01", "SK-03") in pairs
-    # And MySQL (SK-02) can participate in candidate discovery with Python (SK-01)
     assert ("SK-02", "SK-01") in pairs
 
 
-# 4. Candidate ranking and maximum-candidate limits
 def test_06_candidate_ranking_and_max_limits():
     pairs = [
         CandidatePair("SK-02", "SK-10", 0.85),
-        CandidatePair("SK-01", "SK-10", 0.85),  # Tie with SK-02, SK-01 comes first alphabetically
-        CandidatePair("SK-03", "SK-10", 0.95),  # Highest
-        CandidatePair("SK-04", "SK-10", 0.78),  # Lowest
+        CandidatePair("SK-01", "SK-10", 0.85),
+        CandidatePair("SK-03", "SK-10", 0.95),
+        CandidatePair("SK-04", "SK-10", 0.78),
     ]
 
-    # Rank with max limit 2
     ranked = filter_and_rank_candidates(pairs, threshold=0.75, max_candidates=2)
     assert len(ranked) == 2
     assert ranked[0].source_skill_id == "SK-03"
     assert ranked[0].similarity_score == 0.95
-    # Tie-break alphabetically between SK-01 and SK-02
     assert ranked[1].source_skill_id == "SK-01"
     assert ranked[1].similarity_score == 0.85
 
 
-# 5. Missing embeddings and incompatible models handled safely
-@pytest.mark.anyio
-async def test_07_missing_embeddings_and_incompatible_models():
+def test_07_missing_embeddings_and_incompatible_models(sync_session):
     service = CandidateDiscoveryService()
-
-    analysis_id = uuid.uuid4()
-    snapshot_id = uuid.uuid4()
-
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_session_factory = MagicMock(return_value=AsyncMock())
-    mock_session_factory.return_value.__aenter__.return_value = mock_session
-
-    # Mock DB query to return embedding only for SK-01, not SK-02
-    mock_emb = CachedSkillEmbedding(
-        snapshot_id=snapshot_id,
-        skill_id="SK-01",
-        embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-        embedding_dimension=384,
-        embedding_text_hash="hash1",
-        embedding_text="text1",
-        embedding=[0.1] * 384,
-    )
-    mock_execute_res = MagicMock()
-    mock_execute_res.scalars.return_value.all.return_value = [mock_emb]
-    mock_session.execute.return_value = mock_execute_res
-
-    run = await service.run_candidate_discovery(
-        analysis_id=analysis_id,
-        snapshot_id=snapshot_id,
-        unmatched_requirement_skill_ids=["SK-02"],
-        unmatched_student_skill_ids=["SK-01"],
-        verified_relationship_pairs=set(),
-        session_factory=mock_session_factory,
+    analysis_id = _seed_parent_analysis(sync_session)
+    _seed_ssks_embedding(sync_session, "SK-000901", [0.1] * 384)
+    # Seed SK-000902 only under a different embedding model so the active model lacks it.
+    _seed_ssks_embedding(
+        sync_session,
+        "SK-000902",
+        [0.1] * 384,
+        embedding_model="other-model/v1",
     )
 
-    # Missing embedding for SK-02 skipped without error
+    run = run_coro(
+        service.run_candidate_discovery(
+            analysis_id=analysis_id,
+            unmatched_requirement_skill_ids=["SK-000902"],
+            unmatched_student_skill_ids=["SK-000901"],
+            verified_relationship_pairs=set(),
+            session_factory=_make_session_factory(sync_session),
+        )
+    )
+
     assert run is not None
     assert run.status == "COMPLETED"
+    assert run.max_submissions == 10
     assert run.candidates_submitted_count == 0
+    assert run.error_summary is None
 
 
-# 6 & 7. Correct SSKS REST API contract and successful submission
-@pytest.mark.anyio
-async def test_08_ssks_api_contract_and_successful_submission():
+def test_08_ssks_api_contract_and_successful_submission():
     captured_requests = []
 
     def mock_handler(request: httpx.Request):
@@ -220,18 +276,20 @@ async def test_08_ssks_api_contract_and_successful_submission():
             },
         )
 
-    transport = httpx.MockTransport(mock_handler)
-    async with httpx.AsyncClient(transport=transport) as client:
-        analysis_id = uuid.uuid4()
-        success, outcome = await submit_candidate_to_ssks(
-            client=client,
-            ssks_base_url="http://ssks:8005",
-            source_skill_id="SK-01",
-            target_skill_id="SK-02",
-            similarity_score=0.88123,
-            analysis_id=analysis_id,
-        )
+    async def _run():
+        transport = httpx.MockTransport(mock_handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            analysis_id = uuid.uuid4()
+            return analysis_id, await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.88123,
+                analysis_id=analysis_id,
+            )
 
+    analysis_id, (success, outcome) = run_coro(_run())
     assert success is True
     assert outcome == "CREATED"
     assert len(captured_requests) == 1
@@ -240,8 +298,7 @@ async def test_08_ssks_api_contract_and_successful_submission():
     assert req.method == "POST"
     assert req.url.path == "/ssks/candidates/relationships"
 
-    import json
-    body = json.loads(req.content.decode())
+    body = json_mod.loads(req.content.decode())
     assert body["source_skill_id"] == "SK-01"
     assert body["target_skill_id"] == "SK-02"
     assert body["proposed_relationship_type"] == "RELATED_TO"
@@ -251,34 +308,29 @@ async def test_08_ssks_api_contract_and_successful_submission():
     assert str(analysis_id) in body["review_note"]
 
 
-# SBERT cosine similarity candidates must strictly be submitted as RELATED_TO, never inferring hierarchy or equivalence
-@pytest.mark.anyio
-async def test_08b_sbert_only_candidates_strictly_submitted_as_related_to():
+def test_08b_sbert_only_candidates_strictly_submitted_as_related_to():
     captured_payloads = []
 
     def mock_handler(request: httpx.Request):
-        import json
-        captured_payloads.append(json.loads(request.content.decode()))
+        captured_payloads.append(json_mod.loads(request.content.decode()))
         return httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-001"})
 
-    transport = httpx.MockTransport(mock_handler)
-    async with httpx.AsyncClient(transport=transport) as client:
-        # Test with very high similarity (0.999) that might tempt equivalence
-        await submit_candidate_to_ssks(
-            client=client,
-            ssks_base_url="http://ssks:8005",
-            source_skill_id="SK-01",
-            target_skill_id="SK-02",
-            similarity_score=0.999,
-            analysis_id=uuid.uuid4(),
-        )
+    async def _run():
+        transport = httpx.MockTransport(mock_handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.999,
+                analysis_id=uuid.uuid4(),
+            )
 
+    run_coro(_run())
     assert len(captured_payloads) == 1
     payload = captured_payloads[0]
-
-    # Strictly RELATED_TO
     assert payload["proposed_relationship_type"] == "RELATED_TO"
-    # Never inferred as hierarchical, compositional, or equivalent
     assert payload["proposed_relationship_type"] not in (
         "EQUIVALENT_TO",
         "PART_OF",
@@ -288,46 +340,48 @@ async def test_08b_sbert_only_candidates_strictly_submitted_as_related_to():
     )
 
 
-# 7. Unsuccessful API responses handled safely
-@pytest.mark.anyio
-async def test_09_ssks_api_unsuccessful_responses():
-    # 400 Bad Request
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda req: httpx.Response(status_code=400, json={"detail": "Bad request"}))
-    ) as client:
-        success, outcome = await submit_candidate_to_ssks(
-            client=client,
-            ssks_base_url="http://ssks:8005",
-            source_skill_id="SK-01",
-            target_skill_id="SK-02",
-            similarity_score=0.80,
-            analysis_id=uuid.uuid4(),
-            max_retries=1,
-        )
-        assert success is False
-        assert outcome == "HTTP_400"
+def test_09_ssks_api_unsuccessful_responses():
+    async def _run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(status_code=400, json={"detail": "Bad request"})
+            )
+        ) as client:
+            res_400 = await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.80,
+                analysis_id=uuid.uuid4(),
+                max_retries=1,
+            )
 
-    # 409 Conflict (already exists in SSKS)
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda req: httpx.Response(status_code=409, json={"detail": "A pending candidate relationship already exists"}))
-    ) as client:
-        success, outcome = await submit_candidate_to_ssks(
-            client=client,
-            ssks_base_url="http://ssks:8005",
-            source_skill_id="SK-01",
-            target_skill_id="SK-02",
-            similarity_score=0.80,
-            analysis_id=uuid.uuid4(),
-            max_retries=1,
-        )
-        # Treated as gracefully handled duplicate
-        assert success is True
-        assert outcome == "ALREADY_EXISTS"
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    status_code=409,
+                    json={"detail": "A pending candidate relationship already exists"},
+                )
+            )
+        ) as client:
+            res_409 = await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.80,
+                analysis_id=uuid.uuid4(),
+                max_retries=1,
+            )
+        return res_400, res_409
+
+    res_400, res_409 = run_coro(_run())
+    assert res_400 == (False, "HTTP_400")
+    assert res_409 == (True, "ALREADY_EXISTS")
 
 
-# 8. Timeout and retry behaviour without duplicate submissions
-@pytest.mark.anyio
-async def test_10_retry_behaviour():
+def test_10_retry_behaviour(monkeypatch):
     call_count = 0
 
     def mock_flaky_handler(request: httpx.Request):
@@ -335,456 +389,478 @@ async def test_10_retry_behaviour():
         call_count += 1
         if call_count == 1:
             raise httpx.ConnectTimeout("Connection timed out")
-        elif call_count == 2:
-            # On retry, SSKS already received previous attempt and returns 409 Conflict
+        if call_count == 2:
             return httpx.Response(
                 status_code=409,
                 json={"detail": "A pending candidate relationship already exists"},
             )
         return httpx.Response(status_code=201, json={"status": "ok"})
 
-    transport = httpx.MockTransport(mock_flaky_handler)
-    async with httpx.AsyncClient(transport=transport) as client:
-        success, outcome = await submit_candidate_to_ssks(
-            client=client,
-            ssks_base_url="http://ssks:8005",
-            source_skill_id="SK-01",
-            target_skill_id="SK-02",
-            similarity_score=0.85,
-            analysis_id=uuid.uuid4(),
-            max_retries=3,
-        )
+    async def _noop_sleep(_delay: float) -> None:
+        return None
 
-    # Retry recognized 409 conflict and succeeded gracefully
+    monkeypatch.setattr("app.services.candidate_discovery_service.asyncio.sleep", _noop_sleep)
+
+    async def _run():
+        transport = httpx.MockTransport(mock_flaky_handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.85,
+                analysis_id=uuid.uuid4(),
+                max_retries=3,
+            )
+
+    success, outcome = run_coro(_run())
     assert success is True
     assert outcome == "ALREADY_EXISTS"
     assert call_count == 2
 
 
-# 9. Run status and submitted count persistence
-@pytest.mark.anyio
-async def test_11_run_status_and_count_persistence():
+def test_11_run_status_and_count_persistence(sync_session):
     service = CandidateDiscoveryService()
-    analysis_id = uuid.uuid4()
-    snapshot_id = uuid.uuid4()
+    analysis_id = _seed_parent_analysis(sync_session)
+    vec = [0.5] * 384
+    _seed_ssks_embedding(sync_session, "SK-000911", vec)
+    _seed_ssks_embedding(sync_session, "SK-000912", vec)
 
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_session_factory = MagicMock(return_value=AsyncMock())
-    mock_session_factory.return_value.__aenter__.return_value = mock_session
-
-    vec_stu = [0.5] * 384
-    vec_req = [0.5] * 384
-    mock_embs = [
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-01",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h1",
-            embedding_text="t1",
-            embedding=vec_stu,
-        ),
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-02",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h2",
-            embedding_text="t2",
-            embedding=vec_req,
-        ),
-    ]
-    mock_res = MagicMock()
-    mock_res.scalars.return_value.all.return_value = mock_embs
-    mock_session.execute.return_value = mock_res
-
-    mock_client = AsyncMock()
-    mock_response = MagicMock(status_code=201)
-    mock_client.post.return_value = mock_response
-
-    run = await service.run_candidate_discovery(
-        analysis_id=analysis_id,
-        snapshot_id=snapshot_id,
-        unmatched_requirement_skill_ids=["SK-02"],
-        unmatched_student_skill_ids=["SK-01"],
-        verified_relationship_pairs=set(),
-        http_client=mock_client,
-        session_factory=mock_session_factory,
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-101"})
     )
+
+    async def _run():
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await service.run_candidate_discovery(
+                analysis_id=analysis_id,
+                unmatched_requirement_skill_ids=["SK-000912"],
+                unmatched_student_skill_ids=["SK-000911"],
+                verified_relationship_pairs=set(),
+                http_client=client,
+                session_factory=_make_session_factory(sync_session),
+            )
+
+    run = run_coro(_run())
+
+    assert run is not None
+    assert run.status == "COMPLETED"
+    assert run.max_submissions == 10
+    assert run.candidates_submitted_count == 1
+    assert run.error_summary is None
+    assert run.completed_at is not None
+
+    persisted = sync_session.execute(
+        select(CandidateDiscoveryRun).where(CandidateDiscoveryRun.id == run.id)
+    ).scalar_one()
+    assert persisted.status == "COMPLETED"
+    assert persisted.candidates_submitted_count == 1
+
+
+def test_12_partial_success_when_some_submissions_fail(monkeypatch, sync_session):
+    service = CandidateDiscoveryService()
+    analysis_id = _seed_parent_analysis(sync_session)
+
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.candidate_discovery_service.asyncio.sleep", _noop_sleep)
+
+    vec = [0.5] * 384
+    for sid in ("SK-000921", "SK-000922", "SK-000923"):
+        _seed_ssks_embedding(sync_session, sid, vec)
+
+    def mock_handler(request: httpx.Request):
+        body = json_mod.loads(request.content.decode())
+        if body["target_skill_id"] == "SK-000922":
+            return httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-102"})
+        return httpx.Response(status_code=500, json={"detail": "Internal Server Error"})
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)) as client:
+            return await service.run_candidate_discovery(
+                analysis_id=analysis_id,
+                unmatched_requirement_skill_ids=["SK-000922", "SK-000923"],
+                unmatched_student_skill_ids=["SK-000921"],
+                verified_relationship_pairs=set(),
+                http_client=client,
+                session_factory=_make_session_factory(sync_session),
+            )
+
+    run = run_coro(_run())
 
     assert run is not None
     assert run.status == "COMPLETED"
     assert run.candidates_submitted_count == 1
-    assert run.completed_at is not None
+    assert run.error_summary is not None
+    assert "Partial submission failures" in run.error_summary
 
 
-# 10. Partial success when some submissions fail
-@pytest.mark.anyio
-async def test_12_partial_success_when_some_submissions_fail():
-    service = CandidateDiscoveryService()
-    analysis_id = uuid.uuid4()
-    snapshot_id = uuid.uuid4()
-
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_session_factory = MagicMock(return_value=AsyncMock())
-    mock_session_factory.return_value.__aenter__.return_value = mock_session
-
-    # Mock 3 skills: SK-STU with SK-REQ1 and SK-REQ2
-    mock_embs = [
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-STU",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h",
-            embedding_text="t",
-            embedding=[0.5] * 384,
-        ),
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-REQ1",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h1",
-            embedding_text="t1",
-            embedding=[0.5] * 384,
-        ),
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-REQ2",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h2",
-            embedding_text="t2",
-            embedding=[0.5] * 384,
-        ),
-    ]
-    mock_res = MagicMock()
-    mock_res.scalars.return_value.all.return_value = mock_embs
-    mock_session.execute.return_value = mock_res
-
-    # First submission succeeds (201), second submission fails (500)
-    async def mock_post(url, json):
-        if json["target_skill_id"] == "SK-REQ1":
-            return MagicMock(status_code=201)
-        return MagicMock(status_code=500, text="Internal Server Error")
-
-    mock_client = AsyncMock()
-    mock_client.post.side_effect = mock_post
-
-    run = await service.run_candidate_discovery(
-        analysis_id=analysis_id,
-        snapshot_id=snapshot_id,
-        unmatched_requirement_skill_ids=["SK-REQ1", "SK-REQ2"],
-        unmatched_student_skill_ids=["SK-STU"],
-        verified_relationship_pairs=set(),
-        http_client=mock_client,
-        session_factory=mock_session_factory,
+def test_13_discovery_failure_does_not_affect_analysis(sync_session):
+    mock_discovery = MagicMock()
+    mock_discovery.run_candidate_discovery = AsyncMock(
+        side_effect=RuntimeError("SSKS service unavailable")
     )
-
-    assert run is not None
-    assert run.status == "PARTIALLY_COMPLETED"
-    assert run.candidates_submitted_count == 1
-
-
-# 11 & 12. Discovery failure does not invalidate analysis and scoring is unaffected
-@pytest.mark.anyio
-async def test_13_discovery_failure_does_not_affect_analysis():
-    # Verify that even if CandidateDiscoveryService fails with an exception,
-    # run_analysis returns normal results without raising
-    mock_discovery = AsyncMock()
-    mock_discovery.run_candidate_discovery.side_effect = RuntimeError("SSKS service unavailable")
-
     analysis_service = AnalysisService(candidate_discovery_service=mock_discovery)
 
-    # Mock user profile and industry profile
-    user_uuid = uuid.uuid4()
-    mock_user_prof = UserSkillProfile(
-        id=uuid.uuid4(),
-        user_id=user_uuid,
-        skills=[
-            UserSkillProfileSkill(
-                id=uuid.uuid4(),
-                skill_id="SK-000878",
-                standard_name="MySQL",
-                proficiency_score=0.8,
-                evidence_confidence=0.9,
-                proficiency_level="ADVANCED",
-                mapping_status="RESOLVED",
-            )
-        ],
-    )
+    async_session = SyncSqliteAsyncSession(sync_session)
     req = AnalysisCreateRequest(
-        user_id=user_uuid,
+        user_id=DEFAULT_TEST_USER_ID,
         role_id="RL-000003",
         matching_method="RELATIONSHIP_AWARE",
     )
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_ind_prof = IndustryProfile(
-        id=uuid.uuid4(),
-        role_id="RL-000003",
-        role_name="Software Testing Intern",
-        requirements=[
-            IndustryProfileRequirement(
-                id=uuid.uuid4(),
-                skill_id="SK-000499",
-                standard_name="SQL",
-                demand_weight=1.0,
-                required_proficiency_score=0.6,
-                required_proficiency_level="INTERMEDIATE",
-                mapping_status="RESOLVED",
-            )
-        ],
-    )
 
-    mock_snapshot = MagicMock(snapshot_id=uuid.uuid4())
+    scheduled_tasks = []
 
-    with (
-        patch("app.services.analysis_service.resolve_user_profile", return_value=mock_user_prof),
-        patch("app.services.analysis_service.resolve_industry_profile", return_value=mock_ind_prof),
-        patch("app.services.analysis_service.resolve_snapshot", return_value=mock_snapshot),
-        patch("app.services.analysis_service.load_snapshot_knowledge", return_value=([], [])),
-        patch("app.services.analysis_service.validate_industry_profile"),
-        patch("app.services.analysis_service.validate_user_skill_profile"),
-    ):
-        analysis, c04_payload = await analysis_service.run_analysis(
-            session=mock_session,
+    class _FakeBackgroundTasks:
+        def add_task(self, fn, *args, **kwargs):
+            scheduled_tasks.append((fn, args, kwargs))
+
+    bg = _FakeBackgroundTasks()
+    analysis, c04_payload = run_coro(
+        analysis_service.run_analysis(
+            session=async_session,
             request=req,
+            background_tasks=bg,
             enable_candidate_discovery=True,
         )
+    )
+    assert len(scheduled_tasks) == 1
+    # Running the failing background task must swallow discovery exception without crashing
+    run_coro(scheduled_tasks[0][0]())
 
-    # Analysis completed normally despite discovery service exception
     assert analysis.status == AnalysisStatus.COMPLETED.value
     assert "readinessScore" in c04_payload
     assert "prioritySkills" in c04_payload
 
 
-# 12. Readiness scores, matching outputs, gap results, and reports remain strictly unchanged
-@pytest.mark.anyio
-async def test_14_readiness_scoring_and_report_outputs_unchanged():
-    mock_discovery = AsyncMock()
+def test_14_readiness_scoring_and_report_outputs_unchanged(sync_session):
+    mock_discovery = MagicMock()
+    mock_discovery.run_candidate_discovery = AsyncMock(return_value=None)
     analysis_service = AnalysisService(candidate_discovery_service=mock_discovery)
+    async_session = SyncSqliteAsyncSession(sync_session)
 
-    user_uuid = uuid.uuid4()
-    mock_user_prof = UserSkillProfile(
-        id=uuid.uuid4(),
-        user_id=user_uuid,
-        skills=[
-            UserSkillProfileSkill(
-                id=uuid.uuid4(),
-                skill_id="SK-000878",
-                standard_name="MySQL",
-                proficiency_score=0.8,
-                evidence_confidence=0.9,
-                proficiency_level="ADVANCED",
-                mapping_status="RESOLVED",
-            )
-        ],
-    )
     req = AnalysisCreateRequest(
-        user_id=user_uuid,
+        user_id=DEFAULT_TEST_USER_ID,
         role_id="RL-000003",
         matching_method="RELATIONSHIP_AWARE",
     )
-    mock_ind_prof = IndustryProfile(
-        id=uuid.uuid4(),
-        role_id="RL-000003",
-        role_name="Software Testing Intern",
-        requirements=[
-            IndustryProfileRequirement(
-                id=uuid.uuid4(),
-                skill_id="SK-000499",
-                standard_name="SQL",
-                demand_weight=1.0,
-                required_proficiency_score=0.6,
-                required_proficiency_level="INTERMEDIATE",
-                mapping_status="RESOLVED",
-            )
-        ],
-    )
-    mock_snapshot = MagicMock(snapshot_id=uuid.uuid4())
 
-    with (
-        patch("app.services.analysis_service.resolve_user_profile", return_value=mock_user_prof),
-        patch("app.services.analysis_service.resolve_industry_profile", return_value=mock_ind_prof),
-        patch("app.services.analysis_service.resolve_snapshot", return_value=mock_snapshot),
-        patch("app.services.analysis_service.load_snapshot_knowledge", return_value=([], [])),
-        patch("app.services.analysis_service.validate_industry_profile"),
-        patch("app.services.analysis_service.validate_user_skill_profile"),
-    ):
-        analysis_off, payload_off = await analysis_service.run_analysis(
-            session=AsyncMock(add=MagicMock()),
+    analysis_off, payload_off = run_coro(
+        analysis_service.run_analysis(
+            session=async_session,
             request=req,
             enable_candidate_discovery=False,
         )
-        analysis_on, payload_on = await analysis_service.run_analysis(
-            session=AsyncMock(add=MagicMock()),
+    )
+
+    scheduled_tasks = []
+
+    class _FakeBackgroundTasks:
+        def add_task(self, fn, *args, **kwargs):
+            scheduled_tasks.append(fn)
+
+    analysis_on, payload_on = run_coro(
+        analysis_service.run_analysis(
+            session=async_session,
             request=req,
+            background_tasks=_FakeBackgroundTasks(),
             enable_candidate_discovery=True,
         )
+    )
 
-    # Readiness scores and payload outputs are strictly identical
-    assert analysis_off.readiness_score == analysis_on.readiness_score
+    assert analysis_off.readiness_percentage == analysis_on.readiness_percentage
     assert payload_off["readinessScore"] == payload_on["readinessScore"]
     assert payload_off["prioritySkills"] == payload_on["prioritySkills"]
     assert payload_off["roleId"] == payload_on["roleId"]
 
 
-# 13. Verify no individual candidate records are written to C03 database
-@pytest.mark.anyio
-async def test_15_no_individual_candidate_records_written():
+def test_15_no_individual_candidate_records_written(sync_session):
     service = CandidateDiscoveryService()
-    analysis_id = uuid.uuid4()
-    snapshot_id = uuid.uuid4()
+    analysis_id = _seed_parent_analysis(sync_session)
+    vec = [0.5] * 384
+    _seed_ssks_embedding(sync_session, "SK-000931", vec)
+    _seed_ssks_embedding(sync_session, "SK-000932", vec)
 
-    added_objects = []
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
+    before_count = sync_session.scalar(select(func.count(CandidateDiscoveryRun.id))) or 0
 
-    mock_session_factory = MagicMock(return_value=AsyncMock())
-    mock_session_factory.return_value.__aenter__.return_value = mock_session
+    async def _run():
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-103"})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await service.run_candidate_discovery(
+                analysis_id=analysis_id,
+                unmatched_requirement_skill_ids=["SK-000932"],
+                unmatched_student_skill_ids=["SK-000931"],
+                verified_relationship_pairs=set(),
+                http_client=client,
+                session_factory=_make_session_factory(sync_session),
+            )
 
-    mock_embs = [
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-01",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h1",
-            embedding_text="t1",
-            embedding=[0.5] * 384,
-        ),
-        CachedSkillEmbedding(
-            snapshot_id=snapshot_id,
-            skill_id="SK-02",
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
-            embedding_dimension=384,
-            embedding_text_hash="h2",
-            embedding_text="t2",
-            embedding=[0.5] * 384,
-        ),
-    ]
-    mock_res = MagicMock()
-    mock_res.scalars.return_value.all.return_value = mock_embs
-    mock_session.execute.return_value = mock_res
-
-    mock_client = AsyncMock()
-    mock_client.post.return_value = MagicMock(status_code=201)
-
-    await service.run_candidate_discovery(
-        analysis_id=analysis_id,
-        snapshot_id=snapshot_id,
-        unmatched_requirement_skill_ids=["SK-02"],
-        unmatched_student_skill_ids=["SK-01"],
-        verified_relationship_pairs=set(),
-        http_client=mock_client,
-        session_factory=mock_session_factory,
-    )
-
-    # Only CandidateDiscoveryRun was added to session, no individual candidate rows
-    assert len(added_objects) == 1
-    assert isinstance(added_objects[0], CandidateDiscoveryRun)
+    run = run_coro(_run())
+    assert run is not None
+    after_count = sync_session.scalar(select(func.count(CandidateDiscoveryRun.id))) or 0
+    assert after_count == before_count + 1
 
 
-# 14. Broadened candidate discovery receives all skills even when all were matched
-@pytest.mark.anyio
-async def test_16_analysis_triggers_broadened_discovery_with_all_skills():
-    mock_discovery = AsyncMock()
+def test_16_analysis_triggers_broadened_discovery_with_all_skills(sync_session):
+    mock_discovery = MagicMock()
+    mock_discovery.run_candidate_discovery = AsyncMock(return_value=None)
     analysis_service = AnalysisService(candidate_discovery_service=mock_discovery)
+    async_session = SyncSqliteAsyncSession(sync_session)
 
     user_uuid = uuid.uuid4()
-    mock_user_prof = UserSkillProfile(
-        id=uuid.uuid4(),
+    stu = create_v1_2_user_profile(
+        sync_session,
         user_id=user_uuid,
         skills=[
-            UserSkillProfileSkill(
-                id=uuid.uuid4(),
-                skill_id="SK-000100",
-                standard_name="Python",
-                proficiency_score=0.8,
-                evidence_confidence=0.9,
-                proficiency_level="ADVANCED",
-                mapping_status="RESOLVED",
-            ),
-            UserSkillProfileSkill(
-                id=uuid.uuid4(),
-                skill_id="SK-000200",
-                standard_name="MySQL",
-                proficiency_score=0.7,
-                evidence_confidence=0.8,
-                proficiency_level="INTERMEDIATE",
-                mapping_status="RESOLVED",
-            ),
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python Programming",
+                "proficiency_score": 0.8,
+                "proficiency_level": "ADVANCED",
+                "evidence_confidence": 0.9,
+            },
+            {
+                "skill_id": "SK-000878",
+                "standard_name": "MySQL",
+                "proficiency_score": 0.7,
+                "proficiency_level": "INTERMEDIATE",
+                "evidence_confidence": 0.8,
+            },
         ],
     )
-    mock_ind_prof = IndustryProfile(
-        id=uuid.uuid4(),
-        role_id="RL-000001",
-        role_name="Backend Developer",
+    ind = create_v1_2_industry_profile(
+        sync_session,
+        role_id="RL-777001",
+        role_title="Backend Developer",
         requirements=[
-            IndustryProfileRequirement(
-                id=uuid.uuid4(),
-                skill_id="SK-000100",
-                standard_name="Python",
-                demand_weight=1.0,
-                required_proficiency_score=0.7,
-                required_proficiency_level="INTERMEDIATE",
-                mapping_status="RESOLVED",
-            ),
-            IndustryProfileRequirement(
-                id=uuid.uuid4(),
-                skill_id="SK-000300",
-                standard_name="SQL",
-                demand_weight=1.0,
-                required_proficiency_score=0.6,
-                required_proficiency_level="INTERMEDIATE",
-                mapping_status="RESOLVED",
-            ),
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python Programming",
+                "demand_weight": 1.0,
+                "required_proficiency_score": 0.7,
+                "required_proficiency_level": "INTERMEDIATE",
+            },
+            {
+                "skill_id": "SK-000200",
+                "standard_name": "SQL",
+                "demand_weight": 1.0,
+                "required_proficiency_score": 0.6,
+                "required_proficiency_level": "INTERMEDIATE",
+            },
         ],
     )
+
+    scheduled_tasks = []
+
+    class _FakeBackgroundTasks:
+        def add_task(self, fn, *args, **kwargs):
+            scheduled_tasks.append(fn)
+
     req = AnalysisCreateRequest(
         user_id=user_uuid,
-        role_id="RL-000001",
+        user_skill_profile_id=stu.id,
+        industry_profile_id=ind.id,
         matching_method="RELATIONSHIP_AWARE",
     )
-    mock_snapshot = MagicMock(snapshot_id=uuid.uuid4())
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-
-    # Verified relationship between MySQL and SQL
-    mock_rel = MagicMock(
-        source_skill_id="SK-000200",
-        target_skill_id="SK-000300",
-        relationship_type="NARROWER_THAN",
-        status="VERIFIED",
-    )
-
-    with (
-        patch("app.services.analysis_service.resolve_user_profile", return_value=mock_user_prof),
-        patch("app.services.analysis_service.resolve_industry_profile", return_value=mock_ind_prof),
-        patch("app.services.analysis_service.resolve_snapshot", return_value=mock_snapshot),
-        patch("app.services.analysis_service.load_snapshot_knowledge", return_value=([], [mock_rel])),
-        patch("app.services.analysis_service.validate_industry_profile"),
-        patch("app.services.analysis_service.validate_user_skill_profile"),
-    ):
-        analysis, _ = await analysis_service.run_analysis(
-            session=mock_session,
+    analysis, _ = run_coro(
+        analysis_service.run_analysis(
+            session=async_session,
             request=req,
+            background_tasks=_FakeBackgroundTasks(),
             enable_candidate_discovery=True,
         )
-
-    # Yield control to event loop to allow background discovery task to execute
-    await asyncio.sleep(0.05)
+    )
+    assert len(scheduled_tasks) == 1
+    run_coro(scheduled_tasks[0]())
 
     assert analysis.status == AnalysisStatus.COMPLETED.value
-    # Ensure candidate discovery was called with all requirement and student skills
     mock_discovery.run_candidate_discovery.assert_called_once()
     call_kwargs = mock_discovery.run_candidate_discovery.call_args.kwargs
-    assert set(call_kwargs["requirement_skill_ids"]) == {"SK-000100", "SK-000300"}
-    assert set(call_kwargs["student_skill_ids"]) == {"SK-000100", "SK-000200"}
-    assert ("SK-000200", "SK-000300") in call_kwargs["verified_relationship_pairs"]
-    assert ("SK-000300", "SK-000200") in call_kwargs["verified_relationship_pairs"]
+    assert set(call_kwargs["requirement_skill_ids"]) == {"SK-000100", "SK-000200"}
+    assert set(call_kwargs["student_skill_ids"]) == {"SK-000100", "SK-000878"}
+    assert ("SK-000878", "SK-000200") in call_kwargs["verified_relationship_pairs"]
+    assert ("SK-000200", "SK-000878") in call_kwargs["verified_relationship_pairs"]
 
+
+
+@pytest.mark.parametrize("auth_status", [401, 403])
+def test_17_ssks_authorization_rejection_fails_fast_and_persists_error_summary(
+    sync_session, auth_status
+):
+    service = CandidateDiscoveryService()
+    analysis_id = _seed_parent_analysis(sync_session)
+    vec = [0.5] * 384
+    for sid in ("SK-000941", "SK-000942", "SK-000943"):
+        _seed_ssks_embedding(sync_session, sid, vec)
+
+    post_attempts = 0
+
+    def mock_handler(request: httpx.Request):
+        nonlocal post_attempts
+        post_attempts += 1
+        return httpx.Response(
+            status_code=auth_status,
+            json={"detail": "Internal services are not authorized for this operation"},
+        )
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)) as client:
+            return await service.run_candidate_discovery(
+                analysis_id=analysis_id,
+                unmatched_requirement_skill_ids=["SK-000942", "SK-000943"],
+                unmatched_student_skill_ids=["SK-000941"],
+                verified_relationship_pairs=set(),
+                http_client=client,
+                session_factory=_make_session_factory(sync_session),
+            )
+
+    run = run_coro(_run())
+
+    # Fails fast after the first 401/403 without retries or remaining candidate submissions.
+    assert post_attempts == 1
+    assert run is not None
+    assert run.status == "FAILED"
+    assert run.candidates_submitted_count == 0
+    assert run.completed_at is not None
+    assert run.error_summary is not None
+    assert f"HTTP_{auth_status}" in run.error_summary
+    assert "require_hr_or_admin" in run.error_summary
+
+
+def test_18_all_submissions_failing_with_server_errors_persist_failed_run(
+    monkeypatch, sync_session
+):
+    service = CandidateDiscoveryService()
+    analysis_id = _seed_parent_analysis(sync_session)
+
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.candidate_discovery_service.asyncio.sleep", _noop_sleep)
+
+    vec = [0.5] * 384
+    _seed_ssks_embedding(sync_session, "SK-000951", vec)
+    _seed_ssks_embedding(sync_session, "SK-000952", vec)
+
+    async def _run():
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(status_code=503, json={"detail": "Unavailable"})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await service.run_candidate_discovery(
+                analysis_id=analysis_id,
+                unmatched_requirement_skill_ids=["SK-000952"],
+                unmatched_student_skill_ids=["SK-000951"],
+                verified_relationship_pairs=set(),
+                http_client=client,
+                session_factory=_make_session_factory(sync_session),
+            )
+
+    run = run_coro(_run())
+
+    assert run is not None
+    assert run.status == "FAILED"
+    assert run.candidates_submitted_count == 0
+    assert run.error_summary is not None
+    assert "MAX_RETRIES_EXCEEDED" in run.error_summary
+
+
+def test_19_discovery_run_immutability_trigger_blocks_post_finalization_mutations(sync_session):
+    from sqlalchemy.exc import IntegrityError
+
+    service = CandidateDiscoveryService()
+    analysis_id = _seed_parent_analysis(sync_session)
+    run = run_coro(
+        service.run_candidate_discovery(
+            analysis_id=analysis_id,
+            unmatched_requirement_skill_ids=[],
+            unmatched_student_skill_ids=[],
+            verified_relationship_pairs=set(),
+            session_factory=_make_session_factory(sync_session),
+        )
+    )
+    assert run is not None
+    assert run.status == "COMPLETED"
+
+    with pytest.raises(IntegrityError):
+        sync_session.execute(
+            update(CandidateDiscoveryRun)
+            .where(CandidateDiscoveryRun.id == run.id)
+            .values(status="FAILED")
+        )
+        sync_session.flush()
+    sync_session.rollback()
+
+    with pytest.raises(IntegrityError):
+        sync_session.execute(
+            delete(CandidateDiscoveryRun).where(CandidateDiscoveryRun.id == run.id)
+        )
+        sync_session.flush()
+    sync_session.rollback()
+
+
+def test_20_zero_readiness_credit_even_when_high_cosine_embeddings_submitted(sync_session):
+    vec = [1.0] + [0.0] * 383
+    _seed_ssks_embedding(sync_session, "SK-000961", vec)
+    _seed_ssks_embedding(sync_session, "SK-000962", vec)
+
+    user_uid = uuid.uuid4()
+    stu = create_v1_2_user_profile(
+        sync_session,
+        user_id=user_uid,
+        skills=[
+            {
+                "skill_id": "SK-000961",
+                "standard_name": "Skill SK-000961",
+                "proficiency_score": 0.9,
+                "proficiency_level": "ADVANCED",
+                "evidence_confidence": 1.0,
+            }
+        ],
+    )
+    ind = create_v1_2_industry_profile(
+        sync_session,
+        role_id=f"RL-{uuid.uuid4().int % 900000 + 100000}",
+        role_title="Embedding Zero Credit Role",
+        requirements=[
+            {
+                "skill_id": "SK-000962",
+                "standard_name": "Skill SK-000962",
+                "required_proficiency_level": "INTERMEDIATE",
+                "required_proficiency_score": 0.7,
+                "demand_weight": 1.0,
+            }
+        ],
+    )
+
+    discovery_service = CandidateDiscoveryService()
+    analysis_service = AnalysisService(candidate_discovery_service=discovery_service)
+    async_session = SyncSqliteAsyncSession(sync_session)
+
+    scheduled_tasks = []
+
+    class _FakeBackgroundTasks:
+        def add_task(self, fn, *args, **kwargs):
+            scheduled_tasks.append(fn)
+
+    analysis, c04_payload = run_coro(
+        analysis_service.run_analysis(
+            session=async_session,
+            request=AnalysisCreateRequest(
+                user_id=user_uid,
+                user_skill_profile_id=stu.id,
+                industry_profile_id=ind.id,
+                matching_method="RELATIONSHIP_AWARE",
+            ),
+            background_tasks=_FakeBackgroundTasks(),
+            enable_candidate_discovery=True,
+        )
+    )
+    assert len(scheduled_tasks) == 1
+    # Discovery uses live ssks.skill_embeddings without affecting completed readiness score.
+    assert float(analysis.readiness_percentage or 0) == 0.0
+    assert c04_payload["readinessScore"] == 0.0

@@ -24,6 +24,9 @@ from app.schemas.analysis import (
     AnalysisHistoryResponse,
     C04AnalysisResponse,
     CandidateDiscoveryRunOut,
+    EducationResultDetailOut,
+    ExperienceEvidenceOut,
+    ExperienceResultDetailOut,
     PrioritySkillOut,
     SkillResultDetailOut,
 )
@@ -328,6 +331,97 @@ async def get_analysis(
         _extract_industry_metadata(analysis)
     )
 
+    education_results_out = []
+    for er in getattr(analysis, "education_results", []) or []:
+        edu_req = getattr(er, "education_requirement", None)
+        stu_edu = getattr(er, "matched_user_education", None)
+        education_results_out.append(
+            EducationResultDetailOut(
+                id=er.id,
+                education_requirement_id=er.education_requirement_id,
+                matched_user_education_id=er.matched_user_education_id,
+                required_qualification_level=(
+                    edu_req.qualification_level if edu_req is not None else None
+                ),
+                accepted_fields=(
+                    list(edu_req.accepted_fields or [])
+                    if edu_req is not None
+                    else []
+                ),
+                completion_requirement=(
+                    edu_req.completion_requirement if edu_req is not None else None
+                ),
+                is_mandatory=(edu_req.is_mandatory if edu_req is not None else None),
+                student_qualification_level=(
+                    stu_edu.qualification_level if stu_edu is not None else None
+                ),
+                student_field_of_study=(
+                    stu_edu.field_of_study if stu_edu is not None else None
+                ),
+                student_completion_status=(
+                    stu_edu.completion_status if stu_edu is not None else None
+                ),
+                assessment_status=er.assessment_status,
+                qualification_match=er.qualification_match,
+                field_match=er.field_match,
+                completion_match=er.completion_match,
+                assessment_notes=er.assessment_notes,
+            )
+        )
+
+    experience_results_out = []
+    for xr in getattr(analysis, "experience_results", []) or []:
+        exp_req = getattr(xr, "experience_requirement", None)
+        evidence_out = []
+        for ev in getattr(xr, "evidence", []) or []:
+            stu_exp = getattr(ev, "user_experience", None)
+            evidence_out.append(
+                ExperienceEvidenceOut(
+                    id=ev.id,
+                    user_experience_id=ev.user_experience_id,
+                    position=(stu_exp.position if stu_exp is not None else None),
+                    experience_type=(
+                        stu_exp.experience_type if stu_exp is not None else None
+                    ),
+                    organisation=(
+                        stu_exp.organisation if stu_exp is not None else None
+                    ),
+                    start_date=(stu_exp.start_date if stu_exp is not None else None),
+                    end_date=(stu_exp.end_date if stu_exp is not None else None),
+                    is_current=(stu_exp.is_current if stu_exp is not None else None),
+                    counted_months=int(ev.counted_months),
+                    is_excluded=bool(ev.is_excluded),
+                    exclusion_reason=ev.exclusion_reason,
+                    relevance_notes=ev.relevance_notes,
+                )
+            )
+        experience_results_out.append(
+            ExperienceResultDetailOut(
+                id=xr.id,
+                experience_requirement_id=xr.experience_requirement_id,
+                minimum_years=(
+                    _to_float(exp_req.minimum_years) if exp_req is not None else None
+                ),
+                relevant_experience_required=(
+                    exp_req.relevant_experience_required
+                    if exp_req is not None
+                    else None
+                ),
+                accepted_experience_types=(
+                    list(exp_req.accepted_experience_types or [])
+                    if exp_req is not None
+                    else []
+                ),
+                assessment_status=xr.assessment_status,
+                required_months=xr.required_months,
+                qualifying_months=xr.qualifying_months,
+                experience_type_match=xr.experience_type_match,
+                relevance_match=xr.relevance_match,
+                assessment_notes=xr.assessment_notes,
+                evidence=evidence_out,
+            )
+        )
+
     return AnalysisDetailResponse(
         analysis_id=analysis.analysis_id,
         user_id=analysis.user_id,
@@ -350,6 +444,8 @@ async def get_analysis(
         failure_message=analysis.failure_message,
         skill_results=skill_results_out,
         priority_skills=priority_skills_out,
+        education_results=education_results_out,
+        experience_results=experience_results_out,
         c04_payload=c04_payload,
     )
 

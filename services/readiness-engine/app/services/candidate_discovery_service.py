@@ -5,25 +5,27 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import httpx
-from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config.settings import get_settings
 from app.db.session import get_sessionmaker
 from app.models.analysis import CandidateDiscoveryRun
-from app.models.cache import CachedSkillEmbedding
+from app.repositories.ssks_repo import SSKSRepository
 
 logger = logging.getLogger(__name__)
 
+_AUTH_ERROR_OUTCOMES = {"HTTP_401", "HTTP_403"}
 
-# Compute cosine similarity safely between two vectors, returning None for invalid inputs
+
 def compute_cosine_similarity(
     vec_a: Sequence[float] | None,
     vec_b: Sequence[float] | None,
     expected_dim: int | None = None,
 ) -> float | None:
+    """Compute cosine similarity safely between two vectors, returning None for invalid inputs."""
     if vec_a is None or vec_b is None:
         return None
     if len(vec_a) == 0 or len(vec_b) == 0:
@@ -44,7 +46,6 @@ def compute_cosine_similarity(
         norm_a_sq += a * a
         norm_b_sq += b * b
 
-    # Return zero similarity safely if either vector has zero magnitude
     if norm_a_sq <= 0.0 or norm_b_sq <= 0.0:
         return 0.0
 
@@ -59,25 +60,21 @@ class CandidatePair:
     similarity_score: float
 
 
-# Filter candidate pairs meeting threshold and rank deterministically with stable tie-breaking
 def filter_and_rank_candidates(
     candidate_pairs: Sequence[CandidatePair],
     threshold: float,
     max_candidates: int,
 ) -> list[CandidatePair]:
+    """Filter candidate pairs meeting the similarity threshold and rank deterministically."""
     eligible = [cp for cp in candidate_pairs if cp.similarity_score >= threshold]
-
-    # Sort descending by similarity score, breaking ties alphabetically by skill IDs
     eligible.sort(
         key=lambda c: (-c.similarity_score, c.source_skill_id, c.target_skill_id)
     )
-
     if max_candidates > 0:
         return eligible[:max_candidates]
     return eligible
 
 
-# Generate eligible skill pairs by excluding identical skills and verified taxonomy relationships
 def generate_candidate_skill_pairs(
     student_skill_ids: Sequence[str] | None = None,
     requirement_skill_ids: Sequence[str] | None = None,
@@ -85,6 +82,7 @@ def generate_candidate_skill_pairs(
     unmatched_student_skill_ids: Sequence[str] | None = None,
     unmatched_requirement_skill_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, str]]:
+    """Generate unique candidate pairs excluding identical skills and verified taxonomy links."""
     stu_ids = (
         student_skill_ids
         if student_skill_ids is not None
@@ -106,19 +104,12 @@ def generate_candidate_skill_pairs(
             continue
         for req_id in req_ids:
             clean_req = req_id.strip() if req_id else ""
-            if not clean_req:
-                continue
-            if clean_stu == clean_req:
+            if not clean_req or clean_stu == clean_req:
                 continue
 
             pair = (clean_stu, clean_req)
             reverse_pair = (clean_req, clean_stu)
-
-            # Exclude pairs already connected by a verified relationship in either direction
-            if (
-                pair in verified_pairs
-                or reverse_pair in verified_pairs
-            ):
+            if pair in verified_pairs or reverse_pair in verified_pairs:
                 continue
 
             if pair not in seen:
@@ -128,7 +119,6 @@ def generate_candidate_skill_pairs(
     return unique_pairs
 
 
-# Submit proposed candidate relationship to SSKS with bounded retries for transient failures
 async def submit_candidate_to_ssks(
     client: httpx.AsyncClient,
     ssks_base_url: str,
@@ -138,9 +128,8 @@ async def submit_candidate_to_ssks(
     analysis_id: uuid.UUID,
     max_retries: int = 3,
 ) -> tuple[bool, str]:
+    """Submit a proposed RELATED_TO candidate pair to SSKS with bounded transient retries."""
     endpoint = f"{ssks_base_url.rstrip('/')}/ssks/candidates/relationships"
-
-    # In SSKS, source_id references knowledge_sources; source C03 is recorded in review_note
     payload = {
         "source_skill_id": source_skill_id,
         "target_skill_id": target_skill_id,
@@ -158,28 +147,35 @@ async def submit_candidate_to_ssks(
             response = await client.post(endpoint, json=payload)
             if response.status_code == 201:
                 return True, "CREATED"
-            elif response.status_code == 409:
-                # Candidate or canonical relationship already exists in SSKS
+            if response.status_code == 409:
                 logger.info(
                     "Candidate pair (%s, %s) already registered in SSKS (409 Conflict)",
                     source_skill_id,
                     target_skill_id,
                 )
                 return True, "ALREADY_EXISTS"
-            elif 400 <= response.status_code < 500:
+            if response.status_code in (401, 403):
+                # SSKS POST /ssks/candidates/relationships requires HR/Admin JWT, so fail fast.
+                logger.warning(
+                    "SSKS candidate submission blocked by authorization (%d): %s",
+                    response.status_code,
+                    response.text,
+                )
+                return False, f"HTTP_{response.status_code}"
+            if 400 <= response.status_code < 500:
                 logger.warning(
                     "SSKS rejected candidate submission with status %d: %s",
                     response.status_code,
                     response.text,
                 )
                 return False, f"HTTP_{response.status_code}"
-            else:
-                logger.warning(
-                    "SSKS server error %d on attempt %d: %s",
-                    response.status_code,
-                    attempt + 1,
-                    response.text,
-                )
+
+            logger.warning(
+                "SSKS server error %d on attempt %d: %s",
+                response.status_code,
+                attempt + 1,
+                response.text,
+            )
         except (httpx.TimeoutException, httpx.NetworkError) as net_err:
             logger.warning(
                 "SSKS network exception on attempt %d/%d: %s",
@@ -194,12 +190,41 @@ async def submit_candidate_to_ssks(
     return False, "MAX_RETRIES_EXCEEDED"
 
 
+def _build_error_summary(
+    *,
+    newly_submitted_count: int,
+    failed_count: int,
+    outcomes: list[str],
+) -> str | None:
+    if failed_count == 0 and not outcomes:
+        return None
+    if any(outcome in _AUTH_ERROR_OUTCOMES for outcome in outcomes):
+        auth_code = next(o for o in outcomes if o in _AUTH_ERROR_OUTCOMES)
+        return (
+            f"SSKS candidate relationship submission rejected ({auth_code}): "
+            "POST /ssks/candidates/relationships enforces require_hr_or_admin Bearer JWT "
+            "and rejects internal service credentials. Discovery stopped without affecting readiness scoring."
+        )
+    if newly_submitted_count > 0:
+        return (
+            f"Partial submission failures: {newly_submitted_count} created, "
+            f"{failed_count} failed ({', '.join(dict.fromkeys(outcomes))})"
+        )
+    return (
+        f"All {failed_count} SSKS candidate submission(s) failed "
+        f"({', '.join(dict.fromkeys(outcomes))})"
+    )
+
+
 class CandidateDiscoveryService:
-    # Orchestrate candidate discovery, embedding similarity evaluation, and SSKS submission
+    """Orchestrate candidate similarity discovery using live SSKS skill embeddings."""
+
+    def __init__(self, ssks_repo: SSKSRepository | None = None) -> None:
+        self.ssks_repo = ssks_repo or SSKSRepository()
+
     async def run_candidate_discovery(
         self,
         analysis_id: uuid.UUID,
-        snapshot_id: uuid.UUID,
         requirement_skill_ids: list[str] | None = None,
         student_skill_ids: list[str] | None = None,
         verified_relationship_pairs: set[tuple[str, str]] | None = None,
@@ -211,16 +236,20 @@ class CandidateDiscoveryService:
         unmatched_requirement_skill_ids: list[str] | None = None,
         unmatched_student_skill_ids: list[str] | None = None,
     ) -> CandidateDiscoveryRun | None:
+        """Compute embedding similarity for candidate pairs and record a v1.2 audit run."""
         settings = get_settings()
         effective_threshold = (
             threshold
             if threshold is not None
             else settings.candidate_similarity_threshold
         )
-        effective_max = (
-            max_candidates
-            if max_candidates is not None
-            else settings.candidate_max_submissions_per_run
+        effective_max = max(
+            0,
+            int(
+                max_candidates
+                if max_candidates is not None
+                else settings.candidate_max_submissions_per_run
+            ),
         )
         model_id = embedding_model or settings.candidate_discovery_embedding_model
 
@@ -241,17 +270,21 @@ class CandidateDiscoveryService:
         started_at = datetime.now(UTC)
 
         async with factory() as session:
-            # Initialize tracking record in RUNNING status
+            # Create audit record in PENDING, then advance to PROCESSING before finalization.
             discovery_run = CandidateDiscoveryRun(
                 id=run_id,
                 analysis_id=analysis_id,
+                status="PENDING",
                 embedding_model=model_id,
-                similarity_threshold=effective_threshold,
-                status="RUNNING",
+                similarity_threshold=Decimal(str(effective_threshold)),
+                max_submissions=effective_max,
                 candidates_submitted_count=0,
                 started_at=started_at,
             )
             session.add(discovery_run)
+            await session.commit()
+
+            discovery_run.status = "PROCESSING"
             await session.commit()
 
             try:
@@ -263,43 +296,34 @@ class CandidateDiscoveryService:
 
                 if not candidate_skill_pairs:
                     discovery_run.status = "COMPLETED"
-                    discovery_run.completed_at = datetime.now(UTC)
+                    discovery_run.completed_at = max(started_at, datetime.now(UTC))
                     discovery_run.candidates_submitted_count = 0
                     await session.commit()
                     return discovery_run
 
-                # Load existing cached embeddings for all candidate skills in the snapshot
-                all_needed_skills = list(
-                    {s for pair in candidate_skill_pairs for s in pair}
+                all_needed_skills = sorted(
+                    {skill_id for pair in candidate_skill_pairs for skill_id in pair}
                 )
-                stmt = select(CachedSkillEmbedding).where(
-                    CachedSkillEmbedding.snapshot_id == snapshot_id,
-                    CachedSkillEmbedding.embedding_model == model_id,
-                    CachedSkillEmbedding.skill_id.in_(all_needed_skills),
+                embedding_records = await self.ssks_repo.get_skill_embeddings(
+                    session,
+                    skill_ids=all_needed_skills,
+                    embedding_model=model_id,
                 )
-                res = await session.execute(stmt)
-                db_embeddings = res.scalars().all()
+                embedding_map: dict[str, tuple[Sequence[float], int]] = {
+                    rec.skill_id: (rec.embedding, rec.embedding_dimension)
+                    for rec in embedding_records
+                    if rec.embedding
+                }
 
-                embedding_map: dict[str, tuple[list[float], int]] = {}
-                for row in db_embeddings:
-                    if row.embedding is not None:
-                        embedding_map[row.skill_id] = (
-                            row.embedding,
-                            row.embedding_dimension,
-                        )
-
-                # Compute cosine similarities for pairs with valid cached embeddings
                 scored_pairs: list[CandidatePair] = []
                 for stu_id, req_id in candidate_skill_pairs:
                     stu_emb_info = embedding_map.get(stu_id)
                     req_emb_info = embedding_map.get(req_id)
-
                     if not stu_emb_info or not req_emb_info:
                         continue
 
                     stu_vec, stu_dim = stu_emb_info
                     req_vec, req_dim = req_emb_info
-
                     if stu_dim != req_dim:
                         continue
 
@@ -321,19 +345,20 @@ class CandidateDiscoveryService:
                     max_candidates=effective_max,
                 )
 
-                if not eligible_candidates:
+                if not eligible_candidates or effective_max == 0:
                     discovery_run.status = "COMPLETED"
-                    discovery_run.completed_at = datetime.now(UTC)
+                    discovery_run.completed_at = max(started_at, datetime.now(UTC))
                     discovery_run.candidates_submitted_count = 0
                     await session.commit()
                     return discovery_run
 
-                # Submit eligible candidate pairs to SSKS
                 newly_submitted_count = 0
                 failed_count = 0
+                failure_outcomes: list[str] = []
+                auth_blocked = False
 
-                async def _perform_submissions(client: httpx.AsyncClient):
-                    nonlocal newly_submitted_count, failed_count
+                async def _perform_submissions(client: httpx.AsyncClient) -> None:
+                    nonlocal newly_submitted_count, failed_count, auth_blocked
                     for cand in eligible_candidates:
                         success, outcome = await submit_candidate_to_ssks(
                             client=client,
@@ -349,6 +374,10 @@ class CandidateDiscoveryService:
                                 newly_submitted_count += 1
                         else:
                             failed_count += 1
+                            failure_outcomes.append(outcome)
+                            if outcome in _AUTH_ERROR_OUTCOMES:
+                                auth_blocked = True
+                                break
 
                 if http_client is not None:
                     await _perform_submissions(http_client)
@@ -358,37 +387,41 @@ class CandidateDiscoveryService:
                     ) as client:
                         await _perform_submissions(client)
 
-                # Represent execution outcome accurately based on submission results
-                if failed_count > 0:
-                    if newly_submitted_count > 0:
-                        final_status = "PARTIALLY_COMPLETED"
-                    else:
-                        final_status = "FAILED"
+                if auth_blocked or (failed_count > 0 and newly_submitted_count == 0):
+                    final_status = "FAILED"
                 else:
                     final_status = "COMPLETED"
 
                 discovery_run.status = final_status
                 discovery_run.candidates_submitted_count = newly_submitted_count
-                discovery_run.completed_at = datetime.now(UTC)
+                discovery_run.error_summary = _build_error_summary(
+                    newly_submitted_count=newly_submitted_count,
+                    failed_count=failed_count,
+                    outcomes=failure_outcomes,
+                )
+                discovery_run.completed_at = max(started_at, datetime.now(UTC))
                 await session.commit()
                 return discovery_run
 
-            except Exception:
-                await session.rollback()
+            except Exception as err:  # noqa: BLE001
                 logger.exception(
-                    "Unexpected error executing candidate discovery for analysis %s",
+                    "Unexpected error during candidate discovery for analysis %s: %s",
                     analysis_id,
+                    err,
                 )
                 try:
-                    await session.execute(
-                        update(CandidateDiscoveryRun)
-                        .where(CandidateDiscoveryRun.id == run_id)
-                        .values(
-                            status="FAILED",
-                            completed_at=datetime.now(UTC),
-                        )
-                    )
+                    await session.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                discovery_run.status = "FAILED"
+                discovery_run.error_summary = str(err)[:1000]
+                discovery_run.completed_at = max(started_at, datetime.now(UTC))
+                try:
                     await session.commit()
-                except Exception as update_err:  # noqa: BLE001
-                    logger.error("Failed to persist run failure status: %s", update_err)
+                except Exception as commit_err:  # noqa: BLE001
+                    logger.warning(
+                        "Failed to persist FAILED status for discovery run %s: %s",
+                        run_id,
+                        commit_err,
+                    )
                 return None

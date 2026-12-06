@@ -1,12 +1,12 @@
+"""Profile validation and pipeline pre-check tests aligned with C03 v1.2 contracts."""
+
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
 from app.algorithms import match_skills
-from app.db.session import dispose_engine, get_sessionmaker
 from app.models.analysis import Analysis, AnalysisPrioritySkill, AnalysisSkillResult
 from app.models.profiles import (
     IndustryProfile,
@@ -25,38 +25,38 @@ from app.schemas.profile_validation import (
     validate_user_skill_profile_data,
 )
 from app.services.analysis_service import AnalysisService
-from app.services.profile_loader import _read_user_fixture
-
-SEED_DIR = Path(__file__).resolve().parents[1] / "seed"
-
-
-# Ensure clean engine state across async database tests
-@pytest.fixture
-async def cleanup_database_engine():
-    yield
-    await dispose_engine()
+from tests.mock_db import (
+    DEFAULT_TEST_USER_ID,
+    SyncSqliteAsyncSession,
+    create_v1_2_industry_profile,
+    run_coro,
+)
 
 
-# Helper to build a valid industry profile dict
 def _valid_industry_profile_dict() -> dict[str, Any]:
     return {
+        "profile_type": "ROLE",
         "role_id": "RL-000003",
         "primary_observed_title": "Software Engineer",
-        "mapping_status": "verified",
-        "career_level": "ENTRY_LEVEL",
+        "mapping_status": "VERIFIED",
+        "career_level": "JUNIOR",
         "profile_version": "2026-10-18T00:00:00Z",
         "requirements": [
             {
                 "skill_id": "SK-000100",
                 "standard_name": "Python Programming",
-                "mapping_status": "verified",
+                "mapping_status": "VERIFIED",
+                "skill_type": "TECHNICAL",
+                "required_proficiency_level": "INTERMEDIATE",
                 "required_proficiency_score": 0.75,
                 "demand_weight": 0.9,
             },
             {
                 "skill_id": "SK-000200",
                 "standard_name": "Database Design",
-                "mapping_status": "verified",
+                "mapping_status": "VERIFIED",
+                "skill_type": "TECHNICAL",
+                "required_proficiency_level": "INTERMEDIATE",
                 "required_proficiency_score": 0.6,
                 "demand_weight": 0.8,
             },
@@ -64,7 +64,6 @@ def _valid_industry_profile_dict() -> dict[str, Any]:
     }
 
 
-# Helper to build a valid user skill profile dict
 def _valid_user_skill_profile_dict() -> dict[str, Any]:
     return {
         "user_id": str(uuid.uuid4()),
@@ -73,14 +72,18 @@ def _valid_user_skill_profile_dict() -> dict[str, Any]:
             {
                 "skill_id": "SK-000100",
                 "standard_name": "Python Programming",
-                "mapping_status": "verified",
+                "mapping_status": "VERIFIED",
+                "skill_type": "TECHNICAL",
+                "proficiency_level": "ADVANCED",
                 "proficiency_score": 0.8,
                 "evidence_confidence": 0.95,
             },
             {
                 "skill_id": "SK-000200",
                 "standard_name": "Database Design",
-                "mapping_status": "verified",
+                "mapping_status": "VERIFIED",
+                "skill_type": "TECHNICAL",
+                "proficiency_level": "INTERMEDIATE",
                 "proficiency_score": 0.5,
                 "evidence_confidence": 0.85,
             },
@@ -88,42 +91,20 @@ def _valid_user_skill_profile_dict() -> dict[str, Any]:
     }
 
 
-def test_01_all_seed_files_valid_and_dynamically_loaded():
-    # Dynamically discover and validate all industry and user seed profiles
-    industry_files = list((SEED_DIR / "industry-role-profiles").glob("*.json"))
-    assert len(industry_files) >= 3, (
-        "Expected at least 3 industry profiles in seed directory"
-    )
+def test_01_valid_v1_2_industry_and_user_payloads_pass_validation():
+    ind_data = _valid_industry_profile_dict()
+    validated_ind = validate_industry_profile_data(ind_data)
+    assert validated_ind.role_id == "RL-000003"
+    assert validated_ind.career_level == "JUNIOR"
+    assert len(validated_ind.requirements) == 2
 
-    for file_path in industry_files:
-        with open(file_path, encoding="utf-8") as f:
-            import json
-
-            data = json.load(f)
-        profile_data = data.get("data", {}).get(
-            "industry_role_profile", data.get("data", {}).get("industryRoleProfile", {})
-        )
-        validated = validate_industry_profile_data(profile_data)
-        assert validated.role_id is not None or validated.candidate_role_id is not None
-        assert len(validated.requirements) > 0
-
-    user_files = list((SEED_DIR / "user-skill-profiles").glob("*.json"))
-    assert len(user_files) >= 1, (
-        "Expected at least 1 user skill profile in seed directory"
-    )
-
-    for file_path in user_files:
-        data = _read_user_fixture(file_path)
-        user_data = data.get("data", {}).get(
-            "user_skill_profile", data.get("data", {}).get("userSkillProfile", {})
-        )
-        validated_user = validate_user_skill_profile_data(user_data)
-        assert validated_user.user_id is not None
-        assert len(validated_user.skills) > 0
+    usr_data = _valid_user_skill_profile_dict()
+    validated_usr = validate_user_skill_profile_data(usr_data)
+    assert validated_usr.user_id is not None
+    assert len(validated_usr.skills) == 2
 
 
 def test_02_industry_profile_missing_required_fields():
-    # Empty requirements list must raise ProfileValidationError
     data = _valid_industry_profile_dict()
     data["requirements"] = []
     with pytest.raises(
@@ -131,7 +112,6 @@ def test_02_industry_profile_missing_required_fields():
     ):
         validate_industry_profile_data(data)
 
-    # Missing role_id on verified role must raise ProfileValidationError
     data2 = _valid_industry_profile_dict()
     data2["role_id"] = None
     with pytest.raises(ProfileValidationError, match="canonical role_id is missing"):
@@ -139,93 +119,95 @@ def test_02_industry_profile_missing_required_fields():
 
 
 def test_03_industry_requirement_missing_fields_and_incorrect_types():
-    # Non-numeric demand_weight
     req = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": 0.5,
         "demand_weight": "heavy",
     }
     with pytest.raises(ProfileValidationError, match="demand_weight' must be numeric"):
         validate_industry_requirement_data(req)
 
-    # Missing required_proficiency_score
-    req2 = {
+    # Missing demand_weight must raise
+    req_missing_weight = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
-        "demand_weight": 0.8,
+        "mapping_status": "VERIFIED",
+        "required_proficiency_score": 0.5,
     }
-    with pytest.raises(
-        ProfileValidationError, match="required_proficiency_score' is required"
-    ):
-        validate_industry_requirement_data(req2)
+    with pytest.raises(ProfileValidationError, match="demand_weight' is required"):
+        validate_industry_requirement_data(req_missing_weight)
+
+    # Nullable required_proficiency_score is allowed in v1.2 (C01 NULL -> UNASSESSED downstream)
+    req_null_prof = {
+        "skill_id": "SK-000100",
+        "standard_name": "Python",
+        "mapping_status": "VERIFIED",
+        "demand_weight": 0.8,
+        "required_proficiency_score": None,
+        "required_proficiency_level": None,
+    }
+    validated_null = validate_industry_requirement_data(req_null_prof)
+    assert validated_null.required_proficiency_score is None
+    assert validated_null.required_proficiency_level is None
 
 
 def test_04_industry_canonical_skill_id_and_mapping_status():
-    # Invalid mapping status
-    req = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "mapping_status": "UNKNOWN_STATUS",
-        "required_proficiency_score": 0.5,
-        "demand_weight": 0.8,
-    }
-    with pytest.raises(ProfileValidationError, match="invalid mapping_status"):
-        validate_industry_requirement_data(req)
+    for bad_status in ("UNKNOWN_STATUS", "resolved", "canonical"):
+        req = {
+            "skill_id": "SK-000100",
+            "standard_name": "Python",
+            "mapping_status": bad_status,
+            "required_proficiency_score": 0.5,
+            "demand_weight": 0.8,
+        }
+        with pytest.raises(ProfileValidationError, match="invalid mapping_status"):
+            validate_industry_requirement_data(req)
 
-    # Every canonical status with valid skill_id must pass validation
-    for canonical_status in (
-        "verified",
-        "resolved",
-        "canonical",
-        "CANONICAL",
-        "VERIFIED",
-    ):
+    # VERIFIED with canonical SK-XXXXXX passes (case-normalized to VERIFIED)
+    for raw_status in ("VERIFIED", "verified"):
         valid_req = {
             "skill_id": "SK-000100",
             "standard_name": "Python",
-            "mapping_status": canonical_status,
+            "mapping_status": raw_status,
             "required_proficiency_score": 0.5,
             "demand_weight": 0.8,
         }
         validated = validate_industry_requirement_data(valid_req)
-        assert validated.mapping_status == canonical_status.lower()
+        assert validated.mapping_status == "VERIFIED"
         assert validated.skill_id == "SK-000100"
 
-    # Canonical mapping statuses without canonical skill_id must be rejected
-    for canonical_status in ("verified", "resolved", "canonical", "CANONICAL"):
-        req_missing = {
-            "skill_id": None,
-            "standard_name": "Python",
-            "mapping_status": canonical_status,
-            "required_proficiency_score": 0.5,
-            "demand_weight": 0.8,
-        }
-        with pytest.raises(
-            ProfileValidationError, match="canonical skill_id is missing"
-        ):
-            validate_industry_requirement_data(req_missing)
+    # VERIFIED without canonical skill_id must be rejected
+    with pytest.raises(ProfileValidationError, match="canonical skill_id is missing"):
+        validate_industry_requirement_data(
+            {
+                "skill_id": None,
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "required_proficiency_score": 0.5,
+                "demand_weight": 0.8,
+            }
+        )
 
     # Malformed canonical skill_id
-    req3 = {
-        "skill_id": "INVALID-ID",
-        "standard_name": "Python",
-        "mapping_status": "verified",
-        "required_proficiency_score": 0.5,
-        "demand_weight": 0.8,
-    }
     with pytest.raises(ProfileValidationError, match="must match SK-XXXXXX"):
-        validate_industry_requirement_data(req3)
+        validate_industry_requirement_data(
+            {
+                "skill_id": "INVALID-ID",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "required_proficiency_score": 0.5,
+                "demand_weight": 0.8,
+            }
+        )
 
 
 def test_05_industry_numeric_boundaries_and_non_finite():
-    # Negative demand weight
     req = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": 0.5,
         "demand_weight": -0.1,
     }
@@ -234,11 +216,10 @@ def test_05_industry_numeric_boundaries_and_non_finite():
     ):
         validate_industry_requirement_data(req)
 
-    # Zero required_proficiency_score must be rejected (scoring divides by it)
     req2 = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": 0.0,
         "demand_weight": 0.8,
     }
@@ -248,11 +229,10 @@ def test_05_industry_numeric_boundaries_and_non_finite():
     ):
         validate_industry_requirement_data(req2)
 
-    # Score > 1.0 must be rejected
     req3 = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": 1.5,
         "demand_weight": 0.8,
     }
@@ -262,22 +242,20 @@ def test_05_industry_numeric_boundaries_and_non_finite():
     ):
         validate_industry_requirement_data(req3)
 
-    # NaN demand_weight
     req4 = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": 0.5,
         "demand_weight": float("nan"),
     }
     with pytest.raises(ProfileValidationError, match="demand_weight' must be finite"):
         validate_industry_requirement_data(req4)
 
-    # Infinite score
     req5 = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "required_proficiency_score": float("inf"),
         "demand_weight": 0.8,
     }
@@ -288,13 +266,12 @@ def test_05_industry_numeric_boundaries_and_non_finite():
 
 
 def test_06_industry_duplicate_skill_entries():
-    # Duplicate canonical skills in requirement list
     data = _valid_industry_profile_dict()
     data["requirements"].append(
         {
             "skill_id": "SK-000100",
             "standard_name": "Python Duplicate",
-            "mapping_status": "verified",
+            "mapping_status": "VERIFIED",
             "required_proficiency_score": 0.8,
             "demand_weight": 0.5,
         }
@@ -307,11 +284,10 @@ def test_06_industry_duplicate_skill_entries():
 
 
 def test_07_user_profile_missing_required_fields_and_types():
-    # Non-numeric evidence_confidence
     sk = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
         "proficiency_score": 0.5,
         "evidence_confidence": "high",
     }
@@ -320,114 +296,116 @@ def test_07_user_profile_missing_required_fields_and_types():
     ):
         validate_user_skill_data(sk)
 
-    # Missing proficiency_score
-    sk2 = {
+    sk_missing_conf = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
-        "mapping_status": "verified",
+        "mapping_status": "VERIFIED",
+        "proficiency_score": 0.5,
+    }
+    with pytest.raises(
+        ProfileValidationError, match="evidence_confidence' is required"
+    ):
+        validate_user_skill_data(sk_missing_conf)
+
+    # Nullable proficiency_score is allowed on UserSkillInput in v1.2
+    sk_null_prof = {
+        "skill_id": "SK-000100",
+        "standard_name": "Python",
+        "mapping_status": "VERIFIED",
+        "proficiency_score": None,
         "evidence_confidence": 0.8,
     }
-    with pytest.raises(ProfileValidationError, match="proficiency_score' is required"):
-        validate_user_skill_data(sk2)
+    validated = validate_user_skill_data(sk_null_prof)
+    assert validated.proficiency_score is None
 
 
 def test_08_user_canonical_skill_id_and_mapping_status():
-    # Invalid mapping status
-    sk = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "mapping_status": "NOT_A_STATUS",
-        "proficiency_score": 0.5,
-        "evidence_confidence": 0.8,
-    }
-    with pytest.raises(ProfileValidationError, match="invalid mapping_status"):
-        validate_user_skill_data(sk)
-
-    # Every canonical status with valid skill_id must pass validation
-    for canonical_status in (
-        "verified",
-        "resolved",
-        "canonical",
-        "CANONICAL",
-        "VERIFIED",
-    ):
-        valid_sk = {
+    for bad_status in ("NOT_A_STATUS", "resolved", "canonical"):
+        sk = {
             "skill_id": "SK-000100",
             "standard_name": "Python",
-            "mapping_status": canonical_status,
+            "mapping_status": bad_status,
             "proficiency_score": 0.5,
             "evidence_confidence": 0.8,
         }
-        validated = validate_user_skill_data(valid_sk)
-        assert validated.mapping_status == canonical_status.lower()
+        with pytest.raises(ProfileValidationError, match="invalid mapping_status"):
+            validate_user_skill_data(sk)
+
+    for raw_status in ("VERIFIED", "verified"):
+        validated = validate_user_skill_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": raw_status,
+                "proficiency_score": 0.5,
+                "evidence_confidence": 0.8,
+            }
+        )
+        assert validated.mapping_status == "VERIFIED"
         assert validated.skill_id == "SK-000100"
 
-    # Canonical mapping statuses without canonical skill_id must be rejected
-    for canonical_status in ("verified", "resolved", "canonical", "CANONICAL"):
-        sk_missing = {
-            "skill_id": None,
-            "standard_name": "Python",
-            "mapping_status": canonical_status,
-            "proficiency_score": 0.5,
-            "evidence_confidence": 0.8,
-        }
-        with pytest.raises(
-            ProfileValidationError, match="canonical skill_id is missing"
-        ):
-            validate_user_skill_data(sk_missing)
+    with pytest.raises(ProfileValidationError, match="canonical skill_id is missing"):
+        validate_user_skill_data(
+            {
+                "skill_id": None,
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "proficiency_score": 0.5,
+                "evidence_confidence": 0.8,
+            }
+        )
 
 
 def test_09_user_numeric_boundaries_and_non_finite():
-    # Out of range proficiency_score (< 0.0)
-    sk = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "mapping_status": "verified",
-        "proficiency_score": -0.2,
-        "evidence_confidence": 0.8,
-    }
     with pytest.raises(
         ProfileValidationError,
         match="proficiency_score -0.2 must be between 0.0 and 1.0",
     ):
-        validate_user_skill_data(sk)
+        validate_user_skill_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "proficiency_score": -0.2,
+                "evidence_confidence": 0.8,
+            }
+        )
 
-    # Out of range evidence_confidence (> 1.0)
-    sk2 = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "mapping_status": "verified",
-        "proficiency_score": 0.5,
-        "evidence_confidence": 1.2,
-    }
     with pytest.raises(
         ProfileValidationError,
         match="evidence_confidence 1.2 must be between 0.0 and 1.0",
     ):
-        validate_user_skill_data(sk2)
+        validate_user_skill_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "proficiency_score": 0.5,
+                "evidence_confidence": 1.2,
+            }
+        )
 
-    # NaN in student proficiency
-    sk3 = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "mapping_status": "verified",
-        "proficiency_score": float("nan"),
-        "evidence_confidence": 0.8,
-    }
     with pytest.raises(
         ProfileValidationError, match="proficiency_score' must be finite"
     ):
-        validate_user_skill_data(sk3)
+        validate_user_skill_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "proficiency_score": float("nan"),
+                "evidence_confidence": 0.8,
+            }
+        )
 
 
 def test_10_user_duplicate_skill_entries():
-    # Duplicate canonical skills in student skill profile
     data = _valid_user_skill_profile_dict()
     data["skills"].append(
         {
             "skill_id": "SK-000100",
             "standard_name": "Python Duplicate",
-            "mapping_status": "verified",
+            "mapping_status": "VERIFIED",
             "proficiency_score": 0.9,
             "evidence_confidence": 0.8,
         }
@@ -439,43 +417,51 @@ def test_10_user_duplicate_skill_entries():
         validate_user_skill_profile_data(data)
 
 
-def test_11_unresolved_mappings_and_unassessed_requirements_remain_valid():
-    # Test all unassessed statuses: unresolved, unmapped, candidate, provisional
-    for unassessed_status in ("unresolved", "unmapped", "candidate", "provisional"):
-        unresolved_req = {
+def test_11_candidate_and_unmapped_entries_remain_valid():
+    cand_req_id = str(uuid.uuid4())
+    validated_cand_req = validate_industry_requirement_data(
+        {
             "skill_id": None,
-            "candidate_skill_id": f"CAND-{unassessed_status}",
-            "standard_name": f"Emerging Skill {unassessed_status}",
-            "mapping_status": unassessed_status,
+            "candidate_skill_id": cand_req_id,
+            "standard_name": "Emerging Skill Candidate",
+            "mapping_status": "CANDIDATE",
             "required_proficiency_score": 0.5,
             "demand_weight": 0.7,
         }
-        validated_req = validate_industry_requirement_data(unresolved_req)
-        assert validated_req.mapping_status == unassessed_status
-        assert validated_req.skill_id is None
+    )
+    assert validated_cand_req.mapping_status == "CANDIDATE"
+    assert validated_cand_req.skill_id is None
 
-        unresolved_skill = {
+    validated_unmapped_req = validate_industry_requirement_data(
+        {
             "skill_id": None,
-            "candidate_skill_id": f"CAND-USER-{unassessed_status}",
-            "standard_name": f"Emerging Skill {unassessed_status}",
-            "mapping_status": unassessed_status,
+            "candidate_skill_id": None,
+            "standard_name": "Emerging Skill Unmapped",
+            "mapping_status": "UNMAPPED",
+            "required_proficiency_score": 0.5,
+            "demand_weight": 0.7,
+        }
+    )
+    assert validated_unmapped_req.mapping_status == "UNMAPPED"
+    assert validated_unmapped_req.skill_id is None
+
+    cand_user_id = str(uuid.uuid4())
+    validated_cand_skill = validate_user_skill_data(
+        {
+            "skill_id": None,
+            "candidate_skill_id": cand_user_id,
+            "standard_name": "Emerging User Skill",
+            "mapping_status": "CANDIDATE",
             "proficiency_score": 0.4,
             "evidence_confidence": 0.6,
         }
-        validated_skill = validate_user_skill_data(unresolved_skill)
-        assert validated_skill.mapping_status == unassessed_status
-        assert validated_skill.skill_id is None
+    )
+    assert validated_cand_skill.mapping_status == "CANDIDATE"
+    assert validated_cand_skill.skill_id is None
 
 
-@pytest.mark.anyio
-async def test_12_validation_failure_before_algorithm_1_invoked(
-    monkeypatch, cleanup_database_engine
-):
-    # Verify validation fails BEFORE Algorithm 1 runs, leaving no partial skill results
-    session_maker = get_sessionmaker()
+def test_12_validation_failure_before_algorithm_1_invoked(monkeypatch, sync_session):
     service = AnalysisService()
-
-    # Track whether match_skills is ever called
     match_invoked = False
 
     def tracked_match(*args, **kwargs):
@@ -485,116 +471,116 @@ async def test_12_validation_failure_before_algorithm_1_invoked(
 
     monkeypatch.setattr("app.services.analysis_service.match_skills", tracked_match)
 
-    async with session_maker() as session:
-        # Create an invalid industry profile in the database with score = 0.0
-        bad_role = IndustryProfile(
-            id=uuid.uuid4(),
-            role_id="RL-000999",
-            primary_observed_title="Bad Role",
-            mapping_status="verified",
-            career_level="ENTRY_LEVEL",
-            profile_version=f"v1-{uuid.uuid4().hex[:8]}",
-            raw_payload={},
-        )
-        bad_req = IndustryProfileRequirement(
-            id=uuid.uuid4(),
-            industry_profile_id=bad_role.id,
-            skill_id="SK-000999",
-            standard_name="Bad Skill",
-            primary_observed_term="Bad Skill",
-            observed_terms=[],
-            mapping_status="verified",
-            skill_type="TECHNICAL",
-            required_proficiency_level="BEGINNER",
-            required_proficiency_score=0.0,  # Invalid! Must be > 0.0
-            demand_weight=1.0,
-        )
-        bad_role_id = bad_role.id
-        bad_role.requirements.append(bad_req)
-        session.add(bad_role)
-        await session.commit()
+    # Create a C01/readiness role whose required_proficiency_score is 0.0 (fails > 0.0 validation)
+    bad_role = create_v1_2_industry_profile(
+        sync_session,
+        role_id="RL-000999",
+        role_title="Bad Role",
+        requirements=[
+            {
+                "skill_id": "SK-000999",
+                "standard_name": "Bad Skill",
+                "mapping_status": "VERIFIED",
+                "required_proficiency_level": "BEGINNER",
+                "required_proficiency_score": 0.0,
+                "demand_weight": 1.0,
+            }
+        ],
+    )
+    bad_role_id = bad_role.id
 
-        req = AnalysisCreateRequest(
-            industry_profile_id=bad_role_id,
-            matching_method="RELATIONSHIP_AWARE",
-        )
+    async_session = SyncSqliteAsyncSession(sync_session)
+    req = AnalysisCreateRequest(
+        user_id=DEFAULT_TEST_USER_ID,
+        industry_profile_id=bad_role_id,
+        matching_method="RELATIONSHIP_AWARE",
+    )
 
-        with pytest.raises(
-            ProfileValidationError,
-            match="required_proficiency_score 0.0 must be strictly > 0.0",
-        ):
-            await service.run_analysis(session, req)
+    with pytest.raises(
+        ProfileValidationError,
+        match="required_proficiency_score 0.0 must be strictly > 0.0",
+    ):
+        run_coro(service.run_analysis(async_session, req))
 
-        # Assert Algorithm 1 was NEVER executed
-        assert match_invoked is False, (
-            "Algorithm 1 (match_skills) must NOT be invoked when validation fails"
-        )
+    assert match_invoked is False
 
-        # Check DB: Analysis recorded as FAILED, no child rows created
-        stmt = select(Analysis).where(Analysis.industry_profile_id == bad_role_id)
-        res = await session.execute(stmt)
-        failed_analysis = res.scalars().first()
+    failed_analysis = sync_session.execute(
+        select(Analysis).where(Analysis.industry_profile_id == bad_role_id)
+    ).scalars().first()
+    assert failed_analysis is not None
+    assert failed_analysis.status == "FAILED"
+    assert "strictly > 0.0" in (failed_analysis.failure_message or "")
 
-        assert failed_analysis is not None
-        assert failed_analysis.status == "FAILED"
-        assert "strictly > 0.0" in (failed_analysis.error_message or "")
-
-        # Verify no skill results or priority rows were persisted
-        sr_stmt = select(AnalysisSkillResult).where(
-            AnalysisSkillResult.analysis_id == failed_analysis.analysis_id
-        )
-        sr_res = await session.execute(sr_stmt)
-        assert len(sr_res.scalars().all()) == 0
-
-        p_stmt = select(AnalysisPrioritySkill).where(
-            AnalysisPrioritySkill.analysis_id == failed_analysis.analysis_id
-        )
-        p_res = await session.execute(p_stmt)
-        assert len(p_res.scalars().all()) == 0
+    assert (
+        sync_session.execute(
+            select(AnalysisSkillResult).where(
+                AnalysisSkillResult.analysis_id == failed_analysis.analysis_id
+            )
+        ).scalars().all()
+        == []
+    )
+    assert (
+        sync_session.execute(
+            select(AnalysisPrioritySkill).where(
+                AnalysisPrioritySkill.analysis_id == failed_analysis.analysis_id
+            )
+        ).scalars().all()
+        == []
+    )
 
 
-@pytest.mark.anyio
-async def test_13_c04_contract_compatibility(cleanup_database_engine):
-    # Verify C04 response retains exact contract keys and structure
-    session_maker = get_sessionmaker()
+def test_13_c04_contract_compatibility(sync_session):
     service = AnalysisService()
+    async_session = SyncSqliteAsyncSession(sync_session)
 
-    async with session_maker() as session:
-        req = AnalysisCreateRequest(
-            role_id="RL-000003",
-            matching_method="RELATIONSHIP_AWARE",
-        )
-        analysis, c04_payload = await service.run_analysis(session, req)
+    req = AnalysisCreateRequest(
+        user_id=DEFAULT_TEST_USER_ID,
+        role_id="RL-000003",
+        matching_method="RELATIONSHIP_AWARE",
+    )
+    analysis, c04_payload = run_coro(
+        service.run_analysis(async_session, req, enable_candidate_discovery=False)
+    )
 
-        assert analysis.status == "COMPLETED"
-        assert "analysisId" in c04_payload
-        assert "user_id" in c04_payload
-        assert "roleId" in c04_payload
-        assert "roleName" in c04_payload
-        assert "readinessScore" in c04_payload
-        assert "prioritySkills" in c04_payload
+    assert analysis.status == "COMPLETED"
+    assert analysis.readiness_percentage is not None
+    for key in (
+        "analysisId",
+        "user_id",
+        "roleId",
+        "roleName",
+        "readinessScore",
+        "baselineReadinessScore",
+        "prioritySkills",
+    ):
+        assert key in c04_payload
 
-        # Validate with C04 response model
-        validated_c04 = C04AnalysisResponse.model_validate(c04_payload)
-        assert validated_c04.roleId == "RL-000003"
-        assert len(validated_c04.prioritySkills) > 0
+    assert 0.0 <= c04_payload["readinessScore"] <= 1.0
+    validated_c04 = C04AnalysisResponse.model_validate(c04_payload)
+    assert validated_c04.roleId == "RL-000003"
+    assert len(validated_c04.prioritySkills) > 0
 
-        # Verify priority skill item keys
-        first_p = c04_payload["prioritySkills"][0]
-        assert "skillId" in first_p
-        assert "skillName" in first_p
-        assert "priorityRank" in first_p
-        assert "learningPriority" in first_p
-        assert "gap" in first_p
+    first_p = c04_payload["prioritySkills"][0]
+    for key in (
+        "skillId",
+        "skillName",
+        "priorityRank",
+        "learningPriority",
+        "gap",
+        "requiredProficiencyLevel",
+    ):
+        assert key in first_p
 
 
 def test_14_sqlalchemy_model_validation_functions():
-    # Test validate_industry_profile and validate_user_skill_profile with valid model instances
     role = IndustryProfile(
         id=uuid.uuid4(),
+        source_profile_id=uuid.uuid4(),
+        profile_type="ROLE",
+        profile_status="PUBLISHED",
         role_id="RL-000001",
         primary_observed_title="Valid Role",
-        mapping_status="verified",
+        mapping_status="VERIFIED",
         career_level="MID_LEVEL",
         profile_version="v1",
         raw_payload={},
@@ -602,29 +588,27 @@ def test_14_sqlalchemy_model_validation_functions():
     req = IndustryProfileRequirement(
         id=uuid.uuid4(),
         industry_profile_id=role.id,
+        source_requirement_id=uuid.uuid4(),
         skill_id="SK-000123",
         standard_name="Valid Skill",
         primary_observed_term="Valid Skill",
         observed_terms=[],
-        mapping_status="verified",
+        mapping_status="VERIFIED",
         skill_type="TECHNICAL",
         required_proficiency_level="INTERMEDIATE",
         required_proficiency_score=0.7,
         demand_weight=0.8,
     )
     role.requirements.append(req)
-
-    # Valid profile should pass without exception
     validate_industry_profile(role)
 
-    # Missing requirements should raise
     role.requirements.clear()
     with pytest.raises(ProfileValidationError, match="requirements cannot be empty"):
         validate_industry_profile(role)
 
-    # Valid user skill profile should pass
     user_prof = UserSkillProfile(
         id=uuid.uuid4(),
+        source_profile_id=uuid.uuid4(),
         user_id=uuid.uuid4(),
         profile_version="v1",
         raw_payload={},
@@ -636,7 +620,7 @@ def test_14_sqlalchemy_model_validation_functions():
         standard_name="Valid Skill",
         primary_observed_term="Valid Skill",
         observed_terms=[],
-        mapping_status="verified",
+        mapping_status="VERIFIED",
         skill_type="TECHNICAL",
         proficiency_level="INTERMEDIATE",
         proficiency_score=0.75,
@@ -645,7 +629,6 @@ def test_14_sqlalchemy_model_validation_functions():
     user_prof.skills.append(skill)
     validate_user_skill_profile(user_prof)
 
-    # Invalid proficiency should raise
     skill.proficiency_score = 1.5
     with pytest.raises(
         ProfileValidationError,
@@ -655,38 +638,43 @@ def test_14_sqlalchemy_model_validation_functions():
 
 
 def test_15_proficiency_level_validation():
-    # 1. Industry profile requirement missing required_proficiency_level
     role = IndustryProfile(
         id=uuid.uuid4(),
+        source_profile_id=uuid.uuid4(),
+        profile_type="ROLE",
+        profile_status="PUBLISHED",
         role_id="RL-000100",
         primary_observed_title="Data Scientist",
-        mapping_status="verified",
-        career_level="ENTRY_LEVEL",
+        mapping_status="VERIFIED",
+        career_level="JUNIOR",
         profile_version="v1",
         raw_payload={},
     )
     req = IndustryProfileRequirement(
         id=uuid.uuid4(),
         industry_profile_id=role.id,
+        source_requirement_id=uuid.uuid4(),
         skill_id="SK-000100",
         standard_name="Python",
         primary_observed_term="Python",
         observed_terms=[],
-        mapping_status="verified",
+        mapping_status="VERIFIED",
         skill_type="TECHNICAL",
-        required_proficiency_level=None,  # Missing!
-        required_proficiency_score=0.8,
+        required_proficiency_level=None,
+        required_proficiency_score=None,
         demand_weight=0.9,
     )
     role.requirements.append(req)
+    # Null required proficiency is valid in v1.2 (treated downstream as UNASSESSED)
+    validate_industry_profile(role)
 
+    req.required_proficiency_level = ""
     with pytest.raises(
         ProfileValidationError,
-        match="required_proficiency_level is required and cannot be empty",
+        match="required_proficiency_level cannot be empty",
     ):
         validate_industry_profile(role)
 
-    # Invalid required_proficiency_level
     req.required_proficiency_level = "SUPER_HERO"
     with pytest.raises(
         ProfileValidationError,
@@ -694,9 +682,9 @@ def test_15_proficiency_level_validation():
     ):
         validate_industry_profile(role)
 
-    # 2. User skill profile missing proficiency_level
     user_prof = UserSkillProfile(
         id=uuid.uuid4(),
+        source_profile_id=uuid.uuid4(),
         user_id=uuid.uuid4(),
         profile_version="v1",
         raw_payload={},
@@ -708,21 +696,22 @@ def test_15_proficiency_level_validation():
         standard_name="Python",
         primary_observed_term="Python",
         observed_terms=[],
-        mapping_status="verified",
+        mapping_status="VERIFIED",
         skill_type="TECHNICAL",
-        proficiency_level="",  # Empty!
-        proficiency_score=0.8,
+        proficiency_level=None,
+        proficiency_score=None,
         evidence_confidence=0.9,
     )
     user_prof.skills.append(skill)
+    validate_user_skill_profile(user_prof)
 
+    skill.proficiency_level = ""
     with pytest.raises(
         ProfileValidationError,
-        match="proficiency_level is required and cannot be empty",
+        match="proficiency_level cannot be empty",
     ):
         validate_user_skill_profile(user_prof)
 
-    # Invalid user proficiency_level
     skill.proficiency_level = "UNKNOWN_TIER"
     with pytest.raises(
         ProfileValidationError,
@@ -730,29 +719,32 @@ def test_15_proficiency_level_validation():
     ):
         validate_user_skill_profile(user_prof)
 
-    # 3. Dictionary payload validation
-    req_dict_invalid = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "required_proficiency_level": "INVALID_TIER",
-        "required_proficiency_score": 0.8,
-        "demand_weight": 0.9,
-    }
     with pytest.raises(
         ProfileValidationError,
         match="invalid required_proficiency_level 'INVALID_TIER'",
     ):
-        validate_industry_requirement_data(req_dict_invalid)
+        validate_industry_requirement_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "required_proficiency_level": "INVALID_TIER",
+                "required_proficiency_score": 0.8,
+                "demand_weight": 0.9,
+            }
+        )
 
-    user_dict_invalid = {
-        "skill_id": "SK-000100",
-        "standard_name": "Python",
-        "proficiency_level": "INVALID_TIER",
-        "proficiency_score": 0.8,
-        "evidence_confidence": 0.9,
-    }
     with pytest.raises(
         ProfileValidationError,
         match="invalid proficiency_level 'INVALID_TIER'",
     ):
-        validate_user_skill_data(user_dict_invalid)
+        validate_user_skill_data(
+            {
+                "skill_id": "SK-000100",
+                "standard_name": "Python",
+                "mapping_status": "VERIFIED",
+                "proficiency_level": "INVALID_TIER",
+                "proficiency_score": 0.8,
+                "evidence_confidence": 0.9,
+            }
+        )

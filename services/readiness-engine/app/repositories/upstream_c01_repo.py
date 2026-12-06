@@ -21,7 +21,9 @@ from sqlalchemy import (
     Table,
     Text,
     Uuid,
+    and_,
     desc,
+    or_,
     select,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -238,6 +240,87 @@ def _to_header(row: Any) -> C01IndustryProfileHeader:
     )
 
 
+def evaluate_c01_profile_eligibility(
+    header: C01IndustryProfileHeader,
+) -> tuple[bool, str | None]:
+    """Validate whether a C01 profile is currently published and eligible for the C03 catalogue."""
+    if header.profile_status != "PUBLISHED":
+        return False, f"PROFILE_STATUS_{header.profile_status}"
+
+    if header.profile_type == "ROLE":
+        if (
+            header.mapping_status != "VERIFIED"
+            or not header.role_id
+            or header.candidate_role_id is not None
+        ):
+            return False, "ROLE_REQUIRES_VERIFIED_MAPPING"
+        if header.vacancy_id is not None or not header.career_level:
+            return False, "INVALID_ROLE_TARGET"
+        return True, None
+
+    if header.profile_type == "VACANCY":
+        if header.vacancy_id is None:
+            return False, "VACANCY_REQUIRES_VACANCY_ID"
+        if header.mapping_status == "VERIFIED" and (
+            not header.role_id or header.candidate_role_id is not None
+        ):
+            return False, "INVALID_VACANCY_MAPPING"
+        if header.mapping_status == "CANDIDATE" and (
+            header.role_id is not None or header.candidate_role_id is None
+        ):
+            return False, "INVALID_VACANCY_MAPPING"
+        if header.mapping_status == "UNMAPPED" and (
+            header.role_id is not None or header.candidate_role_id is not None
+        ):
+            return False, "INVALID_VACANCY_MAPPING"
+        if header.mapping_status not in ("VERIFIED", "CANDIDATE", "UNMAPPED"):
+            return False, "INVALID_VACANCY_MAPPING"
+        return True, None
+
+    return False, f"UNSUPPORTED_PROFILE_TYPE_{header.profile_type}"
+
+
+def is_c01_profile_eligible(header: C01IndustryProfileHeader) -> bool:
+    """Return True when a C01 profile is currently published and passes ROLE/VACANCY rules."""
+    eligible, _reason = evaluate_c01_profile_eligibility(header)
+    return eligible
+
+
+def live_eligible_c01_clause():
+    """SQL predicate matching currently published C01 profiles eligible for the C03 catalogue."""
+    t = role_profiles_table.c
+    role_eligible = and_(
+        t.profile_type == "ROLE",
+        t.mapping_status == "VERIFIED",
+        t.role_id.is_not(None),
+        t.candidate_role_id.is_(None),
+        t.vacancy_id.is_(None),
+        t.career_level.is_not(None),
+    )
+    vacancy_eligible = and_(
+        t.profile_type == "VACANCY",
+        t.vacancy_id.is_not(None),
+        or_(
+            and_(
+                t.mapping_status == "VERIFIED",
+                t.role_id.is_not(None),
+                t.candidate_role_id.is_(None),
+            ),
+            and_(
+                t.mapping_status == "CANDIDATE",
+                t.role_id.is_(None),
+                t.candidate_role_id.is_not(None),
+            ),
+            and_(
+                t.mapping_status == "UNMAPPED",
+                t.role_id.is_(None),
+                t.candidate_role_id.is_(None),
+            ),
+        ),
+    )
+    return and_(t.profile_status == "PUBLISHED", or_(role_eligible, vacancy_eligible))
+
+
 class UpstreamC01Repository:
     """Read-only access to C01 `job_market` role and vacancy profiles."""
 
@@ -251,11 +334,14 @@ class UpstreamC01Repository:
         vacancy_id: uuid.UUID | None = None,
         career_level: str | None = None,
         sector: str | None = None,
+        eligible_only: bool = False,
         limit: int = 100,
         offset: int = 0,
     ) -> list[C01IndustryProfileHeader]:
         t = role_profiles_table.c
-        stmt = select(role_profiles_table).where(t.profile_status == "PUBLISHED")
+        stmt = select(role_profiles_table).where(
+            live_eligible_c01_clause() if eligible_only else (t.profile_status == "PUBLISHED")
+        )
         if profile_type is not None:
             stmt = stmt.where(t.profile_type == profile_type)
         if role_id is not None:
@@ -285,6 +371,49 @@ class UpstreamC01Repository:
                 "job_market", "Failed to list published industry profiles", exc
             ) from exc
         return [_to_header(row) for row in rows]
+
+    async def list_all_profile_headers(
+        self,
+        session: AsyncSession,
+        *,
+        profile_status: str | None = None,
+        profile_type: str | None = None,
+    ) -> list[C01IndustryProfileHeader]:
+        """Return all C01 source profile headers matching optional status/type filters."""
+        t = role_profiles_table.c
+        stmt = select(role_profiles_table)
+        if profile_status is not None:
+            stmt = stmt.where(t.profile_status == profile_status)
+        if profile_type is not None:
+            stmt = stmt.where(t.profile_type == profile_type)
+        stmt = stmt.order_by(desc(t.published_at), desc(t.created_at), t.profile_id)
+        try:
+            rows = (await session.execute(stmt)).all()
+        except SQLAlchemyError as exc:
+            raise UpstreamQueryError(
+                "job_market", "Failed to list C01 source profile headers", exc
+            ) from exc
+        return [_to_header(row) for row in rows]
+
+    async def get_profile_headers_by_ids(
+        self,
+        session: AsyncSession,
+        source_profile_ids: Sequence[uuid.UUID],
+    ) -> dict[uuid.UUID, C01IndustryProfileHeader]:
+        """Fetch live C01 headers keyed by profile_id for stored snapshot comparison."""
+        clean_ids = [pid for pid in source_profile_ids if pid is not None]
+        if not clean_ids:
+            return {}
+        t = role_profiles_table.c
+        stmt = select(role_profiles_table).where(t.profile_id.in_(clean_ids))
+        try:
+            rows = (await session.execute(stmt)).all()
+        except SQLAlchemyError as exc:
+            raise UpstreamQueryError(
+                "job_market", "Failed to fetch C01 profile headers by IDs", exc
+            ) from exc
+        headers = [_to_header(row) for row in rows]
+        return {hdr.profile_id: hdr for hdr in headers}
 
     async def get_profile_header(
         self,

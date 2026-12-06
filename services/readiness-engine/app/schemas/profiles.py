@@ -1,3 +1,4 @@
+from datetime import datetime
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,12 @@ class IndustryProfileListItem(BaseModel):
     id: uuid.UUID | None = Field(
         None, description="Alias matching industry_profile_id"
     )
+    source_profile_id: uuid.UUID | None = Field(
+        None, description="Upstream C01 job_market.role_profiles profile_id"
+    )
+    profile_type: str | None = Field(
+        None, description="Source profile classification: ROLE or VACANCY"
+    )
     role_id: str | None = Field(
         None, description="Canonical or candidate role identifier from SSKS/C01"
     )
@@ -18,7 +25,7 @@ class IndustryProfileListItem(BaseModel):
         ..., description="The current role name stored in the industry profile"
     )
     career_level: str | None = Field(
-        None, description="Career-level classification (e.g., INTERNSHIP, JUNIOR)"
+        None, description="Career-level classification (e.g., INTERN, JUNIOR)"
     )
     domain_id: str | None = Field(
         None, description="Domain identifier (e.g., DOM-IT)"
@@ -33,10 +40,45 @@ class IndustryProfileListItem(BaseModel):
         None, description="Original observed job title from industry postings"
     )
     profile_version: str | None = Field(
-        None, description="Profile version timestamp"
+        None, description="Profile version string"
     )
     profile_status: str | None = Field(
-        None, description="Status of the industry profile (e.g., active)"
+        None, description="Authoritative current status (PUBLISHED, ARCHIVED, DRAFT)"
+    )
+    published_at: datetime | None = Field(
+        None, description="Publication timestamp of the source version"
     )
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class IndustryProfileSyncItem(BaseModel):
+    """Per-profile outcome recorded during manual industry profile synchronization."""
+
+    source_profile_id: uuid.UUID
+    snapshot_id: uuid.UUID | None = None
+    profile_type: str
+    role_id: str | None = None
+    vacancy_id: uuid.UUID | None = None
+    primary_observed_title: str
+    profile_version: str
+    mapping_status: str
+    profile_status: str
+    outcome: str
+    reason: str | None = None
+
+
+class IndustryProfileSyncSummary(BaseModel):
+    """Summary returned after an admin-triggered industry profile synchronization."""
+
+    synchronized_at: datetime
+    triggered_by: str | None = None
+    newly_discovered_count: int
+    created_snapshots_count: int
+    already_synchronized_count: int
+    no_longer_published_count: int
+    excluded_count: int
+    conflict_count: int
+    failed_count: int
+    active_catalogue_count: int
+    items: list[IndustryProfileSyncItem] = Field(default_factory=list)

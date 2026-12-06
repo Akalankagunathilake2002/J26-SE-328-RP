@@ -1,23 +1,22 @@
-import logging
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_db_session
+from app.api.dependencies import AdminPrincipal, get_db_session, require_admin_user
 from app.models.profiles import IndustryProfile
-from app.schemas.profiles import IndustryProfileListItem
-
-logger = logging.getLogger(__name__)
+from app.repositories.readiness_repo import ReadinessSnapshotRepository
+from app.schemas.profiles import IndustryProfileListItem, IndustryProfileSyncSummary
+from app.services.industry_sync_service import IndustryProfileSyncService
 
 router = APIRouter(prefix="/industry-profiles", tags=["industry-profiles"])
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+_readiness_repo = ReadinessSnapshotRepository()
+_sync_service = IndustryProfileSyncService(readiness_repo=_readiness_repo)
 
 
-# Convert a v1.2 IndustryProfile ORM snapshot to the API response schema
 def _to_list_item(profile: IndustryProfile) -> IndustryProfileListItem:
     role_identifier = (
         profile.role_id
@@ -30,6 +29,8 @@ def _to_list_item(profile: IndustryProfile) -> IndustryProfileListItem:
     return IndustryProfileListItem(
         industry_profile_id=profile.id,
         id=profile.id,
+        source_profile_id=profile.source_profile_id,
+        profile_type=profile.profile_type,
         role_id=role_identifier,
         role_name=resolved_title,
         career_level=profile.career_level,
@@ -39,15 +40,30 @@ def _to_list_item(profile: IndustryProfile) -> IndustryProfileListItem:
         primary_observed_title=profile.primary_observed_title,
         profile_version=profile.profile_version,
         profile_status=profile.profile_status,
+        published_at=profile.published_at,
     )
 
 
-# List stored immutable industry snapshots with optional v1.2 filters
+@router.post(
+    "/sync",
+    response_model=IndustryProfileSyncSummary,
+    summary="Manually synchronize published industry profiles from C01",
+    description="Admin-only explicit synchronization from job_market.role_profiles into immutable C03 snapshots.",
+)
+async def sync_industry_profiles(
+    session: DbSession,
+    admin: Annotated[AdminPrincipal, Depends(require_admin_user)],
+) -> Any:
+    """Explicitly synchronize currently published eligible C01 industry profiles."""
+    actor = admin.email or str(admin.user_id)
+    return await _sync_service.sync_published_profiles(session, triggered_by=actor)
+
+
 @router.get(
     "",
     response_model=list[IndustryProfileListItem],
     summary="List available industry profiles",
-    description="Retrieve available industry profiles with role IDs, names, career levels, and domains",
+    description="Retrieve synchronized C03 industry profiles filtered by live C01 publication and eligibility.",
 )
 async def get_industry_profiles(
     session: DbSession,
@@ -63,7 +79,7 @@ async def get_industry_profiles(
         str | None,
         Query(
             alias="status",
-            description="Filter profiles by v1.2 status: DRAFT, PUBLISHED, or ARCHIVED",
+            description="Filter profiles by current C01 source status: PUBLISHED (default), ARCHIVED, or DRAFT",
         ),
     ] = "PUBLISHED",
     latest_only: Annotated[
@@ -71,55 +87,30 @@ async def get_industry_profiles(
         Query(description="Return only the latest version per role/vacancy and career level"),
     ] = True,
 ) -> Any:
-    stmt = select(IndustryProfile)
-    if domain_id:
-        stmt = stmt.where(IndustryProfile.domain_id == domain_id)
-    if career_level:
-        stmt = stmt.where(IndustryProfile.career_level == career_level.strip().upper())
-    if status_filter:
-        stmt = stmt.where(IndustryProfile.profile_status == status_filter.strip().upper())
-
-    stmt = stmt.order_by(
-        IndustryProfile.primary_observed_title.asc(),
-        IndustryProfile.career_level.asc(),
-        IndustryProfile.received_at.desc(),
+    # Read-only intersection with live C01 status ensures GET never triggers sync or surfaces archived versions.
+    records = await _readiness_repo.list_synchronized_industry_catalogue(
+        session,
+        domain_id=domain_id,
+        career_level=career_level,
+        status_filter=status_filter,
+        latest_only=latest_only,
     )
-    records = list((await session.execute(stmt)).scalars().all())
-
-    if latest_only:
-        seen: set[tuple[str, str]] = set()
-        deduped: list[IndustryProfile] = []
-        for r in records:
-            role_key = str(
-                r.role_id
-                or r.candidate_role_id
-                or r.vacancy_id
-                or r.primary_observed_title
-                or r.id
-            ).strip().lower()
-            level_key = (r.career_level or "").strip().lower()
-            key = (role_key, level_key)
-            if key not in seen:
-                seen.add(key)
-                deduped.append(r)
-        records = deduped
-
     return [_to_list_item(p) for p in records]
 
 
-# Retrieve a single industry profile by unique UUID
 @router.get(
     "/{industry_profile_id}",
     response_model=IndustryProfileListItem,
     summary="Get industry profile by ID",
-    description="Retrieve a single industry profile by its unique UUID",
+    description="Retrieve a stored C03 industry profile snapshot by its unique UUID (including historical references).",
 )
 async def get_industry_profile(
     industry_profile_id: uuid.UUID,
     session: DbSession,
 ) -> Any:
-    stmt = select(IndustryProfile).where(IndustryProfile.id == industry_profile_id)
-    profile = (await session.execute(stmt)).scalars().first()
+    profile = await _readiness_repo.get_industry_snapshot_by_id(
+        session, industry_profile_id
+    )
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

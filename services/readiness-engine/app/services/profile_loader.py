@@ -1,26 +1,26 @@
-import json
 import uuid
-from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.algorithms.matching import AliasInput, RelationshipInput
-from app.models.cache import CachedAlias, CachedRelationship, KnowledgeSnapshot
-from app.models.profiles import (
-    IndustryProfile,
-    IndustryProfileRequirement,
-    UserSkillProfile,
-    UserSkillProfileSkill,
+from app.models.profiles import IndustryProfile, UserSkillProfile
+from app.repositories.readiness_repo import (
+    IngestionStatus,
+    ReadinessSnapshotRepository,
+)
+from app.repositories.upstream_c01_repo import (
+    UpstreamC01Repository,
+    is_c01_profile_eligible,
+)
+from app.repositories.upstream_c02_repo import (
+    C02ProfileAvailability,
+    UpstreamC02Repository,
 )
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "seed"
 
-
-# Raised when a required student or industry profile is not found in the database
 class ProfileNotFoundError(ValueError):
+    """Raised when a required student or industry profile is unavailable or ineligible."""
+
     def __init__(
         self,
         message: str,
@@ -32,399 +32,189 @@ class ProfileNotFoundError(ValueError):
         self.identifier = identifier
 
 
-# Raised when a required or active knowledge snapshot is not found in the database
-class SnapshotNotFoundError(ValueError):
-    def __init__(self, message: str, snapshot_id: Any = None):
-        super().__init__(message)
-        self.snapshot_id = snapshot_id
+def _parse_uuid(value: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
 
 
-# Parse user profile from disk synchronously to avoid blocking async event loop
-def _read_user_fixture(fixture_path: Path) -> dict[str, Any]:
-    with open(fixture_path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-# Parse industry profiles from disk synchronously
-def _read_industry_fixtures(
-    seed_dir: Path, role_id: str | None
-) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    for file_path in (seed_dir / "industry-role-profiles").glob("*.json"):
-        with open(file_path, encoding="utf-8") as f:
-            content = json.load(f)
-        role_profile = content.get("data", {}).get(
-            "industry_role_profile",
-            content.get("data", {}).get("industryRoleProfile", {}),
-        )
-        current_role_id = role_profile.get("role_id") or role_profile.get("roleId")
-        current_candidate_id = (
-            role_profile.get("candidate_role_id")
-            or role_profile.get("candidate_roleId")
-            or role_profile.get("candidateRoleId")
-        )
-        if (
-            role_id is None
-            or current_role_id == role_id
-            or current_candidate_id == role_id
-        ):
-            return content, role_profile
-    return None
-
-
-# Import a user skill profile from disk fixture into the database
-async def import_user_skill_profile_from_fixture(
-    session: AsyncSession,
-    fixture_path: Path | None = None,
-    user_id: uuid.UUID | None = None,
-    profile_id: uuid.UUID | None = None,
-) -> UserSkillProfile:
-    path = fixture_path or (
-        SEED_DIR / "user-skill-profiles" / "user_skill_profile_01.json"
-    )
-    if not path.exists():
-        raise FileNotFoundError(f"User skill profile fixture not found: {path}")
-
-    data = _read_user_fixture(path)
-    user_data = data.get("data", {}).get(
-        "user_skill_profile", data.get("data", {}).get("userSkillProfile", {})
-    )
-    raw_user_id = user_data.get("user_id") or user_data.get("userId")
-    resolved_user_id = (
-        user_id
-        or (uuid.UUID(str(raw_user_id)) if raw_user_id else None)
-        or uuid.UUID("1f40007d-6a6c-49ff-b8cc-dea297d258f2")
-    )
-    domain_obj = user_data.get("domain", {})
-    created_profile = UserSkillProfile(
-        id=profile_id or uuid.uuid4(),
-        user_id=resolved_user_id,
-        profile_version=user_data.get("profile_version")
-        or user_data.get("profileVersion", "2026-10-17T20:45:00Z"),
-        domain_id=domain_obj.get("domain_id") or domain_obj.get("domainId", "DOM-IT"),
-        domain_name=domain_obj.get("domain_name")
-        or domain_obj.get("domainName", "Information Technology"),
-        source_message_id=data.get("message_id", "FIXTURE-MSG-C02"),
-        raw_payload=data,
-    )
-
-    for item in user_data.get("skills", []):
-        prof_obj = item.get("proficiency", {})
-        prof_score = (
-            item.get("proficiency_score")
-            if "proficiency_score" in item
-            else (
-                prof_obj.get("score")
-                if isinstance(prof_obj, dict)
-                else item.get("proficiencyScore", 0.5)
-            )
-        )
-        prof_level = (
-            item.get("proficiency_level")
-            or (prof_obj.get("level") if isinstance(prof_obj, dict) else None)
-            or item.get("proficiencyLevel", "INTERMEDIATE")
-        )
-        conf = (
-            item.get("evidence_confidence")
-            if "evidence_confidence" in item
-            else item.get("evidenceConfidence", 1.0)
-        )
-        skill_entry = UserSkillProfileSkill(
-            id=uuid.uuid4(),
-            skill_id=item.get("skill_id") or item.get("skillId"),
-            candidate_skill_id=item.get("candidate_skill_id")
-            or item.get("candidateSkillId"),
-            standard_name=item.get("standard_name", ""),
-            primary_observed_term=item.get(
-                "primary_observed_term", item.get("standard_name", "")
-            ),
-            observed_terms=item.get("observed_terms", []),
-            mapping_status=item.get("mapping_status", "verified"),
-            skill_type=item.get("skill_type") or item.get("skillType", "TECHNICAL"),
-            proficiency_level=prof_level,
-            proficiency_score=float(prof_score),
-            evidence_confidence=float(conf),
-            verification_status=item.get("verification_status")
-            or item.get("verificationStatus", "VERIFIED"),
-        )
-        created_profile.skills.append(skill_entry)
-
-    session.add(created_profile)
-    await session.flush()
-    return created_profile
-
-
-# Import an industry role profile from disk fixture into the database
-async def import_industry_profile_from_fixture(
-    session: AsyncSession,
-    role_id: str | None = None,
-    profile_id: uuid.UUID | None = None,
-    seed_dir: Path | None = None,
-) -> IndustryProfile:
-    dir_path = seed_dir or SEED_DIR
-    matched_data = _read_industry_fixtures(dir_path, role_id)
-    if matched_data is None:
-        raise FileNotFoundError(
-            f"Industry role profile fixture not found for role_id '{role_id}' in {dir_path}"
-        )
-
-    full_payload, r_data = matched_data
-    domain_obj = r_data.get("domain", {})
-    created_role = IndustryProfile(
-        id=profile_id or uuid.uuid4(),
-        role_id=r_data.get("role_id") or r_data.get("roleId"),
-        candidate_role_id=(
-            r_data.get("candidate_role_id")
-            or r_data.get("candidate_roleId")
-            or r_data.get("candidateRoleId")
-        ),
-        role_name=r_data.get("primary_observed_title", "Target Role"),
-        primary_observed_title=r_data.get("primary_observed_title", "Target Role"),
-        observed_titles=r_data.get("observed_titles", []),
-        mapping_status=r_data.get("mapping_status", "verified"),
-        career_level=r_data.get("career_level")
-        or r_data.get("careerLevel", "ENTRY_LEVEL"),
-        profile_version=r_data.get("profile_version")
-        or r_data.get("profileVersion", "2026-10-17T20:00:00Z"),
-        domain_id=domain_obj.get("domain_id") or domain_obj.get("domainId", "DOM-IT"),
-        domain_name=domain_obj.get("domain_name")
-        or domain_obj.get("domainName", "Information Technology"),
-        source_message_id=full_payload.get("message_id", "FIXTURE-MSG-C01"),
-        raw_payload=full_payload,
-    )
-
-    for item in r_data.get("requirements", []):
-        req_prof = item.get("required_proficiency") or item.get(
-            "requiredProficiency", {}
-        )
-        prof_score = (
-            item.get("required_proficiency_score")
-            if "required_proficiency_score" in item
-            else (
-                req_prof.get("score")
-                if isinstance(req_prof, dict)
-                else item.get("requiredProficiencyScore", 0.5)
-            )
-        )
-        prof_level = (
-            item.get("required_proficiency_level")
-            or (req_prof.get("level") if isinstance(req_prof, dict) else None)
-            or item.get("requiredProficiencyLevel", "INTERMEDIATE")
-        )
-        weight = (
-            item.get("demand_weight")
-            if "demand_weight" in item
-            else item.get("DemandWeight", item.get("demandWeight", 1.0))
-        )
-        req_entry = IndustryProfileRequirement(
-            id=uuid.uuid4(),
-            skill_id=item.get("skill_id") or item.get("skillId"),
-            candidate_skill_id=item.get("candidate_skill_id")
-            or item.get("candidateSkillId"),
-            standard_name=item.get("standard_name", ""),
-            primary_observed_term=item.get(
-                "primary_observed_term", item.get("standard_name", "")
-            ),
-            observed_terms=item.get("observed_terms", []),
-            mapping_status=item.get("mapping_status", "verified"),
-            skill_type=item.get("skill_type") or item.get("skillType", "TECHNICAL"),
-            required_proficiency_level=prof_level,
-            required_proficiency_score=float(prof_score),
-            demand_weight=float(weight),
-        )
-        created_role.requirements.append(req_entry)
-
-    session.add(created_role)
-    await session.flush()
-    return created_role
-
-
-# Load student skill profile directly from the database without automatic seeding
 async def resolve_user_profile(
     session: AsyncSession,
     profile_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
-    allow_fixture_fallback: bool = False,
+    *,
+    readiness_repo: ReadinessSnapshotRepository | None = None,
+    c02_repo: UpstreamC02Repository | None = None,
 ) -> UserSkillProfile:
+    """Resolve a student profile snapshot or ingest it from structured C02 tables."""
     if profile_id is None and user_id is None:
         raise ProfileNotFoundError(
             "Ambiguous profile selection: either 'profile_id' or 'user_id' must be specified",
             profile_type="user_skill_profile",
         )
 
-    stmt = select(UserSkillProfile).options(selectinload(UserSkillProfile.skills))
+    readiness = readiness_repo or ReadinessSnapshotRepository()
+    c02 = c02_repo or UpstreamC02Repository()
 
     if profile_id is not None:
-        stmt = stmt.where(UserSkillProfile.id == profile_id)
+        existing = await readiness.get_user_snapshot_by_id(session, profile_id)
+        if existing is not None:
+            return existing
+
+        by_source = await readiness.get_user_snapshot_by_source_profile_id(
+            session, profile_id
+        )
+        if by_source is not None:
+            return by_source
+
+        lookup = await c02.get_profile_by_id(session, profile_id)
+        target = f"profile_id={profile_id}"
     else:
-        stmt = stmt.where(UserSkillProfile.user_id == user_id).order_by(
-            UserSkillProfile.received_at.desc()
+        assert user_id is not None
+        # Always query C02 for user_id lookups so newer structured profile versions are ingested.
+        lookup = await c02.get_latest_profile_for_user(session, user_id)
+        target = f"user_id={user_id}"
+
+    if lookup.status == C02ProfileAvailability.UNAVAILABLE or lookup.profile is None:
+        reason = f": {lookup.reason}" if lookup.reason else ""
+        raise ProfileNotFoundError(
+            f"User skill profile could not be resolved from database ({target}){reason}",
+            profile_type="user_skill_profile",
+            identifier=str(profile_id or user_id),
         )
 
-    result = await session.execute(stmt)
-    profile = result.scalars().first()
-    if profile is not None:
-        return profile
-
-    target = f"profile_id={profile_id}" if profile_id else f"user_id={user_id}"
-    raise ProfileNotFoundError(
-        f"User skill profile could not be resolved from database ({target})",
-        profile_type="user_skill_profile",
-        identifier=str(profile_id or user_id),
-    )
+    ingestion = await readiness.ingest_student_profile_snapshot(session, lookup)
+    if ingestion.status == IngestionStatus.UNAVAILABLE or ingestion.snapshot is None:
+        reason = f": {ingestion.reason}" if ingestion.reason else ""
+        raise ProfileNotFoundError(
+            f"User skill profile could not be resolved from database ({target}){reason}",
+            profile_type="user_skill_profile",
+            identifier=str(profile_id or user_id),
+        )
+    return ingestion.snapshot
 
 
-# Load industry role profile directly from the database without automatic seeding
 async def resolve_industry_profile(
     session: AsyncSession,
     profile_id: uuid.UUID | None = None,
     role_id: str | None = None,
-    allow_fixture_fallback: bool = False,
+    *,
+    readiness_repo: ReadinessSnapshotRepository | None = None,
+    c01_repo: UpstreamC01Repository | None = None,
 ) -> IndustryProfile:
+    """Resolve an eligible published C01 profile snapshot without silently selecting archived versions."""
     if profile_id is None and role_id is None:
         raise ProfileNotFoundError(
             "Ambiguous profile selection: either 'profile_id' or 'role_id' must be specified",
             profile_type="industry_profile",
         )
 
-    stmt = select(IndustryProfile).options(selectinload(IndustryProfile.requirements))
+    readiness = readiness_repo or ReadinessSnapshotRepository()
+    c01 = c01_repo or UpstreamC01Repository()
 
     if profile_id is not None:
-        stmt = stmt.where(IndustryProfile.id == profile_id)
+        existing = await readiness.get_industry_snapshot_by_id(session, profile_id)
+        if existing is None:
+            existing = await readiness.get_industry_snapshot_by_source_profile_id(
+                session, profile_id
+            )
+        if existing is not None:
+            live_hdr = await c01.get_profile_header(
+                session, existing.source_profile_id, published_only=False
+            )
+            if live_hdr is None or not is_c01_profile_eligible(live_hdr):
+                raise ProfileNotFoundError(
+                    f"Industry role profile '{profile_id}' is archived or no longer eligible in C01",
+                    profile_type="industry_profile",
+                    identifier=str(profile_id),
+                )
+            return existing
+
+        bundle = await c01.get_profile_bundle_by_id(
+            session, profile_id, published_only=True
+        )
+        if bundle is None or not is_c01_profile_eligible(bundle.header):
+            raise ProfileNotFoundError(
+                f"Industry role profile could not be resolved from database (profile_id={profile_id})",
+                profile_type="industry_profile",
+                identifier=str(profile_id),
+            )
+        ingestion = await readiness.ingest_industry_profile_snapshot(session, bundle)
+        assert ingestion.snapshot is not None
+        return ingestion.snapshot
+
+    assert role_id is not None
+    target = role_id.strip()
+    if not target:
+        raise ProfileNotFoundError(
+            "Industry role profile identifier cannot be empty",
+            profile_type="industry_profile",
+            identifier=role_id,
+        )
+
+    parsed_uuid = _parse_uuid(target)
+    if parsed_uuid is not None:
+        headers = await c01.list_published_profiles(
+            session, candidate_role_id=parsed_uuid, eligible_only=True, limit=1
+        )
+        if not headers:
+            headers = await c01.list_published_profiles(
+                session, vacancy_id=parsed_uuid, eligible_only=True, limit=1
+            )
     else:
-        stmt = stmt.where(
-            (IndustryProfile.role_id == role_id)
-            | (IndustryProfile.candidate_role_id == role_id)
-        ).order_by(IndustryProfile.received_at.desc())
-
-    result = await session.execute(stmt)
-    profile = result.scalars().first()
-    if profile is not None:
-        return profile
-
-    target = f"profile_id={profile_id}" if profile_id else f"role_id={role_id}"
-    raise ProfileNotFoundError(
-        f"Industry role profile could not be resolved from database ({target})",
-        profile_type="industry_profile",
-        identifier=str(profile_id or role_id),
-    )
-
-
-# Load knowledge snapshot from database without fallback creation
-async def resolve_snapshot(
-    session: AsyncSession,
-    snapshot_id: uuid.UUID | None = None,
-    allow_fixture_fallback: bool = False,
-) -> KnowledgeSnapshot:
-    stmt = select(KnowledgeSnapshot)
-    if snapshot_id is not None:
-        stmt = stmt.where(KnowledgeSnapshot.snapshot_id == snapshot_id)
-    else:
-        stmt = stmt.where(KnowledgeSnapshot.is_active.is_(True)).order_by(
-            KnowledgeSnapshot.generated_at.desc()
+        headers = await c01.list_published_profiles(
+            session, role_id=target, eligible_only=True, limit=1
         )
 
-    result = await session.execute(stmt)
-    snapshot = result.scalars().first()
-    if snapshot is not None:
-        return snapshot
-
-    target = f"snapshot_id={snapshot_id}" if snapshot_id else "active"
-    raise SnapshotNotFoundError(
-        f"Knowledge snapshot could not be found in database ({target})",
-        snapshot_id=str(snapshot_id or "active"),
-    )
-
-
-# Query cached aliases and relationships from the active snapshot
-async def load_snapshot_knowledge(
-    session: AsyncSession,
-    snapshot_id: uuid.UUID,
-) -> tuple[list[AliasInput], list[RelationshipInput]]:
-    alias_stmt = select(CachedAlias).where(CachedAlias.snapshot_id == snapshot_id)
-    alias_res = await session.execute(alias_stmt)
-    db_aliases = alias_res.scalars().all()
-
-    rel_stmt = select(CachedRelationship).where(
-        CachedRelationship.snapshot_id == snapshot_id
-    )
-    rel_res = await session.execute(rel_stmt)
-    db_rels = rel_res.scalars().all()
-
-    aliases = [
-        AliasInput(
-            alias_id=a.alias_id,
-            skill_id=a.skill_id,
-            alias_text=a.alias_text,
-            normalized_alias=a.normalized_alias,
+    if not headers:
+        raise ProfileNotFoundError(
+            f"Industry role profile could not be resolved from database (role_id={target})",
+            profile_type="industry_profile",
+            identifier=target,
         )
-        for a in db_aliases
-    ]
 
-    relationships = [
-        RelationshipInput(
-            relationship_id=r.relationship_id,
-            source_skill_id=r.source_skill_id,
-            target_skill_id=r.target_skill_id,
-            relationship_type=r.relationship_type,
-            verification_status=r.verification_status,
-            evidence_note=r.evidence_note,
+    bundle = await c01.get_profile_bundle_by_id(
+        session, headers[0].profile_id, published_only=True
+    )
+    if bundle is None or not is_c01_profile_eligible(bundle.header):
+        raise ProfileNotFoundError(
+            f"Industry role profile could not be resolved from database (role_id={target})",
+            profile_type="industry_profile",
+            identifier=target,
         )
-        for r in db_rels
-    ]
 
-    return aliases, relationships
+    ingestion = await readiness.ingest_industry_profile_snapshot(session, bundle)
+    assert ingestion.snapshot is not None
+    return ingestion.snapshot
 
 
-# Query available industry profiles directly from the authoritative table with optional filters
 async def list_industry_profiles(
     session: AsyncSession,
     domain_id: str | None = None,
     career_level: str | None = None,
-    status: str | None = "active",
+    status: str | None = "PUBLISHED",
     latest_only: bool = True,
+    *,
+    readiness_repo: ReadinessSnapshotRepository | None = None,
 ) -> list[IndustryProfile]:
-    stmt = select(IndustryProfile)
-
-    if domain_id:
-        stmt = stmt.where(IndustryProfile.domain_id == domain_id)
-    if career_level:
-        stmt = stmt.where(IndustryProfile.career_level == career_level)
-    if status:
-        stmt = stmt.where(IndustryProfile.profile_status == status)
-
-    stmt = stmt.order_by(
-        IndustryProfile.role_name.asc(),
-        IndustryProfile.career_level.asc(),
-        IndustryProfile.received_at.desc(),
+    """Query synchronized C03 industry snapshots intersecting live C01 status and eligibility."""
+    readiness = readiness_repo or ReadinessSnapshotRepository()
+    return await readiness.list_synchronized_industry_catalogue(
+        session,
+        domain_id=domain_id,
+        career_level=career_level,
+        status_filter=status,
+        latest_only=latest_only,
     )
 
-    result = await session.execute(stmt)
-    records = list(result.scalars().all())
 
-    if not latest_only:
-        return records
-
-    # Deduplicate by (role identifier/name, career level) keeping the newest received record
-    seen: set[tuple[str, str]] = set()
-    deduped: list[IndustryProfile] = []
-    for r in records:
-        role_key = (
-            r.role_id or r.candidate_role_id or r.role_name or str(r.id)
-        ).strip().lower()
-        level_key = (r.career_level or "").strip().lower()
-        key = (role_key, level_key)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(r)
-
-    return deduped
-
-
-# Query a single industry profile by UUID
 async def get_industry_profile_by_id(
     session: AsyncSession,
     profile_id: uuid.UUID,
+    *,
+    readiness_repo: ReadinessSnapshotRepository | None = None,
 ) -> IndustryProfile | None:
-    stmt = select(IndustryProfile).where(IndustryProfile.id == profile_id)
-    result = await session.execute(stmt)
-    return result.scalars().first()
+    """Query a single stored C03 industry snapshot by its UUID."""
+    readiness = readiness_repo or ReadinessSnapshotRepository()
+    return await readiness.get_industry_snapshot_by_id(session, profile_id)

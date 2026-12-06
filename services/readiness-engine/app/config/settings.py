@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     # Candidate discovery settings
     ssks_base_url: str = "http://localhost:8005"
+    auth_url: str = "http://auth-service:8006/auth"
     candidate_similarity_threshold: float = 0.60
     candidate_max_submissions_per_run: int = 10
     candidate_discovery_embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"

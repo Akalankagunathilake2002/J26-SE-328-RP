@@ -17,6 +17,8 @@ from app.algorithms import (
     RelationshipInput,
     RequirementInput,
     StudentSkillInput,
+    assess_education_requirements,
+    assess_experience_requirements,
     calculate_learning_priorities,
     calculate_skill_gaps,
     format_c04_payload,
@@ -26,6 +28,9 @@ from app.algorithms import (
 )
 from app.models.analysis import (
     Analysis,
+    AnalysisEducationResult,
+    AnalysisExperienceEvidence,
+    AnalysisExperienceResult,
     AnalysisPrioritySkill,
     AnalysisReport,
     AnalysisSkillResult,
@@ -42,6 +47,7 @@ from app.repositories import (
     UpstreamC01Repository,
     UpstreamC02Repository,
 )
+from app.repositories.upstream_c01_repo import is_c01_profile_eligible
 from app.schemas.analysis import AnalysisCreateRequest
 from app.schemas.profile_validation import (
     validate_industry_profile,
@@ -201,21 +207,28 @@ class AnalysisService:
             existing = await self.readiness_repo.get_industry_snapshot_by_id(
                 session, request.industry_profile_id
             )
+            if existing is None:
+                existing = await self.readiness_repo.get_industry_snapshot_by_source_profile_id(
+                    session, request.industry_profile_id
+                )
             if existing is not None:
+                live_hdr = await self.c01_repo.get_profile_header(
+                    session, existing.source_profile_id, published_only=False
+                )
+                if live_hdr is None or not is_c01_profile_eligible(live_hdr):
+                    raise ProfileNotFoundError(
+                        f"Industry profile '{request.industry_profile_id}' is archived or no longer eligible in C01 and cannot be used for a new analysis",
+                        profile_type="industry_profile",
+                        identifier=str(request.industry_profile_id),
+                    )
                 return existing
-
-            by_source = await self.readiness_repo.get_industry_snapshot_by_source_profile_id(
-                session, request.industry_profile_id
-            )
-            if by_source is not None:
-                return by_source
 
             bundle = await self.c01_repo.get_profile_bundle_by_id(
                 session, request.industry_profile_id, published_only=True
             )
-            if bundle is None:
+            if bundle is None or not is_c01_profile_eligible(bundle.header):
                 raise ProfileNotFoundError(
-                    f"Industry profile '{request.industry_profile_id}' not found in C03 snapshots or published C01 profiles",
+                    f"Industry profile '{request.industry_profile_id}' not found in eligible published C01 profiles",
                     profile_type="industry_profile",
                     identifier=str(request.industry_profile_id),
                 )
@@ -241,15 +254,15 @@ class AnalysisService:
         headers = []
         if parsed_uuid is not None:
             headers = await self.c01_repo.list_published_profiles(
-                session, candidate_role_id=parsed_uuid, limit=1
+                session, candidate_role_id=parsed_uuid, eligible_only=True, limit=1
             )
             if not headers:
                 headers = await self.c01_repo.list_published_profiles(
-                    session, vacancy_id=parsed_uuid, limit=1
+                    session, vacancy_id=parsed_uuid, eligible_only=True, limit=1
                 )
         else:
             headers = await self.c01_repo.list_published_profiles(
-                session, role_id=target, limit=1
+                session, role_id=target, eligible_only=True, limit=1
             )
 
         if not headers:
@@ -262,7 +275,7 @@ class AnalysisService:
         bundle = await self.c01_repo.get_profile_bundle_by_id(
             session, headers[0].profile_id, published_only=True
         )
-        if bundle is None:
+        if bundle is None or not is_c01_profile_eligible(bundle.header):
             raise ProfileNotFoundError(
                 f"Published C01 industry profile '{headers[0].profile_id}' could not be loaded",
                 profile_type="industry_profile",
@@ -592,11 +605,14 @@ class AnalysisService:
                     if matched_stu is not None:
                         matched_stu_id = matched_stu.id
 
-                # Enforce trigger invariant: NULL required_proficiency_score must stay UNASSESSED
                 effective_result_status = (
-                    "UNASSESSED"
-                    if req.required_proficiency_score is None
-                    else (gap_res.gap_classification if gap_res else "MISSING")
+                    gap_res.gap_classification
+                    if gap_res is not None
+                    else (
+                        "MISSING"
+                        if match_res is not None and match_res.result_status != "UNASSESSED"
+                        else "UNASSESSED"
+                    )
                 )
                 effective_match_type = (
                     readiness_item.match_type
@@ -768,8 +784,94 @@ class AnalysisService:
                 report_payload=baseline_payload,
             )
 
+            # Evaluate education and experience requirements separately from skill readiness
+            edu_assessments = assess_education_requirements(
+                industry_profile.education_requirements,
+                user_profile.education_records,
+            )
+            edu_result_rows: list[AnalysisEducationResult] = []
+            for edu_res in edu_assessments:
+                edu_req_id = _to_uuid_or_none(edu_res.education_requirement_id)
+                if edu_req_id is None:
+                    continue
+                edu_result_rows.append(
+                    AnalysisEducationResult(
+                        id=uuid.uuid4(),
+                        analysis_id=analysis.analysis_id,
+                        user_skill_profile_id=user_profile.id,
+                        industry_profile_id=industry_profile.id,
+                        education_requirement_id=edu_req_id,
+                        matched_user_education_id=_to_uuid_or_none(
+                            edu_res.matched_user_education_id
+                        ),
+                        assessment_status=edu_res.assessment_status,
+                        qualification_match=edu_res.qualification_match,
+                        field_match=edu_res.field_match,
+                        completion_match=edu_res.completion_match,
+                        assessment_notes=edu_res.assessment_notes,
+                    )
+                )
+
+            exp_assessments = assess_experience_requirements(
+                industry_profile.experience_requirements,
+                user_profile.experience_records,
+                target_role_id=industry_profile.role_id,
+                target_candidate_role_id=industry_profile.candidate_role_id,
+                target_role_title=industry_profile.primary_observed_title,
+                reference_date=start_time.date(),
+            )
+            exp_result_rows: list[AnalysisExperienceResult] = []
+            exp_evidence_rows: list[AnalysisExperienceEvidence] = []
+            exp_evidence_by_result_id: dict[str, list[AnalysisExperienceEvidence]] = {}
+            for exp_res in exp_assessments:
+                exp_req_id = _to_uuid_or_none(exp_res.experience_requirement_id)
+                if exp_req_id is None:
+                    continue
+                exp_result_id = uuid.uuid4()
+                exp_row = AnalysisExperienceResult(
+                    id=exp_result_id,
+                    analysis_id=analysis.analysis_id,
+                    user_skill_profile_id=user_profile.id,
+                    industry_profile_id=industry_profile.id,
+                    experience_requirement_id=exp_req_id,
+                    assessment_status=exp_res.assessment_status,
+                    required_months=exp_res.required_months,
+                    qualifying_months=exp_res.qualifying_months,
+                    experience_type_match=exp_res.experience_type_match,
+                    relevance_match=exp_res.relevance_match,
+                    assessment_notes=exp_res.assessment_notes,
+                )
+                exp_result_rows.append(exp_row)
+                ev_list: list[AnalysisExperienceEvidence] = []
+                for ev in exp_res.evidence:
+                    stu_exp_id = _to_uuid_or_none(ev.user_experience_id)
+                    if stu_exp_id is None:
+                        continue
+                    ev_row = AnalysisExperienceEvidence(
+                        id=uuid.uuid4(),
+                        analysis_experience_result_id=exp_result_id,
+                        user_skill_profile_id=user_profile.id,
+                        user_experience_id=stu_exp_id,
+                        counted_months=ev.counted_months,
+                        is_excluded=ev.is_excluded,
+                        exclusion_reason=ev.exclusion_reason,
+                        relevance_notes=ev.relevance_notes,
+                    )
+                    ev_list.append(ev_row)
+                    exp_evidence_rows.append(ev_row)
+                exp_evidence_by_result_id[str(exp_result_id)] = ev_list
+
             # Pre-generate explanation report without mutating ORM relationship attributes
             req_by_id = {str(r.id): r for r in industry_profile.requirements}
+            edu_reqs_by_id = {
+                str(e.id): e for e in industry_profile.education_requirements
+            }
+            user_edus_by_id = {str(e.id): e for e in user_profile.education_records}
+            exp_reqs_by_id = {
+                str(x.id): x for x in industry_profile.experience_requirements
+            }
+            user_exps_by_id = {str(x.id): x for x in user_profile.experience_records}
+
             explanation_response = build_analysis_explanation_report(
                 analysis,
                 match_provenance_by_req_id=match_provenance_by_req_id,
@@ -781,6 +883,13 @@ class AnalysisService:
                 completed_at_override=complete_time,
                 requirements_by_id=req_by_id,
                 student_skills_by_id=student_skill_by_id,
+                education_results_override=edu_result_rows,
+                experience_results_override=exp_result_rows,
+                edu_reqs_by_id=edu_reqs_by_id,
+                user_edus_by_id=user_edus_by_id,
+                exp_reqs_by_id=exp_reqs_by_id,
+                user_exps_by_id=user_exps_by_id,
+                evidence_by_result_id=exp_evidence_by_result_id,
             )
             explanation_report = AnalysisReport(
                 id=uuid.uuid4(),
@@ -794,8 +903,13 @@ class AnalysisService:
 
             session.add_all(skill_result_rows)
             session.add_all(priority_rows)
+            session.add_all(edu_result_rows)
+            session.add_all(exp_result_rows)
             session.add_all([c04_report, baseline_report, explanation_report])
             await session.flush()
+            if exp_evidence_rows:
+                session.add_all(exp_evidence_rows)
+                await session.flush()
 
             finalize_res = await session.execute(
                 update(Analysis)
@@ -848,7 +962,6 @@ class AnalysisService:
                         try:
                             await self.candidate_discovery_service.run_candidate_discovery(
                                 analysis_id=analysis.analysis_id,
-                                snapshot_id=request.snapshot_id or analysis.analysis_id,
                                 requirement_skill_ids=all_req_skill_ids,
                                 student_skill_ids=all_stu_skill_ids,
                                 verified_relationship_pairs=verified_pairs,
@@ -915,6 +1028,18 @@ class AnalysisService:
                 selectinload(Analysis.priority_skills),
                 selectinload(Analysis.reports),
                 selectinload(Analysis.industry_profile),
+                selectinload(Analysis.education_results).selectinload(
+                    AnalysisEducationResult.education_requirement
+                ),
+                selectinload(Analysis.education_results).selectinload(
+                    AnalysisEducationResult.matched_user_education
+                ),
+                selectinload(Analysis.experience_results).selectinload(
+                    AnalysisExperienceResult.experience_requirement
+                ),
+                selectinload(Analysis.experience_results)
+                .selectinload(AnalysisExperienceResult.evidence)
+                .selectinload(AnalysisExperienceEvidence.user_experience),
             )
             .where(Analysis.analysis_id == analysis_id)
         )

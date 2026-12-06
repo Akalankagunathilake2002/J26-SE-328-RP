@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -31,7 +32,11 @@ from app.repositories.common import (
     SnapshotConflictError,
     SnapshotIntegrityError,
 )
-from app.repositories.upstream_c01_repo import C01IndustryProfileBundle
+from app.repositories.upstream_c01_repo import (
+    C01IndustryProfileBundle,
+    live_eligible_c01_clause,
+    role_profiles_table,
+)
 from app.repositories.upstream_c02_repo import (
     C02EducationRecord,
     C02ExperienceRecord,
@@ -125,6 +130,168 @@ def _validate_mapping_pair(
             raise SnapshotIntegrityError(
                 f"{context}: UNMAPPED mapping requires both IDs to be NULL"
             )
+
+
+def _norm_decimal(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    dec = value if isinstance(value, Decimal) else Decimal(str(value))
+    return dec.normalize()
+
+
+def _existing_industry_signature(profile: IndustryProfile) -> tuple[Any, ...]:
+    header_sig = (
+        profile.profile_type,
+        profile.vacancy_id,
+        profile.role_id,
+        profile.candidate_role_id,
+        profile.primary_observed_title,
+        tuple(profile.observed_titles or ()),
+        profile.mapping_status,
+        profile.career_level,
+        profile.domain_id,
+        profile.sector,
+        profile.job_posting_count,
+        profile.ads_with_text,
+        profile.observation_period_from,
+        profile.observation_period_to,
+    )
+    reqs_sig = tuple(
+        sorted(
+            (
+                (
+                    r.source_requirement_id,
+                    r.skill_id,
+                    r.candidate_skill_id,
+                    r.standard_name,
+                    r.primary_observed_term,
+                    tuple(r.observed_terms or ()),
+                    r.mapping_status,
+                    r.skill_type,
+                    r.importance,
+                    _norm_decimal(r.demand_weight),
+                    _norm_decimal(r.demand_frequency),
+                    r.job_ads_containing_skill,
+                    r.required_proficiency_level,
+                    _norm_decimal(r.required_proficiency_score),
+                )
+                for r in profile.requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    edu_sig = tuple(
+        sorted(
+            (
+                (
+                    e.source_education_req_id,
+                    e.qualification_level,
+                    tuple(e.accepted_fields or ()),
+                    e.completion_requirement,
+                    bool(e.is_mandatory),
+                    e.job_ads_count,
+                )
+                for e in profile.education_requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    exp_sig = tuple(
+        sorted(
+            (
+                (
+                    x.source_experience_req_id,
+                    _norm_decimal(x.minimum_years),
+                    bool(x.relevant_experience_required),
+                    tuple(x.accepted_experience_types or ()),
+                    x.job_ads_count,
+                )
+                for x in profile.experience_requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    return (header_sig, reqs_sig, edu_sig, exp_sig)
+
+
+def _bundle_industry_signature(bundle: C01IndustryProfileBundle) -> tuple[Any, ...]:
+    hdr = bundle.header
+    header_sig = (
+        hdr.profile_type,
+        hdr.vacancy_id,
+        hdr.role_id,
+        hdr.candidate_role_id,
+        hdr.primary_observed_title,
+        tuple(hdr.observed_titles or ()),
+        hdr.mapping_status,
+        hdr.career_level,
+        hdr.domain_id,
+        hdr.sector,
+        hdr.job_posting_count,
+        hdr.ads_with_text,
+        hdr.observation_period_from,
+        hdr.observation_period_to,
+    )
+    reqs_sig = tuple(
+        sorted(
+            (
+                (
+                    r.requirement_id,
+                    r.skill_id,
+                    r.candidate_skill_id,
+                    r.standard_name,
+                    r.primary_observed_term,
+                    tuple(r.observed_terms or ()),
+                    r.mapping_status,
+                    r.skill_type,
+                    r.importance,
+                    _norm_decimal(r.demand_weight),
+                    _norm_decimal(r.demand_frequency),
+                    r.job_ads_containing_skill,
+                    r.required_proficiency_level,
+                    _norm_decimal(r.required_proficiency_score),
+                )
+                for r in bundle.requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    edu_sig = tuple(
+        sorted(
+            (
+                (
+                    e.education_req_id,
+                    e.qualification_level,
+                    tuple(e.accepted_fields or ()),
+                    e.completion_requirement or "EITHER",
+                    bool(e.is_mandatory) if e.is_mandatory is not None else False,
+                    e.job_ads_count,
+                )
+                for e in bundle.education_requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    exp_sig = tuple(
+        sorted(
+            (
+                (
+                    x.experience_req_id,
+                    _norm_decimal(x.minimum_years),
+                    (
+                        bool(x.relevant_experience_required)
+                        if x.relevant_experience_required is not None
+                        else False
+                    ),
+                    tuple(x.accepted_experience_types or ()),
+                    x.job_ads_count,
+                )
+                for x in bundle.experience_requirements
+            ),
+            key=lambda item: str(item[0]),
+        )
+    )
+    return (header_sig, reqs_sig, edu_sig, exp_sig)
 
 
 def _validate_unit_interval(value: Decimal | None, *, field_name: str, context: str) -> None:
@@ -322,6 +489,87 @@ class ReadinessSnapshotRepository:
             )
         )
         return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def list_all_industry_snapshots(
+        self, session: AsyncSession
+    ) -> list[IndustryProfile]:
+        """Return all immutable C03 industry profile snapshots ordered newest first."""
+        stmt = (
+            select(IndustryProfile)
+            .options(
+                selectinload(IndustryProfile.requirements),
+                selectinload(IndustryProfile.education_requirements),
+                selectinload(IndustryProfile.experience_requirements),
+            )
+            .order_by(IndustryProfile.received_at.desc(), IndustryProfile.id.asc())
+        )
+        return list((await session.execute(stmt)).scalars().all())
+
+    async def list_synchronized_industry_catalogue(
+        self,
+        session: AsyncSession,
+        *,
+        domain_id: str | None = None,
+        career_level: str | None = None,
+        status_filter: str | None = "PUBLISHED",
+        latest_only: bool = True,
+    ) -> list[IndustryProfile]:
+        """Query synchronized C03 snapshots intersecting C01's current live status and eligibility."""
+        c01 = role_profiles_table.c
+        stmt = (
+            select(IndustryProfile)
+            .join(
+                role_profiles_table,
+                IndustryProfile.source_profile_id == c01.profile_id,
+            )
+            .options(selectinload(IndustryProfile.requirements))
+        )
+
+        normalized_status = status_filter.strip().upper() if status_filter else None
+        if normalized_status == "PUBLISHED":
+            stmt = stmt.where(live_eligible_c01_clause())
+        elif normalized_status is not None:
+            stmt = stmt.where(c01.profile_status == normalized_status)
+
+        if domain_id:
+            stmt = stmt.where(IndustryProfile.domain_id == domain_id)
+        if career_level:
+            stmt = stmt.where(
+                IndustryProfile.career_level == career_level.strip().upper()
+            )
+
+        stmt = stmt.order_by(
+            IndustryProfile.primary_observed_title.asc(),
+            IndustryProfile.career_level.asc(),
+            desc(c01.published_at),
+            desc(c01.created_at),
+            IndustryProfile.received_at.desc(),
+            IndustryProfile.id.asc(),
+        )
+        records = list((await session.execute(stmt)).scalars().all())
+
+        if not latest_only:
+            return records
+
+        seen: set[tuple[str, str, str]] = set()
+        deduped: list[IndustryProfile] = []
+        for r in records:
+            if r.profile_type == "VACANCY" and r.vacancy_id is not None:
+                target_key = ("VACANCY", str(r.vacancy_id).lower(), "")
+            else:
+                role_ident = str(
+                    r.role_id
+                    or r.candidate_role_id
+                    or r.primary_observed_title
+                    or r.id
+                ).strip().lower()
+                level_ident = (r.career_level or "").strip().lower()
+                target_key = ("ROLE", role_ident, level_ident)
+            if target_key not in seen:
+                seen.add(target_key)
+                deduped.append(r)
+
+        return deduped
 
     async def ingest_student_profile_snapshot(
         self,
@@ -567,6 +815,17 @@ class ReadinessSnapshotRepository:
             session, hdr.profile_id
         )
         if existing is not None:
+            if existing.profile_version != hdr.profile_version:
+                raise SnapshotConflictError(
+                    f"Source profile {hdr.profile_id} already snapshotted with version "
+                    f"{existing.profile_version!r}, conflicting with incoming version "
+                    f"{hdr.profile_version!r}"
+                )
+            if _existing_industry_signature(existing) != _bundle_industry_signature(bundle):
+                raise SnapshotConflictError(
+                    f"Source profile {hdr.profile_id} payload differs from immutable C03 snapshot "
+                    f"{existing.id} for version {hdr.profile_version!r}"
+                )
             return IndustrySnapshotIngestionResult(
                 status=IngestionStatus.EXISTING,
                 snapshot=existing,

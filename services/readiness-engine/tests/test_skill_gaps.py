@@ -29,12 +29,12 @@ def test_01_fully_covered_skill_produces_zero_gap():
     result = calculate_single_skill_gap(req_input)
 
     assert result.capability_gap == 0.0
-    assert result.gap_classification == GapClassification.COVERED.value
+    assert result.gap_classification == GapClassification.MATCHED.value
     assert result.is_actionable is False
 
 
 def test_02_student_proficiency_exceeds_requirement():
-    # When student proficiency exceeds the required level, capability gap remains 0.0 and classified as COVERED
+    # When student proficiency exceeds the required level, capability gap remains 0.0 and classified as MATCHED
     req_input = SkillGapInput(
         requirement_id=uuid.uuid4(),
         required_proficiency=0.60,
@@ -47,7 +47,7 @@ def test_02_student_proficiency_exceeds_requirement():
     result = calculate_single_skill_gap(req_input)
 
     assert result.capability_gap == 0.0
-    assert result.gap_classification == GapClassification.COVERED.value
+    assert result.gap_classification == GapClassification.MATCHED.value
     assert result.is_actionable is False
 
 
@@ -254,7 +254,7 @@ def test_10_batch_calculation_of_diverse_skills():
     results = calculate_skill_gaps(items)
 
     assert len(results) == 4
-    assert results[0].gap_classification == GapClassification.COVERED.value
+    assert results[0].gap_classification == GapClassification.MATCHED.value
     assert results[0].capability_gap == 0.0
 
     assert results[1].gap_classification == GapClassification.PARTIALLY_COVERED.value

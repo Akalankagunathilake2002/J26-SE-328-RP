@@ -2,6 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { requireAdmin } from "@/lib/auth";
 import { Layers, Clock, ArrowRight, ShieldCheck } from "lucide-react";
+import { IndustryProfileSyncCard } from "@/components/admin/IndustryProfileSyncCard";
 
 export const metadata = {
   title: "Admin Portal — Skillaro",
@@ -96,6 +97,7 @@ export default async function AdminDashboardPage() {
           </div>
         </div>
       </div>
+      <IndustryProfileSyncCard />
     </div>
   );
 }

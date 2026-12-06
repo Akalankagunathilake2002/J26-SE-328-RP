@@ -545,6 +545,8 @@ SQLITE_DDL_STATEMENTS = [
         assessment_status TEXT NOT NULL,
         required_months INTEGER,
         qualifying_months INTEGER,
+        experience_type_match BOOLEAN,
+        relevance_match BOOLEAN,
         assessment_notes TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
@@ -553,11 +555,15 @@ SQLITE_DDL_STATEMENTS = [
     CREATE TABLE readiness.analysis_experience_evidence (
         id TEXT PRIMARY KEY,
         analysis_experience_result_id TEXT NOT NULL,
-        user_experience_id TEXT NOT NULL,
         user_skill_profile_id TEXT NOT NULL,
-        counted_months INTEGER NOT NULL,
-        relevance_reason TEXT,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        user_experience_id TEXT NOT NULL,
+        counted_months INTEGER NOT NULL DEFAULT 0,
+        is_excluded BOOLEAN NOT NULL DEFAULT 0,
+        exclusion_reason TEXT,
+        relevance_notes TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (counted_months >= 0),
+        CHECK (NOT is_excluded OR (counted_months = 0 AND exclusion_reason IS NOT NULL))
     )
     """,
     # Lifecycle audit & immutability triggers matching migration 002
@@ -596,10 +602,25 @@ SQLITE_DDL_STATEMENTS = [
                 SELECT COUNT(*) FROM analysis_skill_results asr
                 JOIN industry_profile_requirements ipr ON ipr.id = asr.industry_requirement_id
                 WHERE asr.analysis_id = NEW.analysis_id
-                  AND ipr.required_proficiency_score IS NULL
+                  AND (
+                      ipr.mapping_status <> 'VERIFIED'
+                      OR ipr.skill_id IS NULL
+                      OR (ipr.required_proficiency_score IS NOT NULL AND ipr.required_proficiency_score <= 0)
+                  )
                   AND asr.result_status <> 'UNASSESSED'
             ) > 0 THEN
-                RAISE(ABORT, 'Cannot complete analysis: unscorable requirements not UNASSESSED')
+                RAISE(ABORT, 'Cannot complete analysis: non-canonical or unscorable requirements not UNASSESSED')
+            WHEN NEW.status = 'COMPLETED' AND (
+                SELECT COUNT(*) FROM analysis_experience_results aer
+                WHERE aer.analysis_id = NEW.analysis_id
+                  AND aer.qualifying_months IS NOT NULL
+                  AND aer.qualifying_months <> COALESCE((
+                      SELECT SUM(aee.counted_months)
+                      FROM analysis_experience_evidence aee
+                      WHERE aee.analysis_experience_result_id = aer.id
+                  ), 0)
+            ) > 0 THEN
+                RAISE(ABORT, 'Cannot complete analysis: experience results fail counted_months reconciliation')
         END;
     END
     """,
@@ -714,6 +735,7 @@ def _seed_ssks_and_upstreams(
     req_prof_scores: dict[str, tuple[str | None, Decimal | None]],
     include_student: bool = True,
     student_prof_map: dict[str, tuple[str | None, Decimal | None, str | None]] | None = None,
+    unmapped_skills: set[str] | None = None,
 ) -> dict[str, uuid.UUID]:
     now = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
     ids = {
@@ -825,11 +847,12 @@ def _seed_ssks_and_upstreams(
         )
     )
 
+    unmapped_set = unmapped_skills or set()
     reqs = [
-        ("req_python_id", "SK-000001", "Python", "VERIFIED", Decimal("0.5000")),
-        ("req_js_id", "SK-000458", "JavaScript", "VERIFIED", Decimal("0.3000")),
-        ("req_node_id", "SK-000700", "Node.js", "VERIFIED", Decimal("0.2000")),
-        ("req_docker_id", "SK-000900", "Docker", "VERIFIED", Decimal("0.4000")),
+        ("req_python_id", "SK-000001", "Python", "UNMAPPED" if "SK-000001" in unmapped_set else "VERIFIED", Decimal("0.5000")),
+        ("req_js_id", "SK-000458", "JavaScript", "UNMAPPED" if "SK-000458" in unmapped_set else "VERIFIED", Decimal("0.3000")),
+        ("req_node_id", "SK-000700", "Node.js", "UNMAPPED" if "SK-000700" in unmapped_set else "VERIFIED", Decimal("0.2000")),
+        ("req_docker_id", "SK-000900", "Docker", "UNMAPPED" if "SK-000900" in unmapped_set else "VERIFIED", Decimal("0.4000")),
     ]
     for key, sid, name, mstatus, weight in reqs:
         lvl, score = req_prof_scores[sid]
@@ -837,7 +860,7 @@ def _seed_ssks_and_upstreams(
             role_profile_requirements_table.insert().values(
                 requirement_id=ids[key],
                 profile_id=ids["c01_profile_id"],
-                skill_id=sid,
+                skill_id=None if mstatus == "UNMAPPED" else sid,
                 candidate_skill_id=None,
                 standard_name=name,
                 primary_observed_term=name,
@@ -985,8 +1008,9 @@ def test_successful_orchestration_lifecycle_persistence_and_reports():
                 "SK-000001": ("INTERMEDIATE", Decimal("0.8000")),  # Python: exact matched (1.0)
                 "SK-000458": ("INTERMEDIATE", Decimal("0.8000")),  # JS: alias matched -> EXACT (1.0)
                 "SK-000700": ("ADVANCED", Decimal("0.8000")),      # Node.js: NARROWER_THAN 0.75 -> gap 0.20
-                "SK-000900": (None, None),                         # Docker: NULL required_proficiency -> UNASSESSED
+                "SK-000900": (None, None),                         # Docker: UNMAPPED -> UNASSESSED
             },
+            unmapped_skills={"SK-000900"},
         )
         async_session = SyncSqliteAsyncSession(sync_session)
         service = AnalysisService()
@@ -1043,7 +1067,7 @@ def test_successful_orchestration_lifecycle_persistence_and_reports():
         assert ind_snap is not None
         assert ind_snap.source_profile_id == ids["c01_profile_id"]
         assert ind_snap.profile_version == "2026.1"
-        req_id_by_skill = {r.skill_id: r.id for r in ind_snap.requirements}
+        req_id_by_skill = {r.skill_id or r.standard_name: r.id for r in ind_snap.requirements}
 
         py_sr = sr_by_req[req_id_by_skill["SK-000001"]]
         assert py_sr.match_type == "EXACT"
@@ -1066,7 +1090,7 @@ def test_successful_orchestration_lifecycle_persistence_and_reports():
         assert node_sr.coverage_coefficient == Decimal("0.7500")
         assert node_sr.gap == Decimal("0.2000")
 
-        docker_sr = sr_by_req[req_id_by_skill["SK-000900"]]
+        docker_sr = sr_by_req[req_id_by_skill["Docker"]]
         assert docker_sr.result_status == "UNASSESSED"
         assert docker_sr.required_proficiency_score is None
         assert docker_sr.weighted_contribution == Decimal("0.0000")
@@ -1194,6 +1218,7 @@ def test_all_unassessed_c01_profile_prevents_completed_and_preserves_null_readin
                 "SK-000700": (None, None),
                 "SK-000900": (None, None),
             },
+            unmapped_skills={"SK-000001", "SK-000458", "SK-000700", "SK-000900"},
         )
         async_session = SyncSqliteAsyncSession(sync_session)
         service = AnalysisService()
@@ -1324,7 +1349,7 @@ def test_null_student_proficiency_not_coerced_to_zero_in_service_persistence():
             )
         )
         assert ind_snap is not None
-        req_id_by_skill = {r.skill_id: r.id for r in ind_snap.requirements}
+        req_id_by_skill = {r.skill_id or r.standard_name: r.id for r in ind_snap.requirements}
 
         py_sr = sync_session.execute(
             select(AnalysisSkillResult).where(
@@ -1335,8 +1360,8 @@ def test_null_student_proficiency_not_coerced_to_zero_in_service_persistence():
         assert py_sr.match_type == "EXACT"
         assert py_sr.user_proficiency_score is None
         assert py_sr.proficiency_alignment is None
-        assert py_sr.readiness_satisfaction == Decimal("0.0000")
-        assert py_sr.result_status == "UNASSESSED"
+        assert py_sr.readiness_satisfaction == Decimal("1.0000")
+        assert py_sr.result_status == "MATCHED"
 
         docker_sr = sync_session.execute(
             select(AnalysisSkillResult).where(
@@ -1367,7 +1392,7 @@ def test_null_student_proficiency_not_coerced_to_zero_in_service_persistence():
         )
         assert fallback_report is not None
         assert fallback_report.readinessSummary.missingCount == 1
-        assert fallback_report.readinessSummary.unassessedCount == 1
+        assert fallback_report.readinessSummary.unassessedCount == 0
         assert (
             sync_session.execute(
                 select(func.count(AnalysisReport.id)).where(

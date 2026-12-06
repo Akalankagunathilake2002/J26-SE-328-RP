@@ -1,3 +1,19 @@
+from app.algorithms.education import (
+    EducationAssessmentResult,
+    EducationAssessmentStatus,
+    EducationRequirementInput,
+    StudentEducationInput,
+    assess_education_requirements,
+    parse_slqf_level,
+)
+from app.algorithms.experience import (
+    ExperienceAssessmentResult,
+    ExperienceAssessmentStatus,
+    ExperienceEvidenceAssessment,
+    ExperienceRequirementInput,
+    StudentExperienceInput,
+    assess_experience_requirements,
+)
 from app.algorithms.matching import (
     AliasInput,
     MatchingMethod,
@@ -39,6 +55,13 @@ from app.algorithms.skill_gaps import (
 
 __all__ = [
     "AliasInput",
+    "EducationAssessmentResult",
+    "EducationAssessmentStatus",
+    "EducationRequirementInput",
+    "ExperienceAssessmentResult",
+    "ExperienceAssessmentStatus",
+    "ExperienceEvidenceAssessment",
+    "ExperienceRequirementInput",
     "GapClassification",
     "MatchResultStatus",
     "MatchType",
@@ -57,7 +80,11 @@ __all__ = [
     "ScoringStatus",
     "SkillGapInput",
     "SkillGapResult",
+    "StudentEducationInput",
+    "StudentExperienceInput",
     "StudentSkillInput",
+    "assess_education_requirements",
+    "assess_experience_requirements",
     "calculate_learning_priorities",
     "calculate_readiness",
     "calculate_single_requirement_readiness",
@@ -65,6 +92,7 @@ __all__ = [
     "calculate_skill_gaps",
     "format_c04_payload",
     "match_skills",
+    "parse_slqf_level",
     "percentage_to_unit_readiness_score",
     "prioritize_from_readiness",
     "score_readiness",

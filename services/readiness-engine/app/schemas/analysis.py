@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
@@ -131,6 +131,63 @@ class SkillResultDetailOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# Detailed education assessment result aligned with v1.2 analysis_education_results
+class EducationResultDetailOut(BaseModel):
+    id: uuid.UUID
+    education_requirement_id: uuid.UUID
+    matched_user_education_id: uuid.UUID | None = None
+    required_qualification_level: str | None = None
+    accepted_fields: list[str] = Field(default_factory=list)
+    completion_requirement: str | None = None
+    is_mandatory: bool | None = None
+    student_qualification_level: str | None = None
+    student_field_of_study: str | None = None
+    student_completion_status: str | None = None
+    assessment_status: str
+    qualification_match: bool | None = None
+    field_match: bool | None = None
+    completion_match: bool | None = None
+    assessment_notes: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# Per-record experience evidence explaining counted and excluded months
+class ExperienceEvidenceOut(BaseModel):
+    id: uuid.UUID
+    user_experience_id: uuid.UUID
+    position: str | None = None
+    experience_type: str | None = None
+    organisation: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    is_current: bool | None = None
+    counted_months: int
+    is_excluded: bool
+    exclusion_reason: str | None = None
+    relevance_notes: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# Detailed experience assessment result aligned with v1.2 analysis_experience_results
+class ExperienceResultDetailOut(BaseModel):
+    id: uuid.UUID
+    experience_requirement_id: uuid.UUID
+    minimum_years: float | None = None
+    relevant_experience_required: bool | None = None
+    accepted_experience_types: list[str] = Field(default_factory=list)
+    assessment_status: str
+    required_months: int | None = None
+    qualifying_months: int | None = None
+    experience_type_match: bool | None = None
+    relevance_match: bool | None = None
+    assessment_notes: str | None = None
+    evidence: list[ExperienceEvidenceOut] = Field(default_factory=list)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 # Detailed analysis status and persistence record aligned with v1.2 readiness.analyses
 class AnalysisDetailResponse(BaseModel):
     analysis_id: uuid.UUID
@@ -154,6 +211,8 @@ class AnalysisDetailResponse(BaseModel):
     failure_message: str | None = None
     skill_results: list[SkillResultDetailOut] = Field(default_factory=list)
     priority_skills: list[PrioritySkillOut] = Field(default_factory=list)
+    education_results: list[EducationResultDetailOut] = Field(default_factory=list)
+    experience_results: list[ExperienceResultDetailOut] = Field(default_factory=list)
     c04_payload: dict[str, Any] | None = None
 
     model_config = ConfigDict(from_attributes=True)

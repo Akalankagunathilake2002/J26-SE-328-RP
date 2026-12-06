@@ -46,6 +46,8 @@ export interface ReadinessHealthResponse {
 export interface IndustryProfileItem {
   industry_profile_id: string;
   id?: string | null;
+  source_profile_id?: string | null;
+  profile_type?: "ROLE" | "VACANCY" | (string & {}) | null;
   role_id: string | null;
   role_name: string;
   career_level: string | null;
@@ -55,6 +57,35 @@ export interface IndustryProfileItem {
   primary_observed_title: string | null;
   profile_version: string | null;
   profile_status: IndustryProfileStatus | null;
+  published_at?: string | null;
+}
+
+export interface IndustryProfileSyncItem {
+  source_profile_id: string;
+  snapshot_id: string | null;
+  profile_type: string;
+  role_id: string | null;
+  vacancy_id: string | null;
+  primary_observed_title: string;
+  profile_version: string;
+  mapping_status: string;
+  profile_status: string;
+  outcome: string;
+  reason: string | null;
+}
+
+export interface IndustryProfileSyncSummary {
+  synchronized_at: string;
+  triggered_by: string | null;
+  newly_discovered_count: number;
+  created_snapshots_count: number;
+  already_synchronized_count: number;
+  no_longer_published_count: number;
+  excluded_count: number;
+  conflict_count: number;
+  failed_count: number;
+  active_catalogue_count: number;
+  items: IndustryProfileSyncItem[];
 }
 
 export interface IndustryProfileQueryParams {
@@ -121,6 +152,54 @@ export interface SkillResultDetailItem {
   result_status: string;
 }
 
+export interface EducationResultDetailItem {
+  id: string;
+  education_requirement_id: string;
+  matched_user_education_id: string | null;
+  required_qualification_level?: string | null;
+  accepted_fields?: string[];
+  completion_requirement?: string | null;
+  is_mandatory?: boolean | null;
+  student_qualification_level?: string | null;
+  student_field_of_study?: string | null;
+  student_completion_status?: string | null;
+  assessment_status: string;
+  qualification_match: boolean | null;
+  field_match: boolean | null;
+  completion_match: boolean | null;
+  assessment_notes: string | null;
+}
+
+export interface ExperienceEvidenceItem {
+  id: string;
+  user_experience_id: string;
+  position?: string | null;
+  experience_type?: string | null;
+  organisation?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  is_current?: boolean | null;
+  counted_months: number;
+  is_excluded: boolean;
+  exclusion_reason: string | null;
+  relevance_notes: string | null;
+}
+
+export interface ExperienceResultDetailItem {
+  id: string;
+  experience_requirement_id: string;
+  minimum_years?: number | null;
+  relevant_experience_required?: boolean | null;
+  accepted_experience_types?: string[];
+  assessment_status: string;
+  required_months: number | null;
+  qualifying_months: number | null;
+  experience_type_match: boolean | null;
+  relevance_match: boolean | null;
+  assessment_notes: string | null;
+  evidence?: ExperienceEvidenceItem[];
+}
+
 // Detailed v1.2 analysis execution response using a 0-100 percentage scale
 export interface AnalysisDetailResponse {
   analysis_id: string;
@@ -144,6 +223,8 @@ export interface AnalysisDetailResponse {
   failure_message?: string | null;
   skill_results: SkillResultDetailItem[];
   priority_skills: PrioritySkillItem[];
+  education_results?: EducationResultDetailItem[];
+  experience_results?: ExperienceResultDetailItem[];
   c04_payload?: C04AnalysisResponse | Record<string, unknown> | null;
 }
 
@@ -252,6 +333,46 @@ export interface ReadinessSummary {
   summaryText: string;
 }
 
+export interface EducationAssessmentItem {
+  educationRequirementId: string;
+  requiredQualificationLevel?: string | null;
+  acceptedFields?: string[];
+  completionRequirement?: string | null;
+  isMandatory?: boolean | null;
+  matchedStudentQualification?: string | null;
+  matchedStudentField?: string | null;
+  matchedStudentCompletionStatus?: string | null;
+  assessmentStatus: string;
+  qualificationMatch?: boolean | null;
+  fieldMatch?: boolean | null;
+  completionMatch?: boolean | null;
+  explanation: string;
+}
+
+export interface ExperienceEvidenceReportItem {
+  userExperienceId: string;
+  position?: string | null;
+  experienceType?: string | null;
+  countedMonths: number;
+  isExcluded: boolean;
+  exclusionReason?: string | null;
+  relevanceNotes?: string | null;
+}
+
+export interface ExperienceAssessmentItem {
+  experienceRequirementId: string;
+  minimumYears?: number | null;
+  requiredMonths?: number | null;
+  qualifyingMonths?: number | null;
+  relevantExperienceRequired?: boolean | null;
+  acceptedExperienceTypes?: string[];
+  experienceTypeMatch?: boolean | null;
+  relevanceMatch?: boolean | null;
+  assessmentStatus: string;
+  explanation: string;
+  evidence?: ExperienceEvidenceReportItem[];
+}
+
 export interface AnalysisReportResponse {
   analysisId: string;
   user_id: string;
@@ -266,6 +387,8 @@ export interface AnalysisReportResponse {
   skillExplanations: SkillExplanationItem[];
   priorityExplanations: PriorityExplanationItem[];
   relationshipExplanations: RelationshipExplanationItem[];
+  educationAssessments?: EducationAssessmentItem[];
+  experienceAssessments?: ExperienceAssessmentItem[];
 }
 
 export interface CandidateDiscoveryRun {
@@ -426,6 +549,17 @@ export const readinessApi = {
       `Failed to retrieve candidate discovery runs for ${analysisId}`,
     );
   },
+
+  // Explicitly trigger admin industry profile synchronization via the authenticated Next.js proxy
+  async syncIndustryProfiles(): Promise<IndustryProfileSyncSummary> {
+    return fetchReadinessJson<IndustryProfileSyncSummary>(
+      "/api/readiness/sync",
+      "Failed to synchronize published industry profiles",
+      {
+        method: "POST",
+      },
+    );
+  },
 };
 
 // Formatted role option for the target role selector
@@ -489,6 +623,37 @@ export interface ReadinessPrioritySkill {
   explanation?: string;
 }
 
+export interface ReadinessEducationResult {
+  id: string;
+  educationRequirementId: string;
+  requiredQualificationLevel: string | null;
+  acceptedFields: string[];
+  completionRequirement: string | null;
+  isMandatory: boolean | null;
+  studentQualificationLevel: string | null;
+  studentFieldOfStudy: string | null;
+  studentCompletionStatus: string | null;
+  assessmentStatus: string;
+  qualificationMatch: boolean | null;
+  fieldMatch: boolean | null;
+  completionMatch: boolean | null;
+  notes: string;
+}
+
+export interface ReadinessExperienceResult {
+  id: string;
+  experienceRequirementId: string;
+  minimumYears: number | null;
+  requiredMonths: number | null;
+  qualifyingMonths: number | null;
+  experienceTypeMatch: boolean | null;
+  relevanceMatch: boolean | null;
+  assessmentStatus: string;
+  notes: string;
+  countedRecords: number;
+  excludedRecords: number;
+}
+
 // Full analysis evaluation details consumed by the results modal
 export interface DetailedAnalysisResult {
   analysisId: string;
@@ -512,6 +677,8 @@ export interface DetailedAnalysisResult {
   matchedCount?: number;
   skills: ReadinessSkillResult[];
   prioritySkills: ReadinessPrioritySkill[];
+  educationResults?: ReadinessEducationResult[];
+  experienceResults?: ReadinessExperienceResult[];
 }
 
 // Converts a 0-1 normalized C04/baseline score into a 0-100 percentage at presentation boundaries
@@ -920,6 +1087,91 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
     }
   }
 
+  const educationResults: ReadinessEducationResult[] = (detail.education_results || []).map((er) => {
+    const eduExp = report?.educationAssessments?.find(
+      (ea) => ea.educationRequirementId === er.education_requirement_id,
+    );
+    return {
+      id: er.id || er.education_requirement_id,
+      educationRequirementId: er.education_requirement_id,
+      requiredQualificationLevel:
+        er.required_qualification_level ?? eduExp?.requiredQualificationLevel ?? null,
+      acceptedFields: er.accepted_fields ?? eduExp?.acceptedFields ?? [],
+      completionRequirement: er.completion_requirement ?? eduExp?.completionRequirement ?? null,
+      isMandatory: er.is_mandatory ?? eduExp?.isMandatory ?? null,
+      studentQualificationLevel:
+        er.student_qualification_level ?? eduExp?.matchedStudentQualification ?? null,
+      studentFieldOfStudy: er.student_field_of_study ?? eduExp?.matchedStudentField ?? null,
+      studentCompletionStatus:
+        er.student_completion_status ?? eduExp?.matchedStudentCompletionStatus ?? null,
+      assessmentStatus: er.assessment_status || eduExp?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
+      qualificationMatch: er.qualification_match ?? eduExp?.qualificationMatch ?? null,
+      fieldMatch: er.field_match ?? eduExp?.fieldMatch ?? null,
+      completionMatch: er.completion_match ?? eduExp?.completionMatch ?? null,
+      notes: er.assessment_notes || eduExp?.explanation || "",
+    };
+  });
+
+  if (educationResults.length === 0 && report?.educationAssessments) {
+    for (const ea of report.educationAssessments) {
+      educationResults.push({
+        id: ea.educationRequirementId,
+        educationRequirementId: ea.educationRequirementId,
+        requiredQualificationLevel: ea.requiredQualificationLevel ?? null,
+        acceptedFields: ea.acceptedFields ?? [],
+        completionRequirement: ea.completionRequirement ?? null,
+        isMandatory: ea.isMandatory ?? null,
+        studentQualificationLevel: ea.matchedStudentQualification ?? null,
+        studentFieldOfStudy: ea.matchedStudentField ?? null,
+        studentCompletionStatus: ea.matchedStudentCompletionStatus ?? null,
+        assessmentStatus: ea.assessmentStatus,
+        qualificationMatch: ea.qualificationMatch ?? null,
+        fieldMatch: ea.fieldMatch ?? null,
+        completionMatch: ea.completionMatch ?? null,
+        notes: ea.explanation,
+      });
+    }
+  }
+
+  const experienceResults: ReadinessExperienceResult[] = (detail.experience_results || []).map((xr) => {
+    const expReport = report?.experienceAssessments?.find(
+      (xa) => xa.experienceRequirementId === xr.experience_requirement_id,
+    );
+    const evList = xr.evidence ?? [];
+    return {
+      id: xr.id || xr.experience_requirement_id,
+      experienceRequirementId: xr.experience_requirement_id,
+      minimumYears: xr.minimum_years ?? expReport?.minimumYears ?? null,
+      requiredMonths: xr.required_months ?? expReport?.requiredMonths ?? null,
+      qualifyingMonths: xr.qualifying_months ?? expReport?.qualifyingMonths ?? null,
+      experienceTypeMatch: xr.experience_type_match ?? expReport?.experienceTypeMatch ?? null,
+      relevanceMatch: xr.relevance_match ?? expReport?.relevanceMatch ?? null,
+      assessmentStatus: xr.assessment_status || expReport?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
+      notes: xr.assessment_notes || expReport?.explanation || "",
+      countedRecords: evList.filter((ev) => !ev.is_excluded && ev.counted_months > 0).length,
+      excludedRecords: evList.filter((ev) => ev.is_excluded).length,
+    };
+  });
+
+  if (experienceResults.length === 0 && report?.experienceAssessments) {
+    for (const xa of report.experienceAssessments) {
+      const evList = xa.evidence ?? [];
+      experienceResults.push({
+        id: xa.experienceRequirementId,
+        experienceRequirementId: xa.experienceRequirementId,
+        minimumYears: xa.minimumYears ?? null,
+        requiredMonths: xa.requiredMonths ?? null,
+        qualifyingMonths: xa.qualifyingMonths ?? null,
+        experienceTypeMatch: xa.experienceTypeMatch ?? null,
+        relevanceMatch: xa.relevanceMatch ?? null,
+        assessmentStatus: xa.assessmentStatus,
+        notes: xa.explanation,
+        countedRecords: evList.filter((ev) => !ev.isExcluded && ev.countedMonths > 0).length,
+        excludedRecords: evList.filter((ev) => ev.isExcluded).length,
+      });
+    }
+  }
+
   return {
     analysisId: detail.analysis_id || analysisId,
     roleId: detail.role_id || detail.industry_profile_id || "",
@@ -942,5 +1194,7 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
     matchedCount,
     skills,
     prioritySkills,
+    educationResults,
+    experienceResults,
   };
 }

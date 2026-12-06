@@ -5,6 +5,7 @@ import pytest
 
 from app.algorithms.matching import RequirementInput, StudentSkillInput, match_skills
 from app.algorithms.readiness import (
+    RequirementAssessmentStatus,
     RequirementReadinessInput,
     ScoringStatus,
     calculate_readiness,
@@ -333,15 +334,19 @@ def test_15_missing_required_inputs():
             )
         )
 
-    with pytest.raises(ValueError, match="cannot be None"):
-        calculate_single_requirement_readiness(
-            RequirementReadinessInput(
-                requirement_id="REQ-2",
-                demand_weight=1.0,
-                required_proficiency=None,  # type: ignore[arg-type]
-                coverage_credit=1.0,
-            )
+    # Path B: nullable required_proficiency uses coverage scoring when evidence confidence is provided
+    coverage_res = calculate_single_requirement_readiness(
+        RequirementReadinessInput(
+            requirement_id="REQ-2",
+            demand_weight=1.0,
+            required_proficiency=None,
+            coverage_credit=1.0,
+            evidence_confidence=0.8,
         )
+    )
+    assert coverage_res.assessment_status == RequirementAssessmentStatus.ASSESSED.value
+    assert coverage_res.proficiency_alignment is None
+    assert coverage_res.readiness_satisfaction == pytest.approx(0.8)
 
     with pytest.raises(ValueError, match="cannot be None"):
         calculate_single_requirement_readiness(
