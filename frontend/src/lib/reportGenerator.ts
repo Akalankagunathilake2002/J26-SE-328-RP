@@ -42,6 +42,33 @@ export interface ReportGenerationData {
     requiredProficiency?: string | null;
     userProficiency?: string | null;
   }[];
+  educationAssessments?: {
+    requiredQualificationLevel: string | null;
+    acceptedFields?: string[];
+    completionRequirement?: string | null;
+    isMandatory: boolean | null;
+    matchedStudentQualification?: string | null;
+    matchedStudentField?: string | null;
+    matchedStudentCompletionStatus?: string | null;
+    assessmentStatus: string;
+    notes?: string;
+  }[];
+  experienceAssessments?: {
+    minimumYears?: number | null;
+    requiredMonths: number | null;
+    qualifyingMonths: number | null;
+    relevantExperienceRequired: boolean | null;
+    acceptedExperienceTypes?: string[];
+    assessmentStatus: string;
+    notes?: string;
+    evidence?: {
+      position?: string | null;
+      experienceType?: string | null;
+      countedMonths: number;
+      isExcluded: boolean;
+      exclusionReason?: string | null;
+    }[];
+  }[];
 }
 
 // Maps backend result statuses and satisfaction to Met, Partial, Missing, or Unassessed.
@@ -53,20 +80,19 @@ function normalizeReportStatus(
   if (isUnassessedSkillResult({ resultStatus: status, matchType })) {
     return "Unassessed";
   }
-  if (satisfaction !== undefined && satisfaction !== null) {
-    if (satisfaction >= 0.999) return "Met";
-    if (satisfaction > 0.0) return "Partial";
+  const norm = (status || "").toUpperCase();
+  if (norm === "MISSING") {
     return "Missing";
   }
-  const norm = (status || "").toUpperCase();
   if (
     norm === "MATCHED" ||
     norm === "SATISFIED" ||
     norm === "COVERED" ||
-    norm === "MET" ||
-    matchType === "EXACT" ||
-    matchType === "EQUIVALENT"
+    norm === "MET"
   ) {
+    if (satisfaction !== undefined && satisfaction !== null && Number.isFinite(satisfaction) && satisfaction < 0.999) {
+      return "Partial";
+    }
     return "Met";
   }
   if (
@@ -78,7 +104,45 @@ function normalizeReportStatus(
   ) {
     return "Partial";
   }
+  if (norm === "DEFICIENT") {
+    return matchType && matchType !== "NONE" ? "Partial" : "Missing";
+  }
+  if (matchType === "EXACT" || matchType === "EQUIVALENT") {
+    if (satisfaction !== undefined && satisfaction !== null && Number.isFinite(satisfaction) && satisfaction < 0.999) {
+      return "Partial";
+    }
+    return "Met";
+  }
   return "Missing";
+}
+
+function formatAssessmentStatusLabel(status?: string | null): string {
+  switch ((status || "").toUpperCase()) {
+    case "MET":
+      return "Met";
+    case "PARTIAL_OR_IN_PROGRESS":
+      return "Partial / In Progress";
+    case "PARTIAL":
+      return "Partial";
+    case "NOT_MET":
+      return "Not Met";
+    case "STUDENT_DATA_UNAVAILABLE":
+      return "Student Data Unavailable";
+    default:
+      return status || "Unavailable";
+  }
+}
+
+function formatMandatoryLabel(isMandatory: boolean | null | undefined): string {
+  if (isMandatory === true) return "Mandatory";
+  if (isMandatory === false) return "Optional";
+  return "Mandatory: Unspecified";
+}
+
+function formatRelevanceLabel(relevantRequired: boolean | null | undefined): string {
+  if (relevantRequired === true) return "Relevant Role Required";
+  if (relevantRequired === false) return "General Experience Accepted";
+  return "Relevance: Unspecified";
 }
 
 // Escapes special HTML characters to prevent layout breakage or script injection.
@@ -151,6 +215,11 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
 
   const matchedSkills = data.skills.filter((s) => s.status === "Met" || s.status === "Partial");
   const missingSkills = data.skills.filter((s) => s.status === "Missing");
+  const unassessedSkills = data.skills.filter((s) => s.status === "Unassessed");
+  const resolvedUnassessedCount = data.unassessedCount ?? unassessedSkills.length;
+  const assessableCount = Math.max(0, data.totalRequirements - resolvedUnassessedCount);
+  const educationAssessments = data.educationAssessments || [];
+  const experienceAssessments = data.experienceAssessments || [];
   const prioritiesToDisplay = data.priorities || [];
 
   return `<!DOCTYPE html>
@@ -656,6 +725,101 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
       line-height: 1.35;
     }
 
+    /* Unassessed notice and separate Education & Experience informational cards */
+    .unassessed-notice {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 8.5px;
+      color: #334155;
+      margin-bottom: 7px;
+      line-height: 1.35;
+    }
+    .credentials-section {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 7px;
+    }
+    .credentials-section.single-col {
+      grid-template-columns: 1fr;
+    }
+    .credential-card {
+      border: 1.5px solid #e2e8f0;
+      border-radius: 7px;
+      background: #ffffff;
+      padding: 6px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .credential-item {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 8.5px;
+      color: #334155;
+      line-height: 1.3;
+    }
+    .credential-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 2px;
+    }
+    .credential-badges {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .cred-badge {
+      font-size: 7px;
+      font-weight: 800;
+      text-transform: uppercase;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+      white-space: nowrap;
+    }
+    .cred-badge-met {
+      background: #f0fdf4;
+      color: #15803d;
+      border-color: #bbf7d0;
+    }
+    .cred-badge-partial {
+      background: #fefce8;
+      color: #854d0e;
+      border-color: #fef08a;
+    }
+    .cred-badge-notmet {
+      background: #fef2f2;
+      color: #991b1b;
+      border-color: #fecaca;
+    }
+    .cred-badge-unavail {
+      background: #f1f5f9;
+      color: #475569;
+      border-color: #cbd5e1;
+    }
+    .evidence-sublist {
+      margin-top: 3px;
+      padding-left: 8px;
+      border-left: 2px solid #cbd5e1;
+      font-size: 8px;
+      color: #475569;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5px;
+    }
+
     /* Disclaimer & footer */
     .bottom-wrapper {
       margin-top: auto;
@@ -812,7 +976,7 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
                 <span class="box-title">Total Assessed</span>
               </div>
               <div class="box-val">${data.totalRequirements} Total</div>
-              <div class="box-desc">Role standards</div>
+              <div class="box-desc">${resolvedUnassessedCount > 0 ? `${assessableCount} assessable · ${resolvedUnassessedCount} unassessed` : "Role standards"}</div>
             </div>
           </div>
         </div>
@@ -861,6 +1025,112 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
             </div>
           </div>
         </div>
+
+        ${(resolvedUnassessedCount > 0 || unassessedSkills.length > 0) ? `
+          <div class="unassessed-notice">
+            <strong>Unassessed Requirements (${resolvedUnassessedCount}):</strong>
+            Excluded from the skill readiness percentage due to incomplete canonical taxonomy mapping, and not counted as missing skill gaps.
+          </div>
+        ` : ""}
+
+        ${(educationAssessments.length > 0 || experienceAssessments.length > 0) ? `
+          <div class="credentials-section ${educationAssessments.length === 0 || experienceAssessments.length === 0 ? 'single-col' : ''}">
+            ${educationAssessments.length > 0 ? `
+              <div class="credential-card">
+                <div class="skills-card-header">
+                  <span class="skills-card-title">
+                    <span>Education Assessment (Informational)</span>
+                  </span>
+                  <span class="skills-count-badge">${educationAssessments.length}</span>
+                </div>
+                ${educationAssessments.map((edu) => {
+                  const normStatus = (edu.assessmentStatus || "").toUpperCase();
+                  const statusClass = normStatus === "MET"
+                    ? "cred-badge-met"
+                    : normStatus === "PARTIAL_OR_IN_PROGRESS"
+                      ? "cred-badge-partial"
+                      : normStatus === "NOT_MET"
+                        ? "cred-badge-notmet"
+                        : "cred-badge-unavail";
+                  const studentSummary = normStatus === "STUDENT_DATA_UNAVAILABLE"
+                    ? "Student education records unavailable"
+                    : edu.matchedStudentQualification
+                      ? `Candidate: ${escapeHtml(edu.matchedStudentQualification)}${edu.matchedStudentField ? ` in ${escapeHtml(edu.matchedStudentField)}` : ""}${edu.matchedStudentCompletionStatus ? ` (${escapeHtml(edu.matchedStudentCompletionStatus)})` : ""}`
+                      : "";
+                  const acceptedText = edu.acceptedFields && edu.acceptedFields.length > 0
+                    ? `Fields: ${edu.acceptedFields.map((f) => escapeHtml(f)).join(", ")}`
+                    : "";
+                  return `
+                    <div class="credential-item">
+                      <div class="credential-item-top">
+                        <span>${escapeHtml(edu.requiredQualificationLevel || "Education Requirement")}${edu.completionRequirement ? ` (${escapeHtml(edu.completionRequirement)})` : ""}</span>
+                        <span class="credential-badges">
+                          <span class="cred-badge">${escapeHtml(formatMandatoryLabel(edu.isMandatory))}</span>
+                          <span class="cred-badge ${statusClass}">${escapeHtml(formatAssessmentStatusLabel(edu.assessmentStatus))}</span>
+                        </span>
+                      </div>
+                      ${acceptedText ? `<div>${acceptedText}</div>` : ""}
+                      ${studentSummary ? `<div>${studentSummary}</div>` : ""}
+                      ${edu.notes ? `<div>${escapeHtml(edu.notes)}</div>` : ""}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+
+            ${experienceAssessments.length > 0 ? `
+              <div class="credential-card">
+                <div class="skills-card-header">
+                  <span class="skills-card-title">
+                    <span>Experience Assessment (Informational)</span>
+                  </span>
+                  <span class="skills-count-badge">${experienceAssessments.length}</span>
+                </div>
+                ${experienceAssessments.map((exp) => {
+                  const normStatus = (exp.assessmentStatus || "").toUpperCase();
+                  const statusClass = normStatus === "MET"
+                    ? "cred-badge-met"
+                    : normStatus === "PARTIAL"
+                      ? "cred-badge-partial"
+                      : normStatus === "NOT_MET"
+                        ? "cred-badge-notmet"
+                        : "cred-badge-unavail";
+                  const reqLabel = exp.requiredMonths !== null && exp.requiredMonths !== undefined
+                    ? `Min ${exp.requiredMonths} mo required`
+                    : exp.minimumYears !== null && exp.minimumYears !== undefined && Number.isFinite(exp.minimumYears)
+                      ? `Min ${exp.minimumYears} yr required`
+                      : "Experience Requirement";
+                  const qualLabel = normStatus === "STUDENT_DATA_UNAVAILABLE" || exp.qualifyingMonths === null || exp.qualifyingMonths === undefined
+                    ? "Student experience data unavailable"
+                    : `${exp.qualifyingMonths} mo qualifying`;
+                  const evList = exp.evidence || [];
+                  return `
+                    <div class="credential-item">
+                      <div class="credential-item-top">
+                        <span>${escapeHtml(reqLabel)} · ${escapeHtml(qualLabel)}</span>
+                        <span class="credential-badges">
+                          <span class="cred-badge">${escapeHtml(formatRelevanceLabel(exp.relevantExperienceRequired))}</span>
+                          <span class="cred-badge ${statusClass}">${escapeHtml(formatAssessmentStatusLabel(exp.assessmentStatus))}</span>
+                        </span>
+                      </div>
+                      ${exp.notes ? `<div>${escapeHtml(exp.notes)}</div>` : ""}
+                      ${evList.length > 0 ? `
+                        <div class="evidence-sublist">
+                          ${evList.map((ev) => `
+                            <div>
+                              ${escapeHtml(ev.position || "Role")} (${escapeHtml(ev.experienceType || "Experience")}):
+                              ${ev.isExcluded ? `Excluded${ev.exclusionReason ? ` — ${escapeHtml(ev.exclusionReason)}` : ""}` : `${ev.countedMonths} mo counted`}
+                            </div>
+                          `).join("")}
+                        </div>
+                      ` : ""}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+          </div>
+        ` : ""}
 
         <!-- Recommended Improvement Areas -->
         <div class="recommendations-section">
@@ -975,11 +1245,21 @@ export async function downloadCareerReadinessReport(
 
   const detailSkills: SkillResultDetailItem[] = detail?.skill_results || [];
 
+  const missingCount =
+    report !== null
+      ? (report.readinessSummary?.missingCount ?? 0)
+      : detailSkills.filter(
+          (s) =>
+            !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
+            s.result_status === "MISSING",
+        ).length;
+
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
     detailSkills.filter(
       (s) =>
         !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
+        s.result_status !== "MISSING" &&
         (s.readiness_satisfaction !== null && s.readiness_satisfaction !== undefined
           ? s.readiness_satisfaction >= 0.999
           : s.result_status === "MATCHED" || s.result_status === "SATISFIED"),
@@ -990,9 +1270,10 @@ export async function downloadCareerReadinessReport(
     detailSkills.filter(
       (s) =>
         !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
-        (s.readiness_satisfaction !== null && s.readiness_satisfaction !== undefined
-          ? s.readiness_satisfaction > 0 && s.readiness_satisfaction < 0.999
-          : s.result_status === "PARTIAL" || s.result_status === "PARTIALLY_COVERED"),
+        s.result_status !== "MISSING" &&
+        !(s.readiness_satisfaction !== null && s.readiness_satisfaction !== undefined
+          ? s.readiness_satisfaction >= 0.999
+          : s.result_status === "MATCHED" || s.result_status === "SATISFIED"),
     ).length;
 
   const unassessedCount =
@@ -1000,15 +1281,6 @@ export async function downloadCareerReadinessReport(
     detailSkills.filter((s) =>
       isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }),
     ).length;
-
-  const missingCount =
-    report !== null
-      ? (report.readinessSummary?.missingCount ?? 0) + (report.readinessSummary?.deficientCount ?? 0)
-      : detailSkills.filter(
-          (s) =>
-            !isUnassessedSkillResult({ resultStatus: s.result_status, matchType: s.match_type }) &&
-            (s.result_status === "MISSING" || s.result_status === "DEFICIENT"),
-        ).length;
 
   const totalRequirements =
     report?.readinessSummary?.totalRequirements ??
@@ -1116,6 +1388,95 @@ export async function downloadCareerReadinessReport(
     return 0;
   });
 
+  const educationAssessments: ReportGenerationData["educationAssessments"] =
+    (detail?.education_results && detail.education_results.length > 0)
+      ? detail.education_results.map((er) => {
+          const eduRep = report?.educationAssessments?.find(
+            (ea) => ea.educationRequirementId === er.education_requirement_id,
+          );
+          return {
+            requiredQualificationLevel:
+              er.required_qualification_level ?? eduRep?.requiredQualificationLevel ?? null,
+            acceptedFields: er.accepted_fields ?? eduRep?.acceptedFields ?? [],
+            completionRequirement:
+              er.completion_requirement ?? eduRep?.completionRequirement ?? null,
+            isMandatory: er.is_mandatory ?? eduRep?.isMandatory ?? null,
+            matchedStudentQualification:
+              er.student_qualification_level ?? eduRep?.matchedStudentQualification ?? null,
+            matchedStudentField:
+              er.student_field_of_study ?? eduRep?.matchedStudentField ?? null,
+            matchedStudentCompletionStatus:
+              er.student_completion_status ?? eduRep?.matchedStudentCompletionStatus ?? null,
+            assessmentStatus:
+              er.assessment_status || eduRep?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
+            notes: er.assessment_notes || eduRep?.explanation || "",
+          };
+        })
+      : (report?.educationAssessments || []).map((ea) => ({
+          requiredQualificationLevel: ea.requiredQualificationLevel ?? null,
+          acceptedFields: ea.acceptedFields ?? [],
+          completionRequirement: ea.completionRequirement ?? null,
+          isMandatory: ea.isMandatory ?? null,
+          matchedStudentQualification: ea.matchedStudentQualification ?? null,
+          matchedStudentField: ea.matchedStudentField ?? null,
+          matchedStudentCompletionStatus: ea.matchedStudentCompletionStatus ?? null,
+          assessmentStatus: ea.assessmentStatus,
+          notes: ea.explanation,
+        }));
+
+  const experienceAssessments: ReportGenerationData["experienceAssessments"] =
+    (detail?.experience_results && detail.experience_results.length > 0)
+      ? detail.experience_results.map((xr) => {
+          const expRep = report?.experienceAssessments?.find(
+            (xa) => xa.experienceRequirementId === xr.experience_requirement_id,
+          );
+          const evRows =
+            xr.evidence && xr.evidence.length > 0
+              ? xr.evidence.map((ev) => ({
+                  position: ev.position ?? null,
+                  experienceType: ev.experience_type ?? null,
+                  countedMonths: ev.counted_months,
+                  isExcluded: ev.is_excluded,
+                  exclusionReason: ev.exclusion_reason ?? null,
+                }))
+              : (expRep?.evidence || []).map((ev) => ({
+                  position: ev.position ?? null,
+                  experienceType: ev.experienceType ?? null,
+                  countedMonths: ev.countedMonths,
+                  isExcluded: ev.isExcluded,
+                  exclusionReason: ev.exclusionReason ?? null,
+                }));
+          return {
+            minimumYears: xr.minimum_years ?? expRep?.minimumYears ?? null,
+            requiredMonths: xr.required_months ?? expRep?.requiredMonths ?? null,
+            qualifyingMonths: xr.qualifying_months ?? expRep?.qualifyingMonths ?? null,
+            relevantExperienceRequired:
+              xr.relevant_experience_required ?? expRep?.relevantExperienceRequired ?? null,
+            acceptedExperienceTypes:
+              xr.accepted_experience_types ?? expRep?.acceptedExperienceTypes ?? [],
+            assessmentStatus:
+              xr.assessment_status || expRep?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
+            notes: xr.assessment_notes || expRep?.explanation || "",
+            evidence: evRows,
+          };
+        })
+      : (report?.experienceAssessments || []).map((xa) => ({
+          minimumYears: xa.minimumYears ?? null,
+          requiredMonths: xa.requiredMonths ?? null,
+          qualifyingMonths: xa.qualifyingMonths ?? null,
+          relevantExperienceRequired: xa.relevantExperienceRequired ?? null,
+          acceptedExperienceTypes: xa.acceptedExperienceTypes ?? [],
+          assessmentStatus: xa.assessmentStatus,
+          notes: xa.explanation,
+          evidence: (xa.evidence || []).map((ev) => ({
+            position: ev.position ?? null,
+            experienceType: ev.experienceType ?? null,
+            countedMonths: ev.countedMonths,
+            isExcluded: ev.isExcluded,
+            exclusionReason: ev.exclusionReason ?? null,
+          })),
+        }));
+
   const generatedDate = formatAnalysisDate(report?.generatedAt || detail?.completed_at || detail?.started_at);
 
   const reportData: ReportGenerationData = {
@@ -1138,6 +1499,8 @@ export async function downloadCareerReadinessReport(
     unassessedCount,
     skills,
     priorities,
+    educationAssessments,
+    experienceAssessments,
   };
 
   const html = generateCareerReadinessReportHtml(reportData);

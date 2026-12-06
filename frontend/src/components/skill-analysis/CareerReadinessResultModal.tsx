@@ -83,7 +83,10 @@ export function CareerReadinessResultModal({
     const score = Math.round(data.readinessScore);
     if (score >= 100) return false;
     const hasPartialEvidence = data.skills?.some(
-      (s) => s.evidenceConfidence !== undefined && s.evidenceConfidence < 0.999,
+      (s) =>
+        s.evidenceConfidence === undefined ||
+        s.evidenceConfidence === null ||
+        s.evidenceConfidence < 0.999,
     );
     return Boolean(hasPartialEvidence || (data.missingCount === 0 && score < 100));
   }, [data]);
@@ -495,9 +498,18 @@ export function CareerReadinessResultModal({
                       >
                         <div className="flex items-center justify-between gap-2 font-bold">
                           <span>{edu.requiredQualificationLevel || "Education Requirement"}</span>
-                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
-                            {edu.assessmentStatus}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
+                              {edu.isMandatory === true
+                                ? "Mandatory"
+                                : edu.isMandatory === false
+                                  ? "Optional"
+                                  : "Mandatory: Unspecified"}
+                            </span>
+                            <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                              {edu.assessmentStatus}
+                            </span>
+                          </div>
                         </div>
                         {edu.notes && (
                           <p className="mt-1 text-[11px] text-muted leading-snug">{edu.notes}</p>
@@ -528,9 +540,18 @@ export function CareerReadinessResultModal({
                               ? ` • ${exp.qualifyingMonths} mo verified`
                               : ""}
                           </span>
-                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
-                            {exp.assessmentStatus}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
+                              {exp.relevantExperienceRequired === true
+                                ? "Relevant Role Required"
+                                : exp.relevantExperienceRequired === false
+                                  ? "General Experience"
+                                  : "Relevance: Unspecified"}
+                            </span>
+                            <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                              {exp.assessmentStatus}
+                            </span>
+                          </div>
                         </div>
                         {exp.notes && (
                           <p className="mt-1 text-[11px] text-muted leading-snug">{exp.notes}</p>

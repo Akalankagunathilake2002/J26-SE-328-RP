@@ -188,7 +188,7 @@ def _existing_industry_signature(profile: IndustryProfile) -> tuple[Any, ...]:
                     e.qualification_level,
                     tuple(e.accepted_fields or ()),
                     e.completion_requirement,
-                    bool(e.is_mandatory),
+                    bool(e.is_mandatory) if e.is_mandatory is not None else None,
                     e.job_ads_count,
                 )
                 for e in profile.education_requirements
@@ -202,7 +202,9 @@ def _existing_industry_signature(profile: IndustryProfile) -> tuple[Any, ...]:
                 (
                     x.source_experience_req_id,
                     _norm_decimal(x.minimum_years),
-                    bool(x.relevant_experience_required),
+                    bool(x.relevant_experience_required)
+                    if x.relevant_experience_required is not None
+                    else None,
                     tuple(x.accepted_experience_types or ()),
                     x.job_ads_count,
                 )
@@ -264,7 +266,7 @@ def _bundle_industry_signature(bundle: C01IndustryProfileBundle) -> tuple[Any, .
                     e.qualification_level,
                     tuple(e.accepted_fields or ()),
                     e.completion_requirement or "EITHER",
-                    bool(e.is_mandatory) if e.is_mandatory is not None else False,
+                    bool(e.is_mandatory) if e.is_mandatory is not None else None,
                     e.job_ads_count,
                 )
                 for e in bundle.education_requirements
@@ -281,7 +283,7 @@ def _bundle_industry_signature(bundle: C01IndustryProfileBundle) -> tuple[Any, .
                     (
                         bool(x.relevant_experience_required)
                         if x.relevant_experience_required is not None
-                        else False
+                        else None
                     ),
                     tuple(x.accepted_experience_types or ()),
                     x.job_ads_count,
@@ -1038,7 +1040,7 @@ class ReadinessSnapshotRepository:
                     accepted_fields=list(edu.accepted_fields or ()),
                     completion_requirement=comp,
                     is_mandatory=(
-                        bool(edu.is_mandatory) if edu.is_mandatory is not None else False
+                        bool(edu.is_mandatory) if edu.is_mandatory is not None else None
                     ),
                     job_ads_count=edu.job_ads_count,
                     created_at=now,
@@ -1060,7 +1062,7 @@ class ReadinessSnapshotRepository:
                     relevant_experience_required=(
                         bool(exp.relevant_experience_required)
                         if exp.relevant_experience_required is not None
-                        else False
+                        else None
                     ),
                     accepted_experience_types=list(
                         exp.accepted_experience_types or ()

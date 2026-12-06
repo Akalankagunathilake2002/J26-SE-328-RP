@@ -1122,3 +1122,301 @@ test("18. fetchDetailedAnalysisResult maps separate education and experience res
   assert.equal(result.experienceResults?.[0].qualifyingMonths, 9);
   assert.equal(result.experienceResults?.[0].countedRecords, 1);
 });
+
+test("19. Fix 1 & Fix 2: zero-confidence MATCHED stays matched (never missing) and nullable flags preserve true/false/null", async () => {
+  const { fetchDetailedAnalysisResult } = mods.readinessApiModule;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/report")) {
+      return Response.json({
+        analysisId: "ana-5e-1",
+        user_id: "u1",
+        roleId: "RL-000101",
+        roleName: "Backend Engineer",
+        status: "COMPLETED",
+        startedAt: "2026-12-06T00:00:00Z",
+        reportVersion: "1.0",
+        generatedAt: "2026-12-06T00:01:00Z",
+        readinessSummary: {
+          readinessScore: 25,
+          tier: "Low Readiness",
+          interpretation: "Confidence-adjusted score.",
+          totalRequirements: 5,
+          assessableRequirements: 4,
+          satisfiedCount: 1,
+          partialCount: 2,
+          deficientCount: 1,
+          missingCount: 1,
+          unassessedCount: 1,
+          summaryText: "Summary text.",
+        },
+        skillExplanations: [],
+        priorityExplanations: [],
+        relationshipExplanations: [],
+        educationAssessments: [],
+        experienceAssessments: [],
+      });
+    }
+    return Response.json({
+      analysis_id: "ana-5e-1",
+      user_id: "u1",
+      user_skill_profile_id: "usp-1",
+      industry_profile_id: "ip-1",
+      ssks_knowledge_version: "ssks-live:v1",
+      role_id: "RL-000101",
+      role_name: "Backend Engineer",
+      career_level: "JUNIOR",
+      matching_method: "RELATIONSHIP_AWARE",
+      scoring_config_version: "1.0",
+      readiness_percentage: 25,
+      status: "COMPLETED",
+      started_at: "2026-12-06T00:00:00Z",
+      skill_results: [
+        {
+          id: "sr-1",
+          industry_requirement_id: "req-1",
+          user_skill_profile_skill_id: "sk-1",
+          required_skill_name: "Python",
+          matched_skill_name: "Python",
+          match_type: "EXACT",
+          industry_weight: 0.25,
+          evidence_confidence: 1.0,
+          capability_coverage: 1.0,
+          readiness_satisfaction: 1.0,
+          gap: 0.0,
+          result_status: "MATCHED",
+        },
+        {
+          id: "sr-2",
+          industry_requirement_id: "req-2",
+          user_skill_profile_skill_id: "sk-2",
+          required_skill_name: "Docker",
+          matched_skill_name: "Docker",
+          match_type: "EXACT",
+          industry_weight: 0.25,
+          evidence_confidence: 0.0,
+          capability_coverage: 1.0,
+          readiness_satisfaction: 0.0,
+          gap: 0.0,
+          result_status: "MATCHED",
+        },
+        {
+          id: "sr-3",
+          industry_requirement_id: "req-3",
+          user_skill_profile_skill_id: null,
+          required_skill_name: "Kubernetes",
+          match_type: "NONE",
+          industry_weight: 0.25,
+          capability_coverage: 0.0,
+          readiness_satisfaction: 0.0,
+          gap: 1.0,
+          result_status: "MISSING",
+        },
+      ],
+      priority_skills: [],
+      education_results: [
+        {
+          id: "er-null",
+          education_requirement_id: "ed-1",
+          matched_user_education_id: "ue-1",
+          required_qualification_level: "SLQF_5",
+          is_mandatory: null,
+          assessment_status: "MET",
+          qualification_match: true,
+          field_match: true,
+          completion_match: true,
+          assessment_notes: "Mandatory flag is unspecified.",
+        },
+      ],
+      experience_results: [
+        {
+          id: "xr-null",
+          experience_requirement_id: "ex-1",
+          relevant_experience_required: null,
+          assessment_status: "MET",
+          required_months: 12,
+          qualifying_months: 12,
+          experience_type_match: true,
+          relevance_match: null,
+          assessment_notes: "Relevance unspecified.",
+          evidence: [],
+        },
+      ],
+    });
+  };
+
+  const detail = await fetchDetailedAnalysisResult("ana-5e-1");
+  // deficientCount MUST NOT be added into missingCount
+  assert.equal(detail.missingCount, 1);
+  assert.equal(detail.educationResults?.[0].isMandatory, null);
+  assert.equal(detail.experienceResults?.[0].relevantExperienceRequired, null);
+});
+
+test("20. Fix 4: reportGenerator renders Education, Experience, UNASSESSED count, and zero-confidence MATCHED correctly", async () => {
+  const { downloadCareerReadinessReport } = mods.reportGeneratorModule;
+  let capturedBlob = null;
+  const prevWindow = globalThis.window;
+  const prevCreateObjectURL = globalThis.URL.createObjectURL;
+
+  globalThis.window = {
+    open: () => ({}),
+  };
+  globalThis.URL.createObjectURL = (blob) => {
+    capturedBlob = blob;
+    return "blob:phase5e-report";
+  };
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/report")) {
+      return Response.json({
+        analysisId: "ana-5e-rpt",
+        user_id: "u1",
+        roleId: "RL-000202",
+        roleName: "Data Engineer",
+        status: "COMPLETED",
+        startedAt: "2026-12-06T00:00:00Z",
+        reportVersion: "1.0",
+        generatedAt: "2026-12-06T00:05:00Z",
+        readinessSummary: {
+          readinessScore: 50,
+          tier: "Developing Readiness",
+          interpretation: "Coverage evaluation.",
+          totalRequirements: 3,
+          assessableRequirements: 2,
+          satisfiedCount: 0,
+          partialCount: 1,
+          deficientCount: 1,
+          missingCount: 1,
+          unassessedCount: 1,
+          summaryText: "1 confidence-discounted match, 1 missing, 1 unassessed.",
+        },
+        skillExplanations: [
+          {
+            industryRequirementId: "r-1",
+            skillName: "Apache Spark",
+            matchedSkillName: "Apache Spark",
+            matchType: "EXACT",
+            coverageCredit: 1.0,
+            requiredProficiency: null,
+            evidenceConfidence: 0.0,
+            satisfaction: 0.0,
+            gap: 0.0,
+            resultStatus: "MATCHED",
+            explanation: "Exact match with 0% evidence confidence.",
+            contributionExplanation: "Contributed 0.0 due to 0% evidence confidence.",
+          },
+          {
+            industryRequirementId: "r-2",
+            skillName: "Airflow",
+            matchType: "NONE",
+            coverageCredit: 0.0,
+            requiredProficiency: "INTERMEDIATE",
+            satisfaction: 0.0,
+            gap: 1.0,
+            resultStatus: "MISSING",
+            explanation: "Missing Airflow.",
+            contributionExplanation: "Contributed 0.0.",
+          },
+          {
+            industryRequirementId: "r-3",
+            skillName: "Legacy Proprietary ETL",
+            matchType: "NONE",
+            coverageCredit: 0.0,
+            requiredProficiency: null,
+            resultStatus: "UNASSESSED",
+            explanation: "Unassessed candidate skill.",
+            contributionExplanation: "Excluded.",
+          },
+        ],
+        priorityExplanations: [],
+        relationshipExplanations: [],
+        educationAssessments: [
+          {
+            educationRequirementId: "ed-1",
+            requiredQualificationLevel: "SLQF_6",
+            acceptedFields: ["Computer Science"],
+            completionRequirement: "COMPLETED",
+            isMandatory: null,
+            matchedStudentQualification: null,
+            matchedStudentField: null,
+            matchedStudentCompletionStatus: null,
+            assessmentStatus: "STUDENT_DATA_UNAVAILABLE",
+            explanation: "Student education records unavailable.",
+          },
+        ],
+        experienceAssessments: [
+          {
+            experienceRequirementId: "ex-1",
+            minimumYears: 1.0,
+            requiredMonths: 12,
+            qualifyingMonths: 9,
+            relevantExperienceRequired: false,
+            acceptedExperienceTypes: ["FULL_TIME", "INTERNSHIP"],
+            assessmentStatus: "PARTIAL",
+            explanation: "9 of 12 qualifying months verified.",
+            evidence: [
+              {
+                userExperienceId: "ue-1",
+                position: "Data Analyst Intern",
+                experienceType: "INTERNSHIP",
+                countedMonths: 9,
+                isExcluded: false,
+              },
+            ],
+          },
+        ],
+      });
+    }
+    return Response.json({
+      analysis_id: "ana-5e-rpt",
+      user_id: "u1",
+      user_skill_profile_id: "usp-1",
+      industry_profile_id: "ip-1",
+      ssks_knowledge_version: "ssks:v1",
+      role_id: "RL-000202",
+      role_name: "Data Engineer",
+      career_level: "JUNIOR",
+      matching_method: "RELATIONSHIP_AWARE",
+      scoring_config_version: "1.0",
+      readiness_percentage: 50,
+      status: "COMPLETED",
+      started_at: "2026-12-06T00:00:00Z",
+      skill_results: [],
+      priority_skills: [],
+      education_results: [],
+      experience_results: [],
+    });
+  };
+
+  try {
+    await downloadCareerReadinessReport("ana-5e-rpt");
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.URL.createObjectURL = prevCreateObjectURL;
+  }
+
+  const html = await capturedBlob.text();
+  // Zero undefined/NaN leaks
+  assert.equal(/\bundefined\b|\bNaN\b/.test(html), false);
+  // Missing count stays 1 (deficientCount not added)
+  assert.equal(html.includes(">1 Missing<"), true);
+  // Zero-confidence MATCHED skill Apache Spark appears in Matched/Partial, NOT Missing
+  assert.equal(html.includes("Apache Spark"), true);
+  // UNASSESSED count & notice rendered separately from Missing without listing unassessed names in skill lists
+  assert.equal(html.includes("2 assessable · 1 unassessed"), true);
+  assert.equal(html.includes("Unassessed Requirements (1):"), true);
+  assert.equal(html.includes("Legacy Proprietary ETL"), false);
+  // Education Assessment rendered cleanly with Student Data Unavailable + Mandatory Unspecified
+  assert.equal(html.includes("Education Assessment (Informational)"), true);
+  assert.equal(html.includes("SLQF_6"), true);
+  assert.equal(html.includes("Mandatory: Unspecified"), true);
+  assert.equal(html.includes("Student Data Unavailable"), true);
+  // Experience Assessment rendered cleanly with General Experience Accepted + qualifying months + evidence
+  assert.equal(html.includes("Experience Assessment (Informational)"), true);
+  assert.equal(html.includes("Min 12 mo required"), true);
+  assert.equal(html.includes("9 mo qualifying"), true);
+  assert.equal(html.includes("General Experience Accepted"), true);
+  assert.equal(html.includes("Data Analyst Intern"), true);
+  assert.equal(html.includes("9 mo counted"), true);
+});

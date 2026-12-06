@@ -98,8 +98,11 @@ updates their models first:
 - **C01:** new `companies`, `company_*` and `role_profile*` tables. The five existing ad tables are unchanged.
 - **C02:** versioned `student_profiles`, `profile_skills`, `profile_evidence`, `education_records`,
   `experience_records`. `user_profiles` stays for now.
-- **C03:** the snapshot and cache tables are gone; read `ssks` directly. `analyses.snapshot_id` has no foreign
-  key until the knowledge-version question is settled.
+- **C03:** The `readiness` schema is managed by versioned v1.2 migrations in
+  `services/readiness-engine/migrations/` (`001_v1_2_readiness_schema.sql` through
+  `004_v1_2_preserve_nullable_requirement_flags.sql`), which `setup.sql` includes under `readiness_svc` rather
+  than maintaining a duplicate inline DDL block. Migrations `003` and `004` are additive forward migrations
+  applied after Phase 1 (`001`–`002`).
 - **C04:** `student_id` is `uuid`; `analysis_id`, `analysis_context` and `skill_id` added.
 
 `setup.sql` is generated from the same data as the database design PDF (`Skillaro-Database-Design-v2.pdf`),

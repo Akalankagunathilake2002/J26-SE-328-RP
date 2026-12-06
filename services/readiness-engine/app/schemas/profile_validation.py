@@ -526,8 +526,8 @@ class UserSkillInput(BaseModel):
         None,
         validation_alias=AliasChoices("proficiency_source", "proficiencySource"),
     )
-    evidence_confidence: float = Field(
-        ...,
+    evidence_confidence: float | None = Field(
+        None,
         validation_alias=AliasChoices("evidence_confidence", "evidenceConfidence"),
     )
 
@@ -656,25 +656,26 @@ class UserSkillInput(BaseModel):
                 )
             data["proficiency_score"] = score
 
-        # Validate evidence_confidence: must be finite and between 0.0 and 1.0
+        # Allow NULL evidence_confidence when unavailable; validate bounds if supplied
         conf_raw = (
             data.get("evidence_confidence")
             if "evidence_confidence" in data
             else data.get("evidenceConfidence")
         )
-        conf = _check_finite_number(
-            conf_raw,
-            "evidence_confidence",
-            "UserSkillProfile",
-            f"skill '{std_name}'",
-        )
-        if conf < 0.0 or conf > 1.0:
-            raise ProfileValidationError(
-                f"[UserSkillProfile] skill '{std_name}': evidence_confidence {conf} must be between 0.0 and 1.0",
-                profile_type="user_skill_profile",
-                field="evidence_confidence",
+        if conf_raw is not None:
+            conf = _check_finite_number(
+                conf_raw,
+                "evidence_confidence",
+                "UserSkillProfile",
+                f"skill '{std_name}'",
             )
-        data["evidence_confidence"] = conf
+            if conf < 0.0 or conf > 1.0:
+                raise ProfileValidationError(
+                    f"[UserSkillProfile] skill '{std_name}': evidence_confidence {conf} must be between 0.0 and 1.0",
+                    profile_type="user_skill_profile",
+                    field="evidence_confidence",
+                )
+            data["evidence_confidence"] = conf
 
         return data
 
@@ -996,18 +997,20 @@ def validate_user_skill_profile(profile: Any) -> None:
                     field="proficiency_score",
                 )
 
-        conf = _check_finite_number(
-            getattr(sk, "evidence_confidence", None),
-            "evidence_confidence",
-            "UserSkillProfile",
-            f"user_id={user_id}, skill='{std_name}'",
-        )
-        if conf < 0.0 or conf > 1.0:
-            raise ProfileValidationError(
-                f"[UserSkillProfile: user_id={user_id}] skill '{std_name}': evidence_confidence {conf} must be between 0.0 and 1.0",
-                profile_type="user_skill_profile",
-                field="evidence_confidence",
+        conf_raw = getattr(sk, "evidence_confidence", None)
+        if conf_raw is not None:
+            conf = _check_finite_number(
+                conf_raw,
+                "evidence_confidence",
+                "UserSkillProfile",
+                f"user_id={user_id}, skill='{std_name}'",
             )
+            if conf < 0.0 or conf > 1.0:
+                raise ProfileValidationError(
+                    f"[UserSkillProfile: user_id={user_id}] skill '{std_name}': evidence_confidence {conf} must be between 0.0 and 1.0",
+                    profile_type="user_skill_profile",
+                    field="evidence_confidence",
+                )
 
         prof_level = getattr(sk, "proficiency_level", None)
         if prof_level is not None:

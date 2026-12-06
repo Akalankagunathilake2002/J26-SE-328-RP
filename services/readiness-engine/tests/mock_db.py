@@ -211,7 +211,7 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         observed_terms JSON NOT NULL,
         mapping_status TEXT NOT NULL,
         skill_type TEXT NOT NULL,
-        evidence_confidence NUMERIC(5,4) NOT NULL,
+        evidence_confidence NUMERIC(5,4),
         proficiency_score NUMERIC(5,4),
         proficiency_level TEXT,
         proficiency_source TEXT,
@@ -368,7 +368,7 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         observed_terms JSON NOT NULL DEFAULT '[]',
         mapping_status TEXT NOT NULL CHECK (mapping_status IN ('VERIFIED','CANDIDATE','UNMAPPED')),
         skill_type TEXT NOT NULL CHECK (skill_type IN ('TECHNICAL','BEHAVIOURAL')),
-        evidence_confidence NUMERIC(5,4) NOT NULL CHECK (evidence_confidence >= 0 AND evidence_confidence <= 1),
+        evidence_confidence NUMERIC(5,4) CHECK (evidence_confidence IS NULL OR (evidence_confidence >= 0 AND evidence_confidence <= 1)),
         proficiency_score NUMERIC(5,4) CHECK (proficiency_score IS NULL OR (proficiency_score >= 0 AND proficiency_score <= 1)),
         proficiency_level TEXT CHECK (proficiency_level IS NULL OR proficiency_level IN ('BEGINNER','INTERMEDIATE','ADVANCED')),
         proficiency_source TEXT CHECK (proficiency_source IS NULL OR proficiency_source IN ('SELF_REPORTED','ASSESSMENT','INFERRED','NOT_ASSESSED')),
@@ -579,7 +579,7 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         qualification_level TEXT NOT NULL,
         accepted_fields JSON NOT NULL DEFAULT '[]',
         completion_requirement TEXT NOT NULL CHECK (completion_requirement IN ('COMPLETED','IN_PROGRESS','EITHER')),
-        is_mandatory BOOLEAN NOT NULL,
+        is_mandatory BOOLEAN,
         job_ads_count INTEGER CHECK (job_ads_count IS NULL OR job_ads_count >= 0),
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (industry_profile_id, source_education_req_id),
@@ -592,7 +592,7 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         industry_profile_id TEXT NOT NULL REFERENCES industry_profiles(id) ON DELETE RESTRICT,
         source_experience_req_id TEXT NOT NULL,
         minimum_years NUMERIC(4,1) CHECK (minimum_years IS NULL OR minimum_years >= 0),
-        relevant_experience_required BOOLEAN NOT NULL,
+        relevant_experience_required BOOLEAN,
         accepted_experience_types JSON NOT NULL DEFAULT '[]',
         job_ads_count INTEGER CHECK (job_ads_count IS NULL OR job_ads_count >= 0),
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1549,7 +1549,11 @@ def create_v1_2_user_profile(
                 observed_terms=sk.get("observed_terms", [sk["standard_name"]]),
                 mapping_status=mapping,
                 skill_type=sk.get("skill_type", "TECHNICAL"),
-                evidence_confidence=Decimal(str(sk.get("evidence_confidence", "1.0000"))),
+                evidence_confidence=(
+                    Decimal(str(sk["evidence_confidence"]))
+                    if "evidence_confidence" in sk and sk["evidence_confidence"] is not None
+                    else (None if "evidence_confidence" in sk else Decimal("1.0000"))
+                ),
                 proficiency_score=pscore,
                 proficiency_level=plevel,
                 proficiency_source=sk.get("proficiency_source", "ASSESSMENT" if pscore is not None else "NOT_ASSESSED"),

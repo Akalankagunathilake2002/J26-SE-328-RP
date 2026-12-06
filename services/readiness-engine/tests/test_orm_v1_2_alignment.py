@@ -21,6 +21,7 @@ import app.models.cache as legacy_cache  # noqa: E402, F401
 from app.db.base import Base  # noqa: E402
 
 MIGRATION_001_PATH = SERVICE_ROOT / "migrations" / "001_v1_2_readiness_schema.sql"
+MIGRATION_004_PATH = SERVICE_ROOT / "migrations" / "004_v1_2_preserve_nullable_requirement_flags.sql"
 
 EXPECTED_18_TABLES = {
     "readiness.user_skill_profiles",
@@ -132,6 +133,18 @@ def _parse_migration_001() -> dict[str, dict]:
             "where": where_expr,
         }
 
+    # Apply cumulative DROP NOT NULL overrides from forward migration 004
+    if MIGRATION_004_PATH.exists():
+        sql_004 = re.sub(r"--[^\n]*", "", MIGRATION_004_PATH.read_text(encoding="utf-8"))
+        drop_nn_pattern = re.compile(
+            r"ALTER\s+TABLE\s+(readiness\.\w+)\s+ALTER\s+COLUMN\s+(\w+)\s+DROP\s+NOT\s+NULL\s*;",
+            re.DOTALL | re.IGNORECASE,
+        )
+        for dmatch in drop_nn_pattern.finditer(sql_004):
+            tname, cname = dmatch.group(1), dmatch.group(2)
+            if tname in tables and cname in tables[tname]["columns"]:
+                tables[tname]["columns"][cname]["drop_not_null"] = True
+
     return tables
 
 
@@ -201,8 +214,10 @@ def test_orm_columns_types_nullability_constraints_and_indexes_match_migration_0
             sql_raw = col_info["raw"]
             sql_upper = sql_raw.upper()
 
-            # Nullability
-            expected_not_null = (" NOT NULL" in sql_upper) or (" PRIMARY KEY" in sql_upper)
+            # Nullability (001 baseline adjusted by 004 DROP NOT NULL alterations)
+            expected_not_null = (
+                (" NOT NULL" in sql_upper) or (" PRIMARY KEY" in sql_upper)
+            ) and not col_info.get("drop_not_null", False)
             assert (not col.nullable) == expected_not_null, (
                 f"{table_name}.{col_name} nullable mismatch: col.nullable={col.nullable}, sql={sql_raw}"
             )

@@ -296,16 +296,15 @@ def test_07_user_profile_missing_required_fields_and_types():
     ):
         validate_user_skill_data(sk)
 
+    # Nullable/omitted evidence_confidence is preserved as None in v1.2
     sk_missing_conf = {
         "skill_id": "SK-000100",
         "standard_name": "Python",
         "mapping_status": "VERIFIED",
         "proficiency_score": 0.5,
     }
-    with pytest.raises(
-        ProfileValidationError, match="evidence_confidence' is required"
-    ):
-        validate_user_skill_data(sk_missing_conf)
+    validated_missing = validate_user_skill_data(sk_missing_conf)
+    assert validated_missing.evidence_confidence is None
 
     # Nullable proficiency_score is allowed on UserSkillInput in v1.2
     sk_null_prof = {

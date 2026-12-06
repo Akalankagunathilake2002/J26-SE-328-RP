@@ -21,7 +21,7 @@ class ExperienceRequirementInput:
 
     experience_requirement_id: UUID | str
     minimum_years: float | None = None
-    relevant_experience_required: bool = True
+    relevant_experience_required: bool | None = None
     accepted_experience_types: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -63,7 +63,7 @@ class ExperienceAssessmentResult:
     relevance_match: bool | None
     assessment_notes: str
     minimum_years: float | None
-    relevant_experience_required: bool
+    relevant_experience_required: bool | None
     accepted_experience_types: tuple[str, ...]
     evidence: tuple[ExperienceEvidenceAssessment, ...] = field(default_factory=tuple)
 
@@ -82,11 +82,16 @@ def _normalize_text(value: str | None) -> str:
 
 def _is_relevant_experience(
     exp: StudentExperienceInput,
-    relevant_required: bool,
+    relevant_required: bool | None,
     target_role_id: str | None,
     target_candidate_role_id: UUID | str | None,
     target_role_title: str | None,
 ) -> tuple[bool, str]:
+    if relevant_required is None:
+        return (
+            True,
+            "Relevance requirement is unspecified by the industry profile; evaluated on experience type and dates.",
+        )
     if not relevant_required:
         return True, "Requirement accepts general experience regardless of role alignment."
 
@@ -197,14 +202,15 @@ def _coerce_requirement(raw: Any) -> ExperienceRequirementInput:
     if isinstance(raw, ExperienceRequirementInput):
         return raw
     raw_years = _extract_attr(raw, "minimum_years", None)
+    raw_relevant = _extract_attr(raw, "relevant_experience_required", None)
     types = _extract_attr(raw, "accepted_experience_types", []) or []
     return ExperienceRequirementInput(
         experience_requirement_id=_extract_attr(
             raw, "id", _extract_attr(raw, "experience_requirement_id")
         ),
         minimum_years=float(raw_years) if raw_years is not None else None,
-        relevant_experience_required=bool(
-            _extract_attr(raw, "relevant_experience_required", True)
+        relevant_experience_required=(
+            bool(raw_relevant) if raw_relevant is not None else None
         ),
         accepted_experience_types=tuple(str(t) for t in types if t is not None),
     )
@@ -352,7 +358,9 @@ def assess_experience_requirements(
         else:
             experience_type_match = any_type_match
 
-        if not req.relevant_experience_required and exps:
+        if req.relevant_experience_required is None:
+            relevance_match = None
+        elif req.relevant_experience_required is False and exps:
             relevance_match = any_type_match
         else:
             relevance_match = any_relevance_match

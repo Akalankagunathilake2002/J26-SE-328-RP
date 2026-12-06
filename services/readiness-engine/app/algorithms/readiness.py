@@ -276,9 +276,14 @@ def calculate_single_requirement_readiness(
             1.0, student_proficiency / required_proficiency
         )
         capability_coverage = coverage_credit * proficiency_alignment
+        conf_note = (
+            ", confidence=unavailable (0.00 conservative factor)"
+            if evidence_confidence is None
+            else f", confidence={confidence_factor:.2f}"
+        )
         default_explanation = (
             f"Satisfied at {capability_coverage * confidence_factor:.2f} "
-            f"(alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f})"
+            f"(alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f}{conf_note})"
         )
     else:
         # Path B: Coverage-based scoring when either industry or student proficiency is NULL
@@ -290,9 +295,14 @@ def calculate_single_requirement_readiness(
         if student_proficiency is None:
             reason_parts.append("student proficiency not assessed")
         mode_note = " and ".join(reason_parts) or "proficiency unspecified"
+        conf_label = (
+            "unavailable (0.00 conservative factor)"
+            if evidence_confidence is None
+            else f"{confidence_factor:.2f}"
+        )
         default_explanation = (
             f"Evaluated in coverage-based mode ({mode_note}): "
-            f"coverage={capability_coverage:.2f}, confidence={confidence_factor:.2f}"
+            f"coverage={capability_coverage:.2f}, confidence={conf_label}"
         )
 
     readiness_satisfaction = capability_coverage * confidence_factor

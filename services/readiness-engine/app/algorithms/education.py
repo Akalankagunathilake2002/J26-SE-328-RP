@@ -22,7 +22,7 @@ class EducationRequirementInput:
     qualification_level: str
     accepted_fields: tuple[str, ...] = field(default_factory=tuple)
     completion_requirement: str = "COMPLETED"
-    is_mandatory: bool | None = True
+    is_mandatory: bool | None = None
 
 
 @dataclass(frozen=True)

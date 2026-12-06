@@ -474,7 +474,11 @@ class AnalysisService:
                         if s.proficiency_score is not None
                         else None
                     ),
-                    "evidence_confidence": float(s.evidence_confidence),
+                    "evidence_confidence": (
+                        float(s.evidence_confidence)
+                        if s.evidence_confidence is not None
+                        else None
+                    ),
                     "proficiency_source": s.proficiency_source,
                 }
                 for s in user_profile.skills

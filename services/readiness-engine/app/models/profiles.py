@@ -126,8 +126,8 @@ class UserSkillProfileSkill(Base):
     )
     mapping_status: Mapped[str] = mapped_column(String(20), nullable=False)
     skill_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    evidence_confidence: Mapped[Decimal] = mapped_column(
-        Numeric(5, 4), nullable=False
+    evidence_confidence: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 4), nullable=True
     )
     proficiency_score: Mapped[Decimal | None] = mapped_column(
         Numeric(5, 4), nullable=True
@@ -157,7 +157,7 @@ class UserSkillProfileSkill(Base):
             name="chk_user_skill_type",
         ),
         CheckConstraint(
-            "evidence_confidence BETWEEN 0 AND 1",
+            "evidence_confidence IS NULL OR evidence_confidence BETWEEN 0 AND 1",
             name="chk_user_skill_confidence",
         ),
         CheckConstraint(
@@ -733,7 +733,7 @@ class IndustryProfileEducation(Base):
         server_default=text("ARRAY[]::TEXT[]"),
     )
     completion_requirement: Mapped[str] = mapped_column(String(30), nullable=False)
-    is_mandatory: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    is_mandatory: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     job_ads_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -791,8 +791,8 @@ class IndustryProfileExperience(Base):
     minimum_years: Mapped[Decimal | None] = mapped_column(
         Numeric(4, 1), nullable=True
     )
-    relevant_experience_required: Mapped[bool] = mapped_column(
-        Boolean, nullable=False
+    relevant_experience_required: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
     )
     accepted_experience_types: Mapped[list[str]] = mapped_column(
         ARRAY(Text).with_variant(JSON(), "sqlite"),
