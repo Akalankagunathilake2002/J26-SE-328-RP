@@ -61,7 +61,58 @@ class StudentSkillInput:
     primary_observed_term: str = ""
     observed_terms: list[str] = field(default_factory=list)
     mapping_status: str = "RESOLVED"
-    proficiency_level: str = "INTERMEDIATE"
+    proficiency_level: str | None = None
+    evidence_confidence: float | None = None
+    proficiency_score: float | None = None
+
+
+_PROFICIENCY_LEVEL_RANK: dict[str, int] = {
+    "ADVANCED": 3,
+    "INTERMEDIATE": 2,
+    "BEGINNER": 1,
+}
+
+
+def _proficiency_level_rank(raw_level: str | None) -> int:
+    # Rank explicit proficiency tiers while keeping missing or unknown tiers lowest.
+    if not raw_level:
+        return 0
+    return _PROFICIENCY_LEVEL_RANK.get(raw_level.strip().upper(), 0)
+
+
+def _candidate_sort_key(
+    candidate: "CandidateMatch",
+    other_exact_skills: set[str],
+) -> tuple[Any, ...]:
+    skill = candidate.student_skill
+    overlap_penalty = (
+        1
+        if (
+            candidate.priority > 2
+            and skill.skill_id
+            and str(skill.skill_id).strip() in other_exact_skills
+        )
+        else 0
+    )
+    has_conf = 0 if skill.evidence_confidence is not None else 1
+    conf_val = -(float(skill.evidence_confidence) if skill.evidence_confidence is not None else 0.0)
+    has_prof = 0 if skill.proficiency_score is not None else 1
+    prof_val = -(float(skill.proficiency_score) if skill.proficiency_score is not None else 0.0)
+
+    return (
+        candidate.priority,
+        -candidate.coverage_credit,
+        overlap_penalty,
+        has_conf,
+        conf_val,
+        has_prof,
+        prof_val,
+        -_proficiency_level_rank(skill.proficiency_level),
+        candidate.relationship.relationship_id if candidate.relationship else "",
+        normalize_term(skill.standard_name),
+        normalize_term(skill.primary_observed_term),
+        str(skill.skill_record_id),
+    )
 
 
 @dataclass(frozen=True)
@@ -556,25 +607,9 @@ def match_single_requirement(
             matched_via_alias=False,
         )
 
-    # Sort candidates deterministically by priority tier, coverage credit, non-overlap, IDs
+    # Sort candidates deterministically by match quality, evidence strength, proficiency, then stable identifiers.
     other_exact_skills = (exact_req_skill_ids or set()) - {required_canonical_id}
-    candidates.sort(
-        key=lambda c: (
-            c.priority,
-            -c.coverage_credit,
-            (
-                1
-                if (
-                    c.priority > 2
-                    and c.student_skill.skill_id
-                    and str(c.student_skill.skill_id).strip() in other_exact_skills
-                )
-                else 0
-            ),
-            (c.relationship.relationship_id if c.relationship else ""),
-            str(c.student_skill.skill_record_id),
-        )
-    )
+    candidates.sort(key=lambda c: _candidate_sort_key(c, other_exact_skills))
 
     winner = candidates[0]
     matched_canonical_id, _ = resolve_student_skill_id(
