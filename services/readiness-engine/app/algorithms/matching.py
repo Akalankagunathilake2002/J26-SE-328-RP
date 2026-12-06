@@ -85,12 +85,17 @@ def _candidate_sort_key(
     other_exact_skills: set[str],
 ) -> tuple[Any, ...]:
     skill = candidate.student_skill
+    resolved_skill_id = candidate.student_canonical_skill_id or (
+        str(skill.skill_id).strip()
+        if skill.skill_id and str(skill.skill_id).strip()
+        else None
+    )
     overlap_penalty = (
         1
         if (
             candidate.priority > 2
-            and skill.skill_id
-            and str(skill.skill_id).strip() in other_exact_skills
+            and resolved_skill_id
+            and resolved_skill_id in other_exact_skills
         )
         else 0
     )
@@ -143,6 +148,17 @@ DEFAULT_PARTIAL_COEFFICIENTS: dict[tuple[str, str], float] = {
 }
 
 
+# Non-substitutable relationship types that must never receive direct readiness credit.
+EXCLUDED_NON_COVERAGE_RELATIONSHIP_TYPES: frozenset[str] = frozenset(
+    {
+        RelationshipType.RELATED_TO.value,
+        RelationshipType.PREREQUISITE_OF.value,
+        "NO_RELATION",
+        "INSUFFICIENT_EVIDENCE",
+    }
+)
+
+
 # Immutable policy configuration encapsulating matching method and calibrated partial coefficients
 @dataclass(frozen=True)
 class MatchingPolicy:
@@ -156,10 +172,7 @@ class MatchingPolicy:
     def __post_init__(self) -> None:
         # Partial relationship coefficients must be explicitly validated policy parameters
         for (rel_type, direction), coeff in self.partial_coefficients.items():
-            if rel_type in (
-                RelationshipType.RELATED_TO.value,
-                RelationshipType.PREREQUISITE_OF.value,
-            ):
+            if rel_type in EXCLUDED_NON_COVERAGE_RELATIONSHIP_TYPES:
                 raise ValueError(
                     f"Relationship type '{rel_type}' cannot award direct readiness coverage by definition"
                 )
@@ -184,6 +197,7 @@ class CandidateMatch:
     matched_alias_text: str | None = None
     relationship_direction: str | None = None
     relationship_coefficient: float | None = None
+    student_canonical_skill_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -206,6 +220,7 @@ class MatchingResult:
     candidate_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     relationship_direction: str | None = None
     relationship_coefficient: float | None = None
+    student_canonical_skill_id: str | None = None
     matched_via_alias: bool = False
     matched_alias_id: str | None = None
     matched_alias_text: str | None = None
@@ -286,7 +301,8 @@ def build_relationship_index(
         if not r.source_skill_id or not r.target_skill_id:
             continue
         index.setdefault(r.source_skill_id, []).append(r)
-        index.setdefault(r.target_skill_id, []).append(r)
+        if r.target_skill_id != r.source_skill_id:
+            index.setdefault(r.target_skill_id, []).append(r)
     return index
 
 
@@ -326,22 +342,13 @@ def evaluate_relationship_eligibility(
 
     rel_type = (rel.relationship_type or "").upper()
 
-    # RELATED_TO is an informal topical association that does not guarantee capability
-    if rel_type == RelationshipType.RELATED_TO.value:
+    # Reject excluded non-substitutable relationship types before evaluating direction.
+    if rel_type in EXCLUDED_NON_COVERAGE_RELATIONSHIP_TYPES:
         return (
             False,
             0.0,
             "",
-            "RELATED_TO relationships provide no direct readiness coverage",
-        )
-
-    # PREREQUISITE_OF specifies curricular sequencing, not skill substitutability
-    if rel_type == RelationshipType.PREREQUISITE_OF.value:
-        return (
-            False,
-            0.0,
-            "",
-            "PREREQUISITE_OF specifies learning order, not requirement satisfaction",
+            f"{rel_type} relationships provide no direct readiness coverage",
         )
 
     # EQUIVALENT_TO represents bidirectional semantic equivalence across taxonomies
@@ -524,6 +531,7 @@ def match_single_requirement(
                         relationship=None,
                         explanation=f"Exact canonical skill match ({required_canonical_id})",
                         matched_via_alias=False,
+                        student_canonical_skill_id=student_canonical_id,
                     )
                 )
             else:
@@ -542,6 +550,7 @@ def match_single_requirement(
                         matched_via_alias=True,
                         matched_alias_id=alias_id,
                         matched_alias_text=alias_text,
+                        student_canonical_skill_id=student_canonical_id,
                     )
                 )
             continue
@@ -580,6 +589,7 @@ def match_single_requirement(
                         matched_via_alias=matched_via_alias,
                         relationship_direction=direction_str,
                         relationship_coefficient=credit,
+                        student_canonical_skill_id=student_canonical_id,
                     )
                 )
 
