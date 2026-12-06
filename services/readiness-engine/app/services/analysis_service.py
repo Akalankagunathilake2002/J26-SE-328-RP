@@ -445,7 +445,17 @@ class AnalysisService:
                     primary_observed_term=s.primary_observed_term or "",
                     observed_terms=list(s.observed_terms or []),
                     mapping_status=s.mapping_status,
-                    proficiency_level=s.proficiency_level or "INTERMEDIATE",
+                    proficiency_level=s.proficiency_level,
+                    evidence_confidence=(
+                        float(s.evidence_confidence)
+                        if s.evidence_confidence is not None
+                        else None
+                    ),
+                    proficiency_score=(
+                        float(s.proficiency_score)
+                        if s.proficiency_score is not None
+                        else None
+                    ),
                 )
                 for s in user_profile.skills
             ]
