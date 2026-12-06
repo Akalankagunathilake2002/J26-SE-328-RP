@@ -288,7 +288,7 @@ def test_excluded_and_unverified_relationships_yield_none_and_missing():
         assert res.relationship_coefficient is None
 
 
-def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
+def test_c01_null_required_proficiency_uses_coverage_scoring_across_pipeline():
     req_null = {
         "id": str(uuid.uuid4()),
         "skill_id": "SK-000001",
@@ -333,12 +333,12 @@ def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
         ],
     )
 
-    assert matching_results[0].match_type == "NONE"
-    assert matching_results[0].result_status == "UNASSESSED"
+    assert matching_results[0].match_type == "EXACT"
+    assert matching_results[0].result_status == "MATCHED"
     assert matching_results[1].match_type == "EXACT"
     assert matching_results[1].result_status == "MATCHED"
 
-    # Mixed profile readiness scores strictly over assessable requirement
+    # Mixed profile includes Path B coverage item (0.90*1.0) + Path A item (0.60*0.5) = 1.20 / 1.50 = 80.0%
     overall = score_readiness(
         requirements=[req_null, req_scored],
         matching_results=matching_results,
@@ -349,20 +349,21 @@ def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
     )
 
     assert overall.is_calculated is True
-    assert overall.assessable_requirements_count == 1
-    assert overall.unassessed_requirements_count == 1
-    assert overall.total_included_demand_weight == pytest.approx(0.60, rel=1e-5)
-    # 0.40 / 0.80 = 0.50 -> 50.0%
-    assert overall.overall_readiness == pytest.approx(50.0, rel=1e-4)
+    assert overall.assessable_requirements_count == 2
+    assert overall.unassessed_requirements_count == 0
+    assert overall.total_included_demand_weight == pytest.approx(1.50, rel=1e-5)
+    assert overall.overall_readiness == pytest.approx(80.0, rel=1e-4)
 
     null_res, scored_res = overall.requirement_results
-    assert null_res.assessment_status == RequirementAssessmentStatus.UNASSESSED.value
+    assert null_res.assessment_status == RequirementAssessmentStatus.ASSESSED.value
     assert null_res.required_proficiency is None
-    assert null_res.weighted_contribution == 0.0
+    assert null_res.proficiency_alignment is None
+    assert null_res.capability_coverage == pytest.approx(1.0)
+    assert null_res.weighted_contribution == pytest.approx(0.90)
 
-    # Skill gaps & priorities exclude NULL-proficiency requirement
+    # Skill gaps & priorities mark matched coverage requirement as MATCHED with zero gap
     gaps = calculate_skill_gaps(overall.requirement_results)
-    assert gaps[0].gap_classification == GapClassification.UNASSESSED.value
+    assert gaps[0].gap_classification == GapClassification.MATCHED.value
     assert gaps[0].capability_gap == 0.0
     assert gaps[0].is_actionable is False
     assert gaps[1].gap_classification == GapClassification.PARTIALLY_COVERED.value
@@ -373,7 +374,7 @@ def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
     assert priorities[0].required_canonical_skill_id == "SK-000002"
     assert priorities[0].required_proficiency_level == "INTERMEDIATE"
 
-    # Direct single-requirement helpers also classify NULL required_proficiency as UNASSESSED without crashing
+    # Direct single-requirement helpers evaluate NULL required_proficiency via Path B coverage
     direct_readiness = calculate_single_requirement_readiness(
         RequirementReadinessInput(
             requirement_id="R-DIRECT-NULL",
@@ -385,9 +386,10 @@ def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
             match_type="EXACT",
         )
     )
-    assert direct_readiness.assessment_status == "UNASSESSED"
+    assert direct_readiness.assessment_status == "ASSESSED"
     assert direct_readiness.required_proficiency is None
-    assert direct_readiness.weighted_contribution == 0.0
+    assert direct_readiness.proficiency_alignment is None
+    assert direct_readiness.weighted_contribution == pytest.approx(0.80)
 
     direct_gap = calculate_single_skill_gap(
         SkillGapInput(
@@ -396,27 +398,27 @@ def test_c01_null_required_proficiency_classifies_unassessed_across_pipeline():
             capability_coverage=0.0,
         )
     )
-    assert direct_gap.gap_classification == "UNASSESSED"
-    assert direct_gap.capability_gap == 0.0
-    assert direct_gap.is_actionable is False
+    assert direct_gap.gap_classification == "MISSING"
+    assert direct_gap.capability_gap == 1.0
+    assert direct_gap.is_actionable is True
 
 
-def test_all_unassessed_analysis_produces_none_and_no_assessable_requirements():
+def test_all_unmapped_analysis_produces_none_and_no_assessable_requirements():
     reqs = [
         {
             "id": str(uuid.uuid4()),
-            "skill_id": "SK-000001",
-            "standard_name": "Python",
-            "mapping_status": "VERIFIED",
+            "skill_id": None,
+            "standard_name": "Unmapped Skill A",
+            "mapping_status": "UNMAPPED",
             "demand_weight": 0.90,
             "required_proficiency_level": None,
             "required_proficiency_score": None,
         },
         {
             "id": str(uuid.uuid4()),
-            "skill_id": "SK-000002",
-            "standard_name": "Docker",
-            "mapping_status": "VERIFIED",
+            "skill_id": None,
+            "standard_name": "Candidate Skill B",
+            "mapping_status": "CANDIDATE",
             "demand_weight": 0.70,
             "required_proficiency_level": None,
             "required_proficiency_score": None,
@@ -424,7 +426,7 @@ def test_all_unassessed_analysis_produces_none_and_no_assessable_requirements():
     ]
     matching_results = match_skills(
         [
-            RequirementInput(r["id"], r["skill_id"], r["standard_name"], "VERIFIED")
+            RequirementInput(r["id"], r["skill_id"], r["standard_name"], r["mapping_status"])
             for r in reqs
         ],
         [StudentSkillInput("STU-1", "SK-000001", "Python", mapping_status="VERIFIED")],
@@ -458,7 +460,7 @@ def test_all_unassessed_analysis_produces_none_and_no_assessable_requirements():
     assert c04["prioritySkills"] == []
 
 
-def test_student_proficiency_null_not_coerced_to_zero_or_full_credit():
+def test_student_proficiency_null_uses_coverage_mode_without_coercion():
     req = {
         "id": "REQ-1",
         "skill_id": "SK-000001",
@@ -493,11 +495,12 @@ def test_student_proficiency_null_not_coerced_to_zero_or_full_credit():
     assert item_res.student_proficiency is None
     assert item_res.student_proficiency_source == "NOT_ASSESSED"
     assert item_res.proficiency_alignment is None
-    assert item_res.readiness_satisfaction == 0.0
-    assert item_res.weighted_contribution == 0.0
-    assert item_res.assessment_status == "UNASSESSED"
-    assert overall.overall_readiness is None
-    assert overall.is_calculated is False
+    assert item_res.capability_coverage == pytest.approx(1.0)
+    assert item_res.readiness_satisfaction == pytest.approx(0.90)
+    assert item_res.weighted_contribution == pytest.approx(0.90)
+    assert item_res.assessment_status == "ASSESSED"
+    assert overall.is_calculated is True
+    assert overall.overall_readiness == pytest.approx(90.0)
 
 
 def test_demand_weights_and_education_experience_isolation():

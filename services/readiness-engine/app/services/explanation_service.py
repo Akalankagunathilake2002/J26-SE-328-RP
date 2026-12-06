@@ -2,9 +2,19 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from app.models.analysis import Analysis, AnalysisPrioritySkill, AnalysisSkillResult
+from app.models.analysis import (
+    Analysis,
+    AnalysisEducationResult,
+    AnalysisExperienceEvidence,
+    AnalysisExperienceResult,
+    AnalysisPrioritySkill,
+    AnalysisSkillResult,
+)
 from app.schemas.report import (
     AnalysisReportResponse,
+    EducationAssessmentOut,
+    ExperienceAssessmentOut,
+    ExperienceEvidenceReportOut,
     PriorityExplanationOut,
     ReadinessSummaryOut,
     RelationshipExplanationOut,
@@ -314,7 +324,22 @@ def build_skill_explanation(
         else:
             match_prefix = "Direct exact match"
 
-        if is_fully_satisfied:
+        is_coverage_mode = _as_float(sr.proficiency_alignment) is None and (
+            _as_float(sr.required_proficiency_score) is None
+            or _as_float(sr.user_proficiency_score) is None
+        )
+        if is_coverage_mode:
+            conf_str = (
+                f"{evidence_conf * 100:.0f}% evidence confidence"
+                if evidence_conf is not None
+                else "unspecified evidence confidence"
+            )
+            match_expl = (
+                f"{match_prefix} for '{req_name}'. Evaluated in coverage-based mode "
+                f"(Required: {req_prof or 'UNSPECIFIED'}, Demonstrated: {user_prof or 'NOT_ASSESSED'}) "
+                f"with {conf_str}, resulting in {satisfaction * 100:.0f}% readiness satisfaction."
+            )
+        elif is_fully_satisfied:
             match_expl = (
                 f"{match_prefix} for '{req_name}'. Demonstrated proficiency "
                 f"({user_prof or 'UNSPECIFIED'}) meets or exceeds required proficiency "
@@ -343,8 +368,24 @@ def build_skill_explanation(
             rel_desc = f"{rel_desc} ({sr.relationship_direction})"
         rel_label = f"{rel_desc} '{rel_id_str or 'VERIFIED_RELATIONSHIP'}'"
         matched_label = matched_name or "Related Skill"
+        is_coverage_mode = _as_float(sr.proficiency_alignment) is None and (
+            _as_float(sr.required_proficiency_score) is None
+            or _as_float(sr.user_proficiency_score) is None
+        )
 
-        if is_fully_satisfied:
+        if is_coverage_mode:
+            conf_str = (
+                f" and {evidence_conf * 100:.0f}% evidence confidence"
+                if evidence_conf is not None
+                else ""
+            )
+            match_expl = (
+                f"Matched via verified semantic relationship {rel_label} from demonstrated skill "
+                f"'{matched_label}' in coverage-based mode ({coverage_coeff * 100:.0f}% coverage credit"
+                f"{conf_str}; Required: {req_prof or 'UNSPECIFIED'}, Demonstrated: {user_prof or 'NOT_ASSESSED'}), "
+                f"resulting in {satisfaction * 100:.0f}% readiness satisfaction and capability gap {gap_val:.2f}."
+            )
+        elif is_fully_satisfied:
             match_expl = (
                 f"Satisfied via verified semantic relationship {rel_label} from demonstrated skill "
                 f"'{matched_label}'. Full coverage credit ({coverage_coeff:.2f}) achieved "
@@ -495,6 +536,140 @@ def build_relationship_explanations(
     return relationships
 
 
+# Build separate education comparison outputs without modifying skill readiness
+def build_education_assessments(
+    education_results: list[AnalysisEducationResult],
+    edu_reqs_by_id: dict[str, Any] | None = None,
+    user_edus_by_id: dict[str, Any] | None = None,
+) -> list[EducationAssessmentOut]:
+    req_map = edu_reqs_by_id or {}
+    stu_map = user_edus_by_id or {}
+    outputs: list[EducationAssessmentOut] = []
+    for er in education_results:
+        req_obj = req_map.get(str(er.education_requirement_id)) or getattr(
+            er, "education_requirement", None
+        )
+        stu_obj = (
+            stu_map.get(str(er.matched_user_education_id))
+            if er.matched_user_education_id
+            else None
+        ) or getattr(er, "matched_user_education", None)
+        outputs.append(
+            EducationAssessmentOut(
+                educationRequirementId=str(er.education_requirement_id),
+                requiredQualificationLevel=(
+                    getattr(req_obj, "qualification_level", None)
+                    if req_obj is not None
+                    else None
+                ),
+                acceptedFields=(
+                    list(getattr(req_obj, "accepted_fields", []) or [])
+                    if req_obj is not None
+                    else []
+                ),
+                completionRequirement=(
+                    getattr(req_obj, "completion_requirement", None)
+                    if req_obj is not None
+                    else None
+                ),
+                isMandatory=(
+                    getattr(req_obj, "is_mandatory", None)
+                    if req_obj is not None
+                    else None
+                ),
+                matchedStudentQualification=(
+                    getattr(stu_obj, "qualification_level", None)
+                    if stu_obj is not None
+                    else None
+                ),
+                matchedStudentField=(
+                    getattr(stu_obj, "field_of_study", None)
+                    if stu_obj is not None
+                    else None
+                ),
+                matchedStudentCompletionStatus=(
+                    getattr(stu_obj, "completion_status", None)
+                    if stu_obj is not None
+                    else None
+                ),
+                assessmentStatus=er.assessment_status,
+                qualificationMatch=er.qualification_match,
+                fieldMatch=er.field_match,
+                completionMatch=er.completion_match,
+                explanation=er.assessment_notes
+                or f"Education requirement evaluated as '{er.assessment_status}'.",
+            )
+        )
+    return outputs
+
+
+# Build separate experience comparison outputs without modifying skill readiness
+def build_experience_assessments(
+    experience_results: list[AnalysisExperienceResult],
+    exp_reqs_by_id: dict[str, Any] | None = None,
+    user_exps_by_id: dict[str, Any] | None = None,
+    evidence_by_result_id: dict[str, list[AnalysisExperienceEvidence]] | None = None,
+) -> list[ExperienceAssessmentOut]:
+    req_map = exp_reqs_by_id or {}
+    stu_map = user_exps_by_id or {}
+    ev_map = evidence_by_result_id or {}
+    outputs: list[ExperienceAssessmentOut] = []
+    for xr in experience_results:
+        req_obj = req_map.get(str(xr.experience_requirement_id)) or getattr(
+            xr, "experience_requirement", None
+        )
+        ev_rows = ev_map.get(str(xr.id)) or list(getattr(xr, "evidence", []) or [])
+        ev_out: list[ExperienceEvidenceReportOut] = []
+        for ev in ev_rows:
+            stu_exp = stu_map.get(str(ev.user_experience_id)) or getattr(
+                ev, "user_experience", None
+            )
+            ev_out.append(
+                ExperienceEvidenceReportOut(
+                    userExperienceId=str(ev.user_experience_id),
+                    position=getattr(stu_exp, "position", None)
+                    if stu_exp is not None
+                    else None,
+                    experienceType=getattr(stu_exp, "experience_type", None)
+                    if stu_exp is not None
+                    else None,
+                    countedMonths=int(ev.counted_months),
+                    isExcluded=bool(ev.is_excluded),
+                    exclusionReason=ev.exclusion_reason,
+                    relevanceNotes=ev.relevance_notes,
+                )
+            )
+        outputs.append(
+            ExperienceAssessmentOut(
+                experienceRequirementId=str(xr.experience_requirement_id),
+                minimumYears=(
+                    _as_float(getattr(req_obj, "minimum_years", None))
+                    if req_obj is not None
+                    else None
+                ),
+                requiredMonths=xr.required_months,
+                qualifyingMonths=xr.qualifying_months,
+                relevantExperienceRequired=(
+                    getattr(req_obj, "relevant_experience_required", None)
+                    if req_obj is not None
+                    else None
+                ),
+                acceptedExperienceTypes=(
+                    list(getattr(req_obj, "accepted_experience_types", []) or [])
+                    if req_obj is not None
+                    else []
+                ),
+                experienceTypeMatch=xr.experience_type_match,
+                relevanceMatch=xr.relevance_match,
+                assessmentStatus=xr.assessment_status,
+                explanation=xr.assessment_notes
+                or f"Experience requirement evaluated as '{xr.assessment_status}'.",
+                evidence=ev_out,
+            )
+        )
+    return outputs
+
+
 # Orchestrate generation of complete explanation report payload from persisted analysis
 def build_analysis_explanation_report(
     analysis: Analysis,
@@ -508,6 +683,13 @@ def build_analysis_explanation_report(
     completed_at_override: datetime | None = None,
     requirements_by_id: dict[str, Any] | None = None,
     student_skills_by_id: dict[str, Any] | None = None,
+    education_results_override: list[AnalysisEducationResult] | None = None,
+    experience_results_override: list[AnalysisExperienceResult] | None = None,
+    edu_reqs_by_id: dict[str, Any] | None = None,
+    user_edus_by_id: dict[str, Any] | None = None,
+    exp_reqs_by_id: dict[str, Any] | None = None,
+    user_exps_by_id: dict[str, Any] | None = None,
+    evidence_by_result_id: dict[str, list[AnalysisExperienceEvidence]] | None = None,
 ) -> AnalysisReportResponse:
     ind_prof = industry_profile_override or analysis.industry_profile
     skill_results = (
@@ -519,6 +701,16 @@ def build_analysis_explanation_report(
         priority_skills_override
         if priority_skills_override is not None
         else list(analysis.priority_skills)
+    )
+    education_results = (
+        education_results_override
+        if education_results_override is not None
+        else list(getattr(analysis, "education_results", []) or [])
+    )
+    experience_results = (
+        experience_results_override
+        if experience_results_override is not None
+        else list(getattr(analysis, "experience_results", []) or [])
     )
     readiness_pct = (
         readiness_percentage_override
@@ -602,6 +794,18 @@ def build_analysis_explanation_report(
         student_skills_by_id=stu_map,
     )
 
+    education_assessments = build_education_assessments(
+        education_results,
+        edu_reqs_by_id=edu_reqs_by_id,
+        user_edus_by_id=user_edus_by_id,
+    )
+    experience_assessments = build_experience_assessments(
+        experience_results,
+        exp_reqs_by_id=exp_reqs_by_id,
+        user_exps_by_id=user_exps_by_id,
+        evidence_by_result_id=evidence_by_result_id,
+    )
+
     return AnalysisReportResponse(
         analysisId=str(analysis.analysis_id),
         user_id=str(analysis.user_id),
@@ -616,4 +820,6 @@ def build_analysis_explanation_report(
         skillExplanations=skill_explanations,
         priorityExplanations=priority_explanations,
         relationshipExplanations=relationship_explanations,
+        educationAssessments=education_assessments,
+        experienceAssessments=experience_assessments,
     )

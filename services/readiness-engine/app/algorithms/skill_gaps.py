@@ -164,7 +164,6 @@ def calculate_single_skill_gap(
     is_unassessed = (
         assessment_status.upper() == RequirementAssessmentStatus.UNASSESSED.value
         or match_type.upper() == "UNASSESSED"
-        or raw_req_prof is None
     )
 
     # Validate numerical inputs without crashing when required_proficiency is NULL
@@ -193,8 +192,8 @@ def calculate_single_skill_gap(
         "evidence_confidence", raw_evidence_conf, req_id, allow_none=True
     )
 
-    # Exclude unassessed or proficiency-missing requirements from actionable skill gaps
-    if is_unassessed or required_proficiency is None:
+    # Exclude unmapped or unassessable requirements from actionable skill gaps
+    if is_unassessed:
         return SkillGapResult(
             industry_requirement_id=req_id,
             required_canonical_skill_id=skill_id,
@@ -210,13 +209,17 @@ def calculate_single_skill_gap(
             evidence_confidence=evidence_confidence,
             is_actionable=False,
             explanation=explanation
-            or "Requirement is unassessed (missing canonical mapping or required proficiency) and excluded from gap results",
+            or "Requirement is unassessed (missing canonical skill mapping) and excluded from gap results",
             required_proficiency_level=req_prof_level,
         )
 
-    # Algorithm 3A: capability_gap = required_proficiency * (1.0 - capability_coverage)
-    # Evidence confidence is excluded from gap calculation to prevent penalizing evidence quality as skill deficiency
-    raw_gap = required_proficiency * (1.0 - capability_coverage)
+    # Path A uses required_proficiency * (1 - coverage); Path B coverage mode uses (1 - coverage)
+    # Evidence confidence stays separate from capability gap calculation
+    raw_gap = (
+        required_proficiency * (1.0 - capability_coverage)
+        if required_proficiency is not None
+        else (1.0 - capability_coverage)
+    )
     capability_gap = max(0.0, round(raw_gap, 6))
 
     # Classify assessable requirements into MISSING, PARTIALLY_COVERED, or MATCHED

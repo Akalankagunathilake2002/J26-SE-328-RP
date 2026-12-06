@@ -121,11 +121,10 @@ def calculate_learning_priorities(
         )
         stu_prof = _extract_val(item, "student_proficiency", "proficiency_score")
 
-        # Unassessed or proficiency-missing requirements must be excluded from priority ranking
+        # Unassessed requirements stay excluded; Path B coverage gaps with NULL proficiency remain rankable
         if (
             assessment_status == RequirementAssessmentStatus.UNASSESSED.value
             or gap_class == GapClassification.UNASSESSED.value
-            or req_prof is None
         ):
             continue
 
@@ -157,7 +156,9 @@ def calculate_learning_priorities(
                 "learning_priority": learning_priority,
                 "capability_gap": capability_gap,
                 "demand_weight": demand_weight,
-                "required_proficiency": float(req_prof),
+                "required_proficiency": (
+                    float(req_prof) if req_prof is not None else None
+                ),
                 "required_proficiency_level": req_prof_level,
                 "student_proficiency": float(stu_prof)
                 if stu_prof is not None

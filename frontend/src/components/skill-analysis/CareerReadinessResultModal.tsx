@@ -479,10 +479,74 @@ export function CareerReadinessResultModal({
             </div>
           </div>
 
+          {/* Separate Non-Skill Dimensions: Education & Experience (excluded from Skill Readiness %) */}
+          {((data.educationResults?.length ?? 0) > 0 || (data.experienceResults?.length ?? 0) > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+              {(data.educationResults?.length ?? 0) > 0 && (
+                <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
+                  <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
+                    Education Comparison (Separate)
+                  </h4>
+                  <div className="flex flex-col gap-2">
+                    {data.educationResults?.map((edu) => (
+                      <div
+                        key={edu.id}
+                        className="rounded-xl border border-ink/20 bg-slate-50 p-2 text-xs text-ink"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span>{edu.requiredQualificationLevel || "Education Requirement"}</span>
+                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                            {edu.assessmentStatus}
+                          </span>
+                        </div>
+                        {edu.notes && (
+                          <p className="mt-1 text-[11px] text-muted leading-snug">{edu.notes}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(data.experienceResults?.length ?? 0) > 0 && (
+                <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
+                  <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
+                    Experience Comparison (Separate)
+                  </h4>
+                  <div className="flex flex-col gap-2">
+                    {data.experienceResults?.map((exp) => (
+                      <div
+                        key={exp.id}
+                        className="rounded-xl border border-ink/20 bg-slate-50 p-2 text-xs text-ink"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span>
+                            {exp.requiredMonths !== null
+                              ? `Min ${exp.requiredMonths} mo required`
+                              : "Experience Requirement"}
+                            {exp.qualifyingMonths !== null
+                              ? ` • ${exp.qualifyingMonths} mo verified`
+                              : ""}
+                          </span>
+                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                            {exp.assessmentStatus}
+                          </span>
+                        </div>
+                        {exp.notes && (
+                          <p className="mt-1 text-[11px] text-muted leading-snug">{exp.notes}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Unassessed Requirements Notice (excluded from scoring, not treated as missing) */}
           {(data.unassessedCount > 0 || unassessedList.length > 0) && (
             <div className="p-2.5 bg-slate-50 border border-ink/30 rounded-xl text-[11px] font-semibold text-ink/80">
-              {data.unassessedCount || unassessedList.length} requirement(s) marked unassessed (missing proficiency or mapping) and excluded from readiness scoring rather than counted as skill gaps.
+              {data.unassessedCount || unassessedList.length} requirement(s) marked unassessed (missing canonical skill mapping) and excluded from readiness scoring rather than counted as skill gaps.
             </div>
           )}
 

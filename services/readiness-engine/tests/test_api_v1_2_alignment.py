@@ -117,8 +117,9 @@ def test_post_get_detail_reports_and_industry_profiles_v1_2(monkeypatch):
                 "SK-000001": ("INTERMEDIATE", Decimal("0.8000")),
                 "SK-000458": ("INTERMEDIATE", Decimal("0.8000")),
                 "SK-000700": ("ADVANCED", Decimal("0.8000")),
-                "SK-000900": (None, None),  # UNASSESSED with NULL proficiency
+                "SK-000900": (None, None),  # UNMAPPED -> UNASSESSED
             },
+            unmapped_skills={"SK-000900"},
         )
         # Prevent real candidate discovery DB calls during background tasks
         monkeypatch.setattr(
@@ -340,7 +341,7 @@ def test_history_filtering_user_isolation_and_uuid_safe_role_filter(monkeypatch)
 def test_unassessable_unavailable_and_null_proficiency_api_responses(monkeypatch):
     SessionMaker = _make_sqlite_session_factory()
     with SessionMaker() as sync_session:
-        # 1. All-UNASSESSED C01 profile -> POST /analyses returns 422 NO_ASSESSABLE_REQUIREMENTS
+        # 1. All-UNMAPPED C01 profile -> POST /analyses returns 422 NO_ASSESSABLE_REQUIREMENTS
         ids = _seed_ssks_and_upstreams(
             sync_session,
             req_prof_scores={
@@ -349,6 +350,7 @@ def test_unassessable_unavailable_and_null_proficiency_api_responses(monkeypatch
                 "SK-000700": (None, None),
                 "SK-000900": (None, None),
             },
+            unmapped_skills={"SK-000001", "SK-000458", "SK-000700", "SK-000900"},
         )
         monkeypatch.setattr(
             analyses_router_mod.analysis_service.candidate_discovery_service,
@@ -478,5 +480,5 @@ def test_null_student_proficiency_preserves_none_in_detail_api(monkeypatch):
         assert by_name["Python"]["user_proficiency_score"] is None
         assert by_name["Python"]["proficiency_source"] == "NOT_ASSESSED"
         assert by_name["Python"]["proficiency_alignment"] is None
-        assert by_name["Python"]["result_status"] == "UNASSESSED"
+        assert by_name["Python"]["result_status"] == "MATCHED"
         assert by_name["Docker"]["result_status"] == "MISSING"

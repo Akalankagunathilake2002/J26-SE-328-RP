@@ -168,16 +168,16 @@ class MatchingResult:
         return self.selected_relationship_type
 
 
-# Determine whether an industry requirement has valid canonical identity and assessable proficiency
+# Determine whether an industry requirement has valid canonical identity for assessment
 def is_requirement_assessable(req: RequirementInput) -> bool:
     if not req.skill_id or not str(req.skill_id).strip():
         return False
     status = (req.mapping_status or "").strip().upper()
     if status not in ("RESOLVED", "VERIFIED", "CANONICAL"):
         return False
-    if req.required_proficiency is None or not str(req.required_proficiency).strip():
-        return False
-    if req.required_proficiency_score is not None and req.required_proficiency_score <= 0.0:
+    if req.required_proficiency_score is not None and (
+        req.required_proficiency_score <= 0.0 or req.required_proficiency_score > 1.0
+    ):
         return False
     return True
 
@@ -442,7 +442,7 @@ def match_single_requirement(
             relationship_target_skill_id=None,
             coverage_credit=0.0,
             result_status=MatchResultStatus.UNASSESSED.value,
-            explanation="Requirement is unmapped or lacks assessable proficiency and cannot be assessed",
+            explanation="Requirement lacks verified canonical skill mapping and cannot be assessed",
             candidate_diagnostics=[],
             relationship_direction=None,
             relationship_coefficient=None,

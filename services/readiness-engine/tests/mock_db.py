@@ -882,10 +882,14 @@ SQLITE_DDL_STATEMENTS.extend(
                     SELECT COUNT(*) FROM analysis_skill_results asr
                     JOIN industry_profile_requirements ipr ON ipr.id = asr.industry_requirement_id
                     WHERE asr.analysis_id = NEW.analysis_id
-                      AND ipr.required_proficiency_score IS NULL
+                      AND (
+                          ipr.mapping_status <> 'VERIFIED'
+                          OR ipr.skill_id IS NULL
+                          OR (ipr.required_proficiency_score IS NOT NULL AND ipr.required_proficiency_score <= 0)
+                      )
                       AND asr.result_status <> 'UNASSESSED'
                 ) > 0 THEN
-                    RAISE(ABORT, 'Cannot complete analysis: unscorable requirements not UNASSESSED')
+                    RAISE(ABORT, 'Cannot complete analysis: non-canonical or unscorable requirements not UNASSESSED')
                 WHEN NEW.status = 'COMPLETED' AND (
                     SELECT COUNT(*) FROM analysis_experience_results aer
                     WHERE aer.analysis_id = NEW.analysis_id

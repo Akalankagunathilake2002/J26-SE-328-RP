@@ -172,6 +172,55 @@ class ReadinessSummaryOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+# Separate education comparison outcome exposed alongside skill readiness
+class EducationAssessmentOut(BaseModel):
+    educationRequirementId: str
+    requiredQualificationLevel: str | None = None
+    acceptedFields: list[str] = Field(default_factory=list)
+    completionRequirement: str | None = None
+    isMandatory: bool | None = None
+    matchedStudentQualification: str | None = None
+    matchedStudentField: str | None = None
+    matchedStudentCompletionStatus: str | None = None
+    assessmentStatus: str
+    qualificationMatch: bool | None = None
+    fieldMatch: bool | None = None
+    completionMatch: bool | None = None
+    explanation: str
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+# Per-record evidence item attached to an experience requirement explanation
+class ExperienceEvidenceReportOut(BaseModel):
+    userExperienceId: str
+    position: str | None = None
+    experienceType: str | None = None
+    countedMonths: int
+    isExcluded: bool
+    exclusionReason: str | None = None
+    relevanceNotes: str | None = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+# Separate experience duration and relevance outcome exposed alongside skill readiness
+class ExperienceAssessmentOut(BaseModel):
+    experienceRequirementId: str
+    minimumYears: float | None = None
+    requiredMonths: int | None = None
+    qualifyingMonths: int | None = None
+    relevantExperienceRequired: bool | None = None
+    acceptedExperienceTypes: list[str] = Field(default_factory=list)
+    experienceTypeMatch: bool | None = None
+    relevanceMatch: bool | None = None
+    assessmentStatus: str
+    explanation: str
+    evidence: list[ExperienceEvidenceReportOut] = Field(default_factory=list)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 # Complete explanation report response payload for C04 and diagnostic consumers
 class AnalysisReportResponse(BaseModel):
     analysisId: str = Field(
@@ -207,6 +256,14 @@ class AnalysisReportResponse(BaseModel):
     relationshipExplanations: list[RelationshipExplanationOut] = Field(
         default_factory=list,
         description="Verified skill relationship explanations",
+    )
+    educationAssessments: list[EducationAssessmentOut] = Field(
+        default_factory=list,
+        description="Separate education requirement comparisons (excluded from skill score)",
+    )
+    experienceAssessments: list[ExperienceAssessmentOut] = Field(
+        default_factory=list,
+        description="Separate experience requirement comparisons (excluded from skill score)",
     )
 
     model_config = ConfigDict(populate_by_name=True)

@@ -1025,3 +1025,100 @@ test("17. IndustryProfileSyncCard never auto-syncs on mount and requires explici
   assert.equal(cardSource.includes("Confirm Sync"), true);
   assert.equal(cardSource.includes("syncIndustryProfiles"), true);
 });
+
+test("18. fetchDetailedAnalysisResult maps separate education and experience results cleanly", async () => {
+  const { fetchDetailedAnalysisResult } = mods.readinessApiModule;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/report")) {
+      return Response.json({
+        analysisId: "ana-5b",
+        user_id: "u1",
+        roleId: "RL-000101",
+        roleName: "Full Stack Developer",
+        status: "COMPLETED",
+        startedAt: "2026-12-06T00:00:00Z",
+        reportVersion: "1.0",
+        generatedAt: "2026-12-06T00:01:00Z",
+        readinessSummary: {
+          readinessScore: 67.86,
+          tier: "Developing Readiness",
+          interpretation: "Skill coverage mode",
+          totalRequirements: 4,
+          assessableRequirements: 4,
+          satisfiedCount: 2,
+          partialCount: 1,
+          deficientCount: 0,
+          missingCount: 1,
+          unassessedCount: 0,
+          summaryText: "Coverage-based skill evaluation.",
+        },
+        skillExplanations: [],
+        priorityExplanations: [],
+        relationshipExplanations: [],
+        educationAssessments: [],
+        experienceAssessments: [],
+      });
+    }
+    return Response.json({
+      analysis_id: "ana-5b",
+      user_id: "u1",
+      user_skill_profile_id: "usp-1",
+      industry_profile_id: "ip-1",
+      ssks_knowledge_version: "ssks-live:v1",
+      role_id: "RL-000101",
+      role_name: "Full Stack Developer",
+      career_level: "JUNIOR",
+      matching_method: "RELATIONSHIP_AWARE",
+      scoring_config_version: "1.0",
+      readiness_percentage: 67.86,
+      status: "COMPLETED",
+      started_at: "2026-12-06T00:00:00Z",
+      skill_results: [],
+      priority_skills: [],
+      education_results: [
+        {
+          id: "er-1",
+          education_requirement_id: "ed-req-1",
+          matched_user_education_id: "ued-1",
+          required_qualification_level: "SLQF_5",
+          assessment_status: "MET",
+          qualification_match: true,
+          field_match: true,
+          completion_match: true,
+          assessment_notes: "SLQF_5 in Computer Science meets requirement.",
+        },
+      ],
+      experience_results: [
+        {
+          id: "xr-1",
+          experience_requirement_id: "ex-req-1",
+          assessment_status: "PARTIAL",
+          required_months: 12,
+          qualifying_months: 9,
+          experience_type_match: true,
+          relevance_match: true,
+          assessment_notes: "9 of 12 qualifying months verified.",
+          evidence: [
+            {
+              id: "ev-1",
+              user_experience_id: "uex-1",
+              counted_months: 9,
+              is_excluded: false,
+              exclusion_reason: null,
+              relevance_notes: "Deduped overlap.",
+            },
+          ],
+        },
+      ],
+    });
+  };
+
+  const result = await fetchDetailedAnalysisResult("ana-5b");
+  assert.equal(result.readinessScore, 68);
+  assert.equal(result.educationResults?.length, 1);
+  assert.equal(result.educationResults?.[0].assessmentStatus, "MET");
+  assert.equal(result.experienceResults?.length, 1);
+  assert.equal(result.experienceResults?.[0].qualifyingMonths, 9);
+  assert.equal(result.experienceResults?.[0].countedRecords, 1);
+});

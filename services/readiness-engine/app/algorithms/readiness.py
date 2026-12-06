@@ -197,11 +197,10 @@ def calculate_single_requirement_readiness(
     )
     db_match_type = _normalize_match_type(item.match_type)
 
-    # Unmapped or proficiency-missing requirements are UNASSESSED and excluded from scoring
+    # Unmapped or explicitly unassessable requirements stay UNASSESSED and excluded from scoring
     if (
         not item.is_assessable
         or (item.match_type or "").upper() == "UNASSESSED"
-        or required_proficiency is None
     ):
         return RequirementReadinessResult(
             industry_requirement_id=item.requirement_id,
@@ -213,14 +212,14 @@ def calculate_single_requirement_readiness(
             required_proficiency=required_proficiency,
             student_proficiency=student_proficiency,
             evidence_confidence=evidence_confidence,
-            proficiency_alignment=0.0,
+            proficiency_alignment=None,
             capability_coverage=0.0,
             readiness_satisfaction=0.0,
             demand_weight=demand_weight,
             weighted_contribution=0.0,
             assessment_status=RequirementAssessmentStatus.UNASSESSED.value,
             explanation=item.explanation
-            or "Requirement is unassessed (missing canonical mapping or required proficiency) and excluded from scoring",
+            or "Requirement is unassessed (missing canonical skill mapping) and excluded from scoring",
             required_proficiency_level=item.required_proficiency_level,
             relationship_id=item.relationship_id,
             relationship_type=item.relationship_type,
@@ -239,8 +238,8 @@ def calculate_single_requirement_readiness(
     if is_missing:
         alignment = (
             min(1.0, student_proficiency / required_proficiency)
-            if student_proficiency is not None
-            else 0.0
+            if (student_proficiency is not None and required_proficiency is not None)
+            else None
         )
         return RequirementReadinessResult(
             industry_requirement_id=item.requirement_id,
@@ -269,46 +268,34 @@ def calculate_single_requirement_readiness(
             student_proficiency_source=item.student_proficiency_source,
         )
 
-    # Matched student skill with NULL proficiency cannot be scored without an approved policy
-    if student_proficiency is None:
-        return RequirementReadinessResult(
-            industry_requirement_id=item.requirement_id,
-            required_canonical_skill_id=item.skill_id,
-            required_skill_name=item.standard_name,
-            matching_method=matching_method,
-            match_type=db_match_type,
-            coverage_credit=coverage_credit,
-            required_proficiency=required_proficiency,
-            student_proficiency=None,
-            evidence_confidence=evidence_confidence,
-            proficiency_alignment=None,
-            capability_coverage=0.0,
-            readiness_satisfaction=0.0,
-            demand_weight=demand_weight,
-            weighted_contribution=0.0,
-            assessment_status=RequirementAssessmentStatus.UNASSESSED.value,
-            explanation=item.explanation
-            or "Matched student skill proficiency is NOT_ASSESSED (NULL); excluded from scoring pending policy",
-            required_proficiency_level=item.required_proficiency_level,
-            relationship_id=item.relationship_id,
-            relationship_type=item.relationship_type,
-            relationship_direction=item.relationship_direction,
-            relationship_coefficient=item.relationship_coefficient,
-            matched_via_alias=item.matched_via_alias,
-            student_proficiency_source=item.student_proficiency_source,
+    confidence_factor = evidence_confidence if evidence_confidence is not None else 0.0
+
+    # Path A: Both required and student proficiencies exist for alignment ratio scoring
+    if required_proficiency is not None and student_proficiency is not None:
+        proficiency_alignment: float | None = min(
+            1.0, student_proficiency / required_proficiency
+        )
+        capability_coverage = coverage_credit * proficiency_alignment
+        default_explanation = (
+            f"Satisfied at {capability_coverage * confidence_factor:.2f} "
+            f"(alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f})"
+        )
+    else:
+        # Path B: Coverage-based scoring when either industry or student proficiency is NULL
+        proficiency_alignment = None
+        capability_coverage = coverage_credit
+        reason_parts: list[str] = []
+        if required_proficiency is None:
+            reason_parts.append("industry required proficiency unspecified")
+        if student_proficiency is None:
+            reason_parts.append("student proficiency not assessed")
+        mode_note = " and ".join(reason_parts) or "proficiency unspecified"
+        default_explanation = (
+            f"Evaluated in coverage-based mode ({mode_note}): "
+            f"coverage={capability_coverage:.2f}, confidence={confidence_factor:.2f}"
         )
 
-    # Step 1: Proficiency alignment capped at 1.0 when student meets or exceeds target
-    proficiency_alignment = min(1.0, student_proficiency / required_proficiency)
-
-    # Step 2: Capability coverage adjusts proficiency by matching credit
-    capability_coverage = coverage_credit * proficiency_alignment
-
-    # Step 3: Readiness satisfaction discounts coverage by evidence confidence
-    confidence_factor = evidence_confidence if evidence_confidence is not None else 0.0
     readiness_satisfaction = capability_coverage * confidence_factor
-
-    # Step 4: Weighted contribution weights satisfaction by industry importance
     weighted_contribution = demand_weight * readiness_satisfaction
 
     return RequirementReadinessResult(
@@ -327,8 +314,7 @@ def calculate_single_requirement_readiness(
         demand_weight=demand_weight,
         weighted_contribution=weighted_contribution,
         assessment_status=RequirementAssessmentStatus.ASSESSED.value,
-        explanation=item.explanation
-        or f"Satisfied at {readiness_satisfaction:.2f} (alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f})",
+        explanation=item.explanation or default_explanation,
         required_proficiency_level=item.required_proficiency_level,
         relationship_id=item.relationship_id,
         relationship_type=item.relationship_type,
@@ -363,6 +349,11 @@ def calculate_readiness(
 
     # Return unavailable when no assessable requirements exist to distinguish from a true 0.0 readiness score
     if not assessable_results:
+        empty_msg = (
+            "Industry profile contains no skill requirements for readiness scoring"
+            if not per_requirement_results
+            else "No assessable industry requirements found for readiness scoring"
+        )
         return OverallReadinessResult(
             overall_readiness=None,
             matching_method=matching_method,
@@ -374,7 +365,7 @@ def calculate_readiness(
             status=ScoringStatus.NO_ASSESSABLE_REQUIREMENTS.value,
             is_calculated=False,
             requirement_results=per_requirement_results,
-            explanation="No assessable industry requirements found for readiness scoring",
+            explanation=empty_msg,
         )
 
     total_included_weight = sum(r.demand_weight for r in assessable_results)
@@ -473,7 +464,6 @@ def score_readiness(
             is_assessable = (
                 (match_res.result_status or "").upper() != "UNASSESSED"
                 and (match_type or "").upper() != "UNASSESSED"
-                and req_prof is not None
             )
             rel_id = match_res.selected_relationship_id
             rel_type = match_res.selected_relationship_type
@@ -488,7 +478,7 @@ def score_readiness(
             is_assessable = (
                 str(mapping_status).upper() in ("RESOLVED", "VERIFIED", "CANONICAL")
                 and skill_id is not None
-                and req_prof is not None
+                and bool(str(skill_id).strip())
             )
             rel_id = None
             rel_type = None
