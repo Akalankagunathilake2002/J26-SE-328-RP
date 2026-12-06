@@ -178,7 +178,7 @@ SQLITE_DDL_STATEMENTS = [
         observed_terms JSON NOT NULL,
         mapping_status TEXT NOT NULL,
         skill_type TEXT NOT NULL,
-        evidence_confidence NUMERIC(5,4) NOT NULL,
+        evidence_confidence NUMERIC(5,4),
         proficiency_score NUMERIC(5,4),
         proficiency_level TEXT,
         proficiency_source TEXT,
@@ -335,7 +335,7 @@ SQLITE_DDL_STATEMENTS = [
         observed_terms JSON NOT NULL,
         mapping_status TEXT NOT NULL,
         skill_type TEXT NOT NULL,
-        evidence_confidence NUMERIC(5,4) NOT NULL,
+        evidence_confidence NUMERIC(5,4),
         proficiency_score NUMERIC(5,4),
         proficiency_level TEXT,
         proficiency_source TEXT,
@@ -465,7 +465,7 @@ SQLITE_DDL_STATEMENTS = [
         qualification_level TEXT NOT NULL,
         accepted_fields JSON NOT NULL,
         completion_requirement TEXT NOT NULL,
-        is_mandatory BOOLEAN NOT NULL,
+        is_mandatory BOOLEAN,
         job_ads_count INTEGER,
         created_at TIMESTAMP NOT NULL,
         UNIQUE (industry_profile_id, source_education_req_id)
@@ -477,7 +477,7 @@ SQLITE_DDL_STATEMENTS = [
         industry_profile_id TEXT NOT NULL REFERENCES industry_profiles(id) ON DELETE RESTRICT,
         source_experience_req_id TEXT NOT NULL,
         minimum_years NUMERIC(4,1),
-        relevant_experience_required BOOLEAN NOT NULL,
+        relevant_experience_required BOOLEAN,
         accepted_experience_types JSON NOT NULL,
         job_ads_count INTEGER,
         created_at TIMESTAMP NOT NULL,
@@ -918,11 +918,11 @@ def test_c01_role_and_vacancy_retrieval_and_null_proficiency_preservation():
                 assert snap_edu.source_education_req_id == edu_req_id
                 assert snap_edu.accepted_fields == []
                 assert snap_edu.completion_requirement == "EITHER"
-                assert snap_edu.is_mandatory is False
+                assert snap_edu.is_mandatory is None
 
                 snap_exp = role_ingest.snapshot.experience_requirements[0]
                 assert snap_exp.source_experience_req_id == exp_req_id
-                assert snap_exp.relevant_experience_required is False
+                assert snap_exp.relevant_experience_required is None
                 assert snap_exp.accepted_experience_types == []
 
                 # Ingest VACANCY snapshot

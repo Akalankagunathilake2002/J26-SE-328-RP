@@ -646,12 +646,24 @@ export interface ReadinessExperienceResult {
   minimumYears: number | null;
   requiredMonths: number | null;
   qualifyingMonths: number | null;
+  relevantExperienceRequired?: boolean | null;
+  acceptedExperienceTypes?: string[];
   experienceTypeMatch: boolean | null;
   relevanceMatch: boolean | null;
   assessmentStatus: string;
   notes: string;
   countedRecords: number;
   excludedRecords: number;
+  evidence?: {
+    id: string;
+    userExperienceId: string;
+    position?: string | null;
+    experienceType?: string | null;
+    countedMonths: number;
+    isExcluded: boolean;
+    exclusionReason?: string | null;
+    relevanceNotes?: string | null;
+  }[];
 }
 
 // Full analysis evaluation details consumed by the results modal
@@ -1010,11 +1022,17 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
     report?.readinessSummary?.assessableRequirements ??
     Math.max(0, totalRequirements - unassessedCount);
 
+  const missingCount =
+    report !== null
+      ? (report.readinessSummary?.missingCount ?? 0)
+      : skills.filter((s) => isMissingSkillResult(s)).length;
+
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
     skills.filter(
       (s) =>
         !isUnassessedSkillResult(s) &&
+        !isMissingSkillResult(s) &&
         (s.satisfaction !== undefined
           ? s.satisfaction >= 0.999
           : s.resultStatus === "MATCHED" || s.resultStatus === "SATISFIED"),
@@ -1025,17 +1043,13 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
     skills.filter(
       (s) =>
         !isUnassessedSkillResult(s) &&
-        (s.satisfaction !== undefined
-          ? s.satisfaction > 0 && s.satisfaction < 0.999
-          : s.resultStatus === "PARTIALLY_COVERED" || s.resultStatus === "PARTIAL"),
+        !isMissingSkillResult(s) &&
+        !(s.satisfaction !== undefined
+          ? s.satisfaction >= 0.999
+          : s.resultStatus === "MATCHED" || s.resultStatus === "SATISFIED"),
     ).length;
 
   const deficientCount = report?.readinessSummary?.deficientCount ?? 0;
-
-  const missingCount =
-    report !== null
-      ? (report.readinessSummary?.missingCount ?? 0) + deficientCount
-      : skills.filter((s) => isMissingSkillResult(s)).length;
 
   const matchedCount = skills.filter((s) => isMatchedSkillResult(s)).length;
 
@@ -1138,18 +1152,46 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
       (xa) => xa.experienceRequirementId === xr.experience_requirement_id,
     );
     const evList = xr.evidence ?? [];
+    const repEvList = expReport?.evidence ?? [];
+    const mappedEvidence =
+      evList.length > 0
+        ? evList.map((ev) => ({
+            id: ev.id,
+            userExperienceId: ev.user_experience_id,
+            position: ev.position ?? null,
+            experienceType: ev.experience_type ?? null,
+            countedMonths: ev.counted_months,
+            isExcluded: ev.is_excluded,
+            exclusionReason: ev.exclusion_reason ?? null,
+            relevanceNotes: ev.relevance_notes ?? null,
+          }))
+        : repEvList.map((ev) => ({
+            id: ev.userExperienceId,
+            userExperienceId: ev.userExperienceId,
+            position: ev.position ?? null,
+            experienceType: ev.experienceType ?? null,
+            countedMonths: ev.countedMonths,
+            isExcluded: ev.isExcluded,
+            exclusionReason: ev.exclusionReason ?? null,
+            relevanceNotes: ev.relevanceNotes ?? null,
+          }));
     return {
       id: xr.id || xr.experience_requirement_id,
       experienceRequirementId: xr.experience_requirement_id,
       minimumYears: xr.minimum_years ?? expReport?.minimumYears ?? null,
       requiredMonths: xr.required_months ?? expReport?.requiredMonths ?? null,
       qualifyingMonths: xr.qualifying_months ?? expReport?.qualifyingMonths ?? null,
+      relevantExperienceRequired:
+        xr.relevant_experience_required ?? expReport?.relevantExperienceRequired ?? null,
+      acceptedExperienceTypes:
+        xr.accepted_experience_types ?? expReport?.acceptedExperienceTypes ?? [],
       experienceTypeMatch: xr.experience_type_match ?? expReport?.experienceTypeMatch ?? null,
       relevanceMatch: xr.relevance_match ?? expReport?.relevanceMatch ?? null,
       assessmentStatus: xr.assessment_status || expReport?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
       notes: xr.assessment_notes || expReport?.explanation || "",
       countedRecords: evList.filter((ev) => !ev.is_excluded && ev.counted_months > 0).length,
       excludedRecords: evList.filter((ev) => ev.is_excluded).length,
+      evidence: mappedEvidence,
     };
   });
 
@@ -1162,12 +1204,24 @@ export async function fetchDetailedAnalysisResult(analysisId: string): Promise<D
         minimumYears: xa.minimumYears ?? null,
         requiredMonths: xa.requiredMonths ?? null,
         qualifyingMonths: xa.qualifyingMonths ?? null,
+        relevantExperienceRequired: xa.relevantExperienceRequired ?? null,
+        acceptedExperienceTypes: xa.acceptedExperienceTypes ?? [],
         experienceTypeMatch: xa.experienceTypeMatch ?? null,
         relevanceMatch: xa.relevanceMatch ?? null,
         assessmentStatus: xa.assessmentStatus,
         notes: xa.explanation,
         countedRecords: evList.filter((ev) => !ev.isExcluded && ev.countedMonths > 0).length,
         excludedRecords: evList.filter((ev) => ev.isExcluded).length,
+        evidence: evList.map((ev) => ({
+          id: ev.userExperienceId,
+          userExperienceId: ev.userExperienceId,
+          position: ev.position ?? null,
+          experienceType: ev.experienceType ?? null,
+          countedMonths: ev.countedMonths,
+          isExcluded: ev.isExcluded,
+          exclusionReason: ev.exclusionReason ?? null,
+          relevanceNotes: ev.relevanceNotes ?? null,
+        })),
       });
     }
   }

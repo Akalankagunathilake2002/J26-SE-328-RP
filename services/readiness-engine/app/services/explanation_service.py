@@ -152,20 +152,27 @@ def build_readiness_summary(
 
         satisfaction = _as_float(sr.readiness_satisfaction)
         gap_val = _as_float(sr.gap)
+        evidence_conf = _as_float(sr.evidence_confidence)
 
         if sr.result_status == "MISSING":
             missing_count += 1
-        elif satisfaction is not None and satisfaction >= 1.0 - 1e-6:
-            satisfied_count += 1
-        elif satisfaction is not None and 0.0 < satisfaction < 1.0 - 1e-6:
-            partial_count += 1
-            if sr.result_status == "MATCHED" and (gap_val is None or gap_val <= 1e-6):
-                covered_with_evidence_discount += 1
         elif sr.result_status == "MATCHED":
-            if gap_val is not None and gap_val <= 1e-6 and (satisfaction is None or satisfaction >= 1.0 - 1e-6):
+            # Full capability coverage remains MATCHED regardless of confidence; reduced/zero/NULL
+            # confidence is accounted for as a confidence-discounted match rather than deficient/missing.
+            if gap_val is not None and gap_val > 1e-6:
+                partial_count += 1
+            elif (
+                (satisfaction is not None and satisfaction >= 1.0 - 1e-6)
+                or (
+                    satisfaction is None
+                    and (gap_val is None or gap_val <= 1e-6)
+                    and (evidence_conf is None or evidence_conf >= 1.0 - 1e-6)
+                )
+            ):
                 satisfied_count += 1
             else:
-                deficient_count += 1
+                partial_count += 1
+                covered_with_evidence_discount += 1
         elif sr.result_status == "PARTIALLY_COVERED":
             partial_count += 1
         else:
@@ -291,6 +298,15 @@ def build_skill_explanation(
                 f"Contributed {contribution:.1f} out of {max_potential:.1f} potential points "
                 f"({weight_share:.1f}% role weight share) based on {satisfaction * 100:.0f}% satisfaction{conf_detail}."
             )
+        elif coverage_coeff > 0.0 and satisfaction <= 0.0:
+            if evidence_conf is None:
+                conf_reason = "due to unavailable evidence confidence (conservative 0% factor applied)"
+            else:
+                conf_reason = "due to 0% evidence confidence"
+            contribution_expl = (
+                f"Contributed 0.0 out of {max_potential:.1f} potential points "
+                f"({weight_share:.1f}% role weight share) {conf_reason}."
+            )
         else:
             contribution_expl = (
                 f"Contributed 0.0 out of {max_potential:.1f} potential points "
@@ -349,7 +365,7 @@ def build_skill_explanation(
             conf_str = (
                 f" with {evidence_conf * 100:.0f}% evidence confidence"
                 if evidence_conf is not None
-                else ""
+                else " with unavailable evidence confidence (conservative 0% factor)"
             )
             match_expl = (
                 f"{match_prefix} for '{req_name}'. Demonstrated proficiency "
@@ -377,7 +393,7 @@ def build_skill_explanation(
             conf_str = (
                 f" and {evidence_conf * 100:.0f}% evidence confidence"
                 if evidence_conf is not None
-                else ""
+                else " and unavailable evidence confidence (conservative 0% factor)"
             )
             match_expl = (
                 f"Matched via verified semantic relationship {rel_label} from demonstrated skill "
@@ -395,7 +411,7 @@ def build_skill_explanation(
             conf_str = (
                 f" with {evidence_conf * 100:.0f}% evidence confidence"
                 if evidence_conf is not None
-                else ""
+                else " with unavailable evidence confidence (conservative 0% factor)"
             )
             match_expl = (
                 f"Matched via verified semantic relationship {rel_label} from demonstrated skill "

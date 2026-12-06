@@ -66,7 +66,7 @@ profile_skills_table = Table(
     Column("observed_terms", _text_array(), nullable=False),
     Column("mapping_status", String(50), nullable=False),
     Column("skill_type", String(50), nullable=False),
-    Column("evidence_confidence", Numeric(5, 4), nullable=False),
+    Column("evidence_confidence", Numeric(5, 4), nullable=True),
     Column("proficiency_score", Numeric(5, 4)),
     Column("proficiency_level", String(20)),
     Column("proficiency_source", String(30)),
@@ -142,7 +142,7 @@ class C02ProfileSkillRecord:
     observed_terms: tuple[str, ...]
     mapping_status: str
     skill_type: str
-    evidence_confidence: Decimal
+    evidence_confidence: Decimal | None
     proficiency_score: Decimal | None
     proficiency_level: str | None
     proficiency_source: str | None
