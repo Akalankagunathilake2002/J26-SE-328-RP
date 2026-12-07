@@ -45,6 +45,16 @@ class Settings(BaseSettings):
     github_max_repos: int = 8
     github_min_language_share: float = 0.05
     index_dir: Path = SERVICE_DIR / "data" / "index"
+    # Live link to SSKS (app/integrations/ssks.py): C02-only skills are proposed as candidates.
+    # Empty URL: switched off, those skills are saved for C03 as UNMAPPED.
+    ssks_url: str = ""  # e.g. http://shared-skill-knowledge:8005/ssks
+    ssks_service_key: str = ""  # SSKS's internal service key (X-Internal-Service-Key)
+    ssks_timeout_seconds: float = 5.0
+    ssks_recheck_minutes: int = 60  # how often a pending candidate is checked again
+    # Unlinked phrases sent to SSKS (app/profile/ssks_link.py): short, confident ones only.
+    ssks_phrase_max_words: int = 4
+    ssks_phrase_min_score: float = 0.6
+    ssks_max_proposals_per_build: int = 20
 
 
 @lru_cache

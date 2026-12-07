@@ -54,6 +54,12 @@ class UnlinkedSpan(BaseModel):
     section: SectionType
     sentence: str
     detection_score: float
+    start: int | None = None
+    end: int | None = None
+    evidence_type: EvidenceType | None = None
+    # Filled in a multi-document profile, as for SkillMention.
+    document: str | None = None
+    source_type: SourceType | None = None
 
 
 class ConfidenceLevel(StrEnum):

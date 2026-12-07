@@ -102,7 +102,8 @@ def _read_all(documents: list[SubmittedDocument], extract: Extractor,
             type_confidence=confidence, sections=result.sections,
             skill_count=len({m.skill_id for m in result.mentions})))
         found.extend((name, source, mention) for mention in result.mentions)
-        unlinked.extend(result.unlinked)
+        unlinked.extend(span.model_copy(update={"document": name, "source_type": source})
+                        for span in result.unlinked)
 
     for name, document in zip(_unique_names(documents), documents):
         source, detected_by, confidence = document.source_type, None, None
