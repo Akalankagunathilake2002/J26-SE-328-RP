@@ -167,6 +167,47 @@ async def test_clearing_removes_every_version(database):
     assert (await store.save(USER, sample_profile())).profile_version == "v1"
 
 
+CANDIDATE_ID = uuid.UUID("0b5f0e8e-2a3c-4d1e-9f00-123456789abc")
+
+
+def with_ssks_answer(profile: SkillProfile, name: str, **answer) -> SkillProfile:
+    """The profile with SSKS's answer for one skill, as app/profile/ssks_link.py sets it."""
+    return profile.model_copy(update={"skills": [
+        s.model_copy(update=answer) if s.name == name else s for s in profile.skills]})
+
+
+def test_ssks_answers_decide_how_skills_are_saved():
+    profile = with_ssks_answer(sample_profile(), "Deep Learning",
+                               mapping_status="CANDIDATE", candidate_skill_id=CANDIDATE_ID)
+    _, skills, _ = rows_by_name(profile)
+    deep = skills["Deep Learning"]
+    assert (deep.mapping_status, deep.skill_id, deep.candidate_skill_id) == (
+        "CANDIDATE", None, CANDIDATE_ID)
+
+    profile = with_ssks_answer(sample_profile(), "Deep Learning",
+                               mapping_status="VERIFIED", ssks_skill_id="SK-009999")
+    _, skills, _ = rows_by_name(profile)
+    assert (skills["Deep Learning"].mapping_status, skills["Deep Learning"].skill_id) == (
+        "VERIFIED", "SK-009999")
+
+    profile = with_ssks_answer(sample_profile(), "Python", mapping_status="UNMAPPED")
+    _, skills, _ = rows_by_name(profile)
+    assert (skills["Python"].mapping_status, skills["Python"].skill_id) == ("UNMAPPED", None)
+
+
+@pytest.mark.anyio
+async def test_a_candidate_is_saved_with_the_version(database):
+    profile = with_ssks_answer(sample_profile(), "Deep Learning",
+                               mapping_status="CANDIDATE", candidate_skill_id=CANDIDATE_ID)
+    await DatabaseProfileStore().save(USER, profile)
+
+    async with database() as session:
+        row = await session.scalar(select(ProfileSkillRecord).where(
+            ProfileSkillRecord.standard_name == "Deep Learning"))
+    assert (row.mapping_status, row.skill_id, row.candidate_skill_id) == (
+        "CANDIDATE", None, CANDIDATE_ID)
+
+
 @pytest.mark.anyio
 async def test_the_build_endpoint_returns_the_saved_version(client: AsyncClient):
     cv = [("files", ("cv.txt", b"Skills\nPython, Java\n", "text/plain"))]

@@ -6,10 +6,12 @@ from fastapi.concurrency import run_in_threadpool
 from app.api.routers.extraction import MAX_UPLOAD_BYTES
 from app.collection.github import GitHubError
 from app.extraction.reader import DocumentError
+from app.integrations.ssks import SsksResolver, default_ssks_resolver
 from app.profile.builder import (
     LinkReader, SubmittedDocument, TypeDetector, build_profile, default_link_reader,
     default_type_detector,
 )
+from app.profile.ssks_link import link_profile
 from app.profile.store import STORE_ERRORS, ProfileStore, default_profile_store
 from app.schemas.profile import SkillProfile
 
@@ -40,6 +42,7 @@ async def build_skill_profile(
     store: ProfileStore = Depends(default_profile_store),
     read_link: LinkReader = Depends(default_link_reader),
     detect: TypeDetector = Depends(default_type_detector),
+    ssks: SsksResolver = Depends(default_ssks_resolver),
 ) -> SkillProfile:
     """Build one skill profile from documents and GitHub links, fusing each skill's evidence.
 
@@ -70,6 +73,8 @@ async def build_skill_profile(
                                           read_link=read_link, detect=detect)
     except (DocumentError, GitHubError) as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    # Shared skill list: phrases SSKS knows become skills, unknown ones are proposed to it.
+    profile = await link_profile(profile, ssks)
     if user_id and user_id.strip():
         try:
             result = await store.save(user_id.strip(), profile)

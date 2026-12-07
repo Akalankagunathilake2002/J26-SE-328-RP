@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, Field
@@ -31,6 +32,13 @@ class ProfileSkill(BaseModel):
     documents: list[str] = Field(description="Documents that mention the skill")
     source_types: list[SourceType]
     mentions: list[SkillMention]
+    # Where the skill stands in SSKS, set when SSKS was asked (app/profile/ssks_link.py).
+    mapping_status: str | None = Field(
+        None, description="VERIFIED, CANDIDATE or UNMAPPED in SSKS; empty when SSKS was not asked")
+    ssks_skill_id: str | None = Field(
+        None, description="The SSKS SK- ID, when SSKS knows a skill C02 has under another ID")
+    candidate_skill_id: uuid.UUID | None = Field(
+        None, description="SSKS's candidate ID while the skill waits for review")
 
 
 class SkillProfile(BaseModel):

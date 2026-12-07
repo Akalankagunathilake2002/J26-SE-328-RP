@@ -122,8 +122,12 @@ def _neural_mentions(
         result = linked[span.text]
         weak_link = result.method == MatchMethod.SEMANTIC and result.score < semantic_min
         if result.skill_id is None or result.method == MatchMethod.ESCO_CANDIDATE or weak_link:
-            unlinked.append(UnlinkedSpan(text=span.text, section=section.type, sentence=sentence,
-                                         detection_score=round(span.score, 3)))
+            # Kept with its place and evidence type: SSKS may still know it (app/profile/ssks_link.py).
+            unlinked.append(UnlinkedSpan(
+                text=span.text, section=section.type, sentence=sentence,
+                detection_score=round(span.score, 3),
+                start=section.start + start, end=section.start + end,
+                evidence_type=classify_evidence(source, section.type, sentence, span.text)))
             continue
         mentions.append(SkillMention(
             skill_id=result.skill_id,
@@ -141,8 +145,9 @@ def _neural_mentions(
     return mentions, unlinked
 
 
-def _classify_with_model(mentions: list[SkillMention], classifier) -> list[SkillMention]:
-    """Set the evidence type of every CV mention from the SetFit model (one batch per document)."""
+def _classify_with_model(mentions: list, classifier) -> list:
+    """Set the evidence type of every CV mention (or unlinked phrase) from the SetFit model, one
+    batch per document."""
     items = list(dict.fromkeys((m.section, m.sentence) for m in mentions))
     predicted = dict(zip(items, classifier.predict(items)))
     return [m.model_copy(update={"evidence_type": predicted[(m.section, m.sentence)]})
@@ -190,8 +195,11 @@ def extract_from_text(
         extra, unlinked = _neural_mentions(sections, taken, source, neural, normaliser,
                                            get_settings().neural_semantic_min)
         mentions = sorted(mentions + extra, key=lambda m: m.start)
-    if evidence_classifier is not None and source == SourceType.CV and mentions:
-        mentions = _classify_with_model(mentions, evidence_classifier)
+    if evidence_classifier is not None and source == SourceType.CV:
+        if mentions:
+            mentions = _classify_with_model(mentions, evidence_classifier)
+        if unlinked:
+            unlinked = _classify_with_model(unlinked, evidence_classifier)
     return DocumentExtraction(
         source_type=source,
         sections=[section.type for section in sections],

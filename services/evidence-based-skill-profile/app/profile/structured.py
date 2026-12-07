@@ -5,8 +5,9 @@ education_records and experience_records directly from the shared database and t
 snapshot of the version it uses. The rules agreed with C03:
 
 - Every build is a new version (v1, v2, ...) of the user's profile; old versions are never changed.
-- Skills are linked to canonical SSKS IDs where possible. A C02-only skill (C02- ID, not in SSKS
-  yet) is saved as UNMAPPED with no skill_id, because a CANDIDATE needs an SSKS candidate ID.
+- Skills are linked to canonical SSKS IDs where possible: each skill is saved as SSKS answered
+  when the profile was built (app/profile/ssks_link.py): VERIFIED with the SK- ID, CANDIDATE with
+  SSKS's candidate ID, or UNMAPPED. Without an answer, SK- skills are VERIFIED, others UNMAPPED.
 - Evidence confidence and proficiency are kept apart. Proficiency is not measured yet, so its
   columns stay NULL; unknown values are never filled in (domain, completeness score too).
 - Education and experience records are not extracted yet (next step), so none are written.
@@ -19,11 +20,10 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
+from app.integrations.ssks import CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED
 from app.models.profile import ProfileEvidenceRecord, ProfileSkillRecord, StudentProfile
 from app.schemas.profile import ProfileSkill, SkillProfile
 
-SSKS_PREFIX = "SK-"
-VERIFIED, UNMAPPED = "VERIFIED", "UNMAPPED"
 TECHNICAL = "TECHNICAL"
 # profile_skills.skill_type allows only TECHNICAL and BEHAVIOURAL. The dictionary's OTHER skills
 # are ESCO business and domain skills ("plan marketing strategy", "labour legislation"): hard
@@ -61,19 +61,37 @@ def _unit(value: float) -> Decimal:
     return Decimal(str(round(min(max(value, 0.0), 1.0), 4)))
 
 
+def _mapping(skill: ProfileSkill) -> tuple[str, str | None, uuid.UUID | None]:
+    """(mapping_status, SSKS skill ID, SSKS candidate ID) of a skill.
+
+    SSKS's answer (set by app/profile/ssks_link.py) when SSKS was asked; otherwise an SK- skill is
+    VERIFIED and any other skill UNMAPPED.
+    """
+    if skill.mapping_status == VERIFIED:
+        ssks_id = skill.ssks_skill_id or (
+            skill.skill_id if skill.skill_id.startswith(SSKS_PREFIX) else None)
+        if ssks_id:
+            return VERIFIED, ssks_id, None
+    if skill.mapping_status == CANDIDATE and skill.candidate_skill_id:
+        return CANDIDATE, None, skill.candidate_skill_id
+    if skill.mapping_status is None and skill.skill_id.startswith(SSKS_PREFIX):
+        return VERIFIED, skill.skill_id, None
+    return UNMAPPED, None, None
+
+
 def _skill_row(skill: ProfileSkill, profile_id: uuid.UUID, natures: dict[str, str],
                created_at: datetime) -> ProfileSkillRecord:
-    in_ssks = skill.skill_id.startswith(SSKS_PREFIX)
+    status, ssks_id, candidate_id = _mapping(skill)
     terms = [m.matched_text for m in skill.mentions if m.matched_text]
     return ProfileSkillRecord(
         profile_skill_id=uuid.uuid4(),
         student_profile_id=profile_id,
-        skill_id=skill.skill_id if in_ssks else None,
-        candidate_skill_id=None,
+        skill_id=ssks_id,
+        candidate_skill_id=candidate_id,
         standard_name=skill.name[:255],
         primary_observed_term=Counter(terms).most_common(1)[0][0] if terms else None,
         observed_terms=list(dict.fromkeys(terms)),
-        mapping_status=VERIFIED if in_ssks else UNMAPPED,
+        mapping_status=status,
         skill_type=SKILL_TYPES.get(natures.get(skill.skill_id, ""), TECHNICAL),
         evidence_confidence=_unit(skill.confidence),
         proficiency_score=None,

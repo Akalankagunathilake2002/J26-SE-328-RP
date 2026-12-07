@@ -11,6 +11,7 @@ class MatchMethod(StrEnum):
     FUZZY = "fuzzy"                    # spelling mistake ("Javascrpit")
     SEMANTIC = "semantic"              # same meaning, other words ("made neural networks")
     ESCO_CANDIDATE = "esco_candidate"  # not in SSKS, but close to an ESCO skill: new-skill candidate
+    SSKS = "ssks"                      # linked live by the SSKS service (app/profile/ssks_link.py)
     UNMATCHED = "unmatched"
 
 

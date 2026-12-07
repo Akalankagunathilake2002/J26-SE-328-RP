@@ -25,7 +25,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
 | 7. Evidence-fusion confidence scoring | ✅ Noisy-OR with Rank Order Centroid weights and an SMAA-style sensitivity analysis; student verification with task 8 |
 | 8. Generate and verify the student skill profile | 🟡 Each user's latest profile is saved in `profile_db` and shown again; verification next |
-| 9. Profile completeness and export to C03 | 🟡 Each build is saved as a new structured version for C03 (`student_profiles`, `profile_skills`, `profile_evidence`); education and experience records, proficiency and completeness next |
+| 9. Profile completeness and export to C03 | 🟡 Each build is saved as a new structured version for C03 (`student_profiles`, `profile_skills`, `profile_evidence`); skills are linked to SSKS live (SSKS has it → its SK- ID; not → proposed as a candidate); education and experience records, proficiency and completeness next |
 | 10. Test and evaluate | Not started |
 
 ## What is built so far
@@ -394,8 +394,8 @@ Rules agreed with C03:
 - **Versions are never changed.** Each build adds a version; C03 takes the newest by `created_at`
   and records the `profile_id` it used. "Clear profile" deletes every version of the user.
 - **Canonical IDs where possible.** A skill with an SSKS `SK-` ID is `VERIFIED`. A C02-only skill
-  (`C02-` ID, waiting in `data/ssks_handover/`) is `UNMAPPED` with no `skill_id`: `CANDIDATE`
-  needs a candidate ID issued by SSKS.
+  (`C02-` ID) is proposed to SSKS (next section) and saved as SSKS answers: `VERIFIED` with the
+  `SK-` ID, `CANDIDATE` with SSKS's candidate ID, or `UNMAPPED`.
 - **Evidence confidence and proficiency are separate.** Confidence says how sure we are the student
   has the skill; proficiency (how good they are at it) is not measured yet, so its columns stay
   empty.
@@ -411,6 +411,74 @@ Structured versions are written only when `user_id` is a UUID, as auth-service I
 ID saves only the JSON row. `POST /build` returns the version it saved in `profile_version`. On
 Neon the tables already exist (created by `setup.sql`); locally they are created on first use.
 Tests run the real store on an SQLite file (`tests/test_structured_profile.py`).
+
+### Live link to SSKS (TAF task 9)
+
+C01 and C02 share SSKS as the one list of skills, with one rule for every skill found:
+
+```text
+SSKS has it   → use its SK- ID                      VERIFIED
+SSKS does not → propose it to SSKS as a candidate   CANDIDATE (until an admin decides)
+```
+
+Until now C02 used SSKS only through files: the dictionary is built from the SSKS seed, and
+suggestions went back as CSV files for the SSKS owner (`data/ssks_handover/`). So C02's own skills
+(the 11 `C02-` skills, such as Deep Learning) had no SSKS ID, skills SSKS approved later were
+unknown to C02, and phrases the dictionary could not link were lost to C03. Now the profile is
+linked to the SSKS service while it is built (`app/profile/ssks_link.py`, client in
+`app/integrations/ssks.py`), the same way C01 links job ads:
+
+1. **Dictionary first.** The dictionary (a copy of the SSKS seed) still finds the skills in the
+   text; skills it links to an `SK-` ID are `VERIFIED`.
+2. **Unlinked phrases are looked up live** (`POST /ssks/normalize/skills`: SSKS's names and
+   verified aliases, which may be newer than C02's copy). A phrase SSKS knows becomes a skill of
+   the profile with its `SK-` ID, and its evidence is fused like any other.
+3. **Unknown phrases and C02's own skills are proposed** (`POST /ssks/candidates/entities`). A
+   proposed phrase also becomes a skill of the profile, as a `CANDIDATE`.
+4. **Pending proposals are checked again** (`POST /ssks/candidates/entities/status`) when they are
+   older than `SSKS_RECHECK_MINUTES`; an approved one becomes `VERIFIED`, a rejected one `UNMAPPED`.
+
+| SSKS says | `mapping_status` |
+|---|---|
+| It has the name or a verified alias, or an admin approved it | `VERIFIED`, with the `SK-` ID |
+| The skill waits for review | `CANDIDATE`, with SSKS's `candidate_skill_id` |
+| An admin rejected it, or it refused the name | `UNMAPPED` (a phrase stays in `unlinked`) |
+| Nothing: switched off, unreachable or an error | As before SSKS was asked; asked again with the next build |
+
+Calls send SSKS's internal service key (`X-Internal-Service-Key`). A proposal names C02 as the
+source (`source_component` `C02`; `source_reference` the `C02-` ID, or `phrase`), and gives the
+dictionary's description, SSKS skill type and nature, or for a phrase SSKS's own close matches
+(`normalization_context`) for the reviewer.
+
+**Which phrases are sent.** C02 checks them first, so SSKS reviewers are not flooded and nothing
+personal leaves C02:
+
+| Rule | Why |
+|---|---|
+| At most `SSKS_PHRASE_MAX_WORDS` (4) words, and SSKS's name rules (not a sentence) | A skill name |
+| GLiNER certainty at least `SSKS_PHRASE_MIN_SCORE` (0.6) | Only confident phrases |
+| Not in the CV header; no `@`, web address or mostly digits; not a general word | Names, e-mails, links and phone numbers stay in C02 |
+| Only the phrase is sent, never the sentence | A sentence from a CV can hold personal details |
+| At most `SSKS_MAX_PROPOSALS_PER_BUILD` (20) new proposals per build | The rest wait for the next build |
+
+GLiNER is only asked for skills, tools and technologies, but a wrong phrase (a person's or a
+company's name outside the header) can still pass these checks; SSKS reviewers reject those.
+
+- **Off by default.** It runs only when `SSKS_URL` is set. A failure never stops a profile from
+  being built or saved: the profile is then kept as the dictionary built it.
+- **No new tables.** Unlike C01, C02 keeps no table of its proposals: answers are kept in memory.
+  SSKS merges repeated proposals of the same name, so after a restart C02 simply asks again.
+- **Page and C03 agree.** Linking happens before the profile is shown and saved, so the Skills
+  Profile page and the rows for C03 list the same skills. Each skill shows `mapping_status`,
+  `ssks_skill_id` (when SSKS knows a `C02-` skill under an `SK-` ID) and `candidate_skill_id`;
+  a phrase waiting for review has the skill ID `SSKS-CANDIDATE-<candidate ID>`.
+- `scripts/export_for_ssks.py` still writes alias fixes for the SSKS owner, which the API does not
+  cover.
+
+To switch it on in the team's Docker setup, `SSKS_URL=http://shared-skill-knowledge:8005/ssks`
+and `SSKS_SERVICE_KEY=${SSKS_INTERNAL_SERVICE_KEY}` are needed for this service in
+`infrastructure/docker-compose.yml` (not added yet). Tests use a fake SSKS
+(`tests/test_ssks.py`); nothing is sent to a real service.
 
 ## Endpoints
 
@@ -450,6 +518,13 @@ Settings come from environment variables or a local `.env` file:
 | `GITHUB_MAX_REPOS` | `8` | Repositories read per GitHub user link |
 | `GITHUB_MIN_LANGUAGE_SHARE` | `0.05` | Smallest share of the code for a language to count |
 | `ESCO_SKILLS_PATH` | `data/esco/skills_en.csv` | Raw ESCO skills, for the ESCO fallback index |
+| `SSKS_URL` | empty (off) | SSKS API base, e.g. `http://shared-skill-knowledge:8005/ssks`; C02-only skills are proposed there |
+| `SSKS_SERVICE_KEY` | empty | SSKS's internal service key, sent as `X-Internal-Service-Key` |
+| `SSKS_TIMEOUT_SECONDS` | `5` | Time limit for each SSKS call |
+| `SSKS_RECHECK_MINUTES` | `60` | How often a skill waiting for review in SSKS is checked again |
+| `SSKS_PHRASE_MAX_WORDS` | `4` | Longest unlinked phrase sent to SSKS |
+| `SSKS_PHRASE_MIN_SCORE` | `0.6` | Lowest GLiNER certainty of a phrase sent to SSKS |
+| `SSKS_MAX_PROPOSALS_PER_BUILD` | `20` | New SSKS proposals per profile build at most |
 
 ## Local development
 
