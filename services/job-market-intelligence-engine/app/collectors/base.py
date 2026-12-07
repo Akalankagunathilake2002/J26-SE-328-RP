@@ -10,8 +10,8 @@ A site module only says where its listing pages are and how to read its pages
 ``sync`` also keeps the status of every stored ad up to date (see ``next_status``):
 
 - **expired:** its closing date has passed, or it hasn't been seen on the site for ``UNSEEN_DAYS``
-  (30) days: its closing date is unknown, or the site can't be checked any more (itpro.lk's
-  robots.txt has disallowed its feeds since December 2026). Seen again, it is active again.
+  (30) days: its closing date is unknown (itpro.lk), or the site can't be read for a while.
+  Seen again, it is active again.
 - **removed:** taken down before its closing date. Ads drop off category pages while still live,
   so an ad counts as removed only if it is also missing from the site's homepage, which lists the
   live ads. Only ads the homepage would list can be confirmed this way (``listed_on_homepage``);
@@ -177,8 +177,11 @@ class BaseCollector(ABC):
             url = self.listing_url(category)
             try:
                 entries += self.parse_listing(self.client.get(url).text, sector, category)
-            except RobotsDisallowed:
-                log.warning("robots.txt disallows %s; category skipped", url)
+            except RobotsDisallowed as exc:
+                if exc.unreadable:
+                    log.warning("robots.txt could not be read, so %s was skipped (%s)", url, exc.unreadable)
+                else:
+                    log.warning("robots.txt disallows %s; category skipped", url)
         return entries
 
     @staticmethod
@@ -226,7 +229,8 @@ class BaseCollector(ABC):
         except SiteBlocked:
             raise
         except CollectionError as exc:
-            log.warning("%s: homepage not read (%s); no ad will be marked removed", self.site, type(exc).__name__)
+            reason = "robots.txt could not be read" if getattr(exc, "unreadable", None) else type(exc).__name__
+            log.warning("%s: homepage not read (%s); no ad will be marked removed", self.site, reason)
             return None
         if response.status_code != 200:
             log.warning("%s: homepage returned %s; no ad will be marked removed", self.site, response.status_code)

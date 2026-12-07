@@ -208,6 +208,15 @@ class AnalysedAd:
     def has_text(self) -> bool:
         return BANNER_ONLY not in self.flags
 
+    @property
+    def sectors(self) -> list[str]:
+        """The sectors the ad counts in on Market Pulse. topjobs' "Agriculture/Dairy/Environment" category also
+        lists call-centre, drafting and safety jobs: an ad there with no agriculture word anywhere
+        (``NOT_AGRICULTURE``) isn't counted as Agriculture. Its roles are still classified with every sector."""
+        if NOT_AGRICULTURE in self.flags:
+            return [sector for sector in self.ad.sectors if sector != "Agriculture"]
+        return list(self.ad.sectors)
+
 
 def skill_text(ad: JobAd) -> str:
     """The part of the ad about the job and the person wanted."""
@@ -305,11 +314,14 @@ def _link(items: list[AnalysedAd], lexicon: SkillLexicon, extraction: Extraction
 
 
 def _lexicon_ids(skill: Skill, matches: dict[str, SSKSMatch]) -> tuple[str, ...]:
-    """SSKS IDs of a lexicon skill: set by hand in the lexicon, or matched by its name or aliases."""
+    """SSKS IDs of a lexicon skill: set by hand in the lexicon, or matched by its name or aliases. The name's
+    match comes first, then the aliases' in the lexicon's order, so the first ID is the skill's own: an alias
+    can match a different SSKS skill (Git's alias "github" matches GitHub, Spring Boot's "spring framework"
+    matches Spring Framework)."""
     if skill.ssk_id:
         return (skill.ssk_id,)
-    ids = {m.ssk_id for n in (skill.name, *skill.aliases) if (m := matches.get(n)) and m.counted}
-    return tuple(sorted(ids))
+    ids = (m.ssk_id for n in (skill.name, *skill.aliases) if (m := matches.get(n)) and m.counted)
+    return tuple(dict.fromkeys(ids))
 
 
 def _is_heading(line: str) -> bool:
@@ -335,7 +347,7 @@ def build_profile(
     roles = sorted(
         (_role_summary(name, items) for name, items in by_role.items()), key=lambda r: (-r["ads"], r["role"])
     )
-    found = sorted({sector for item in analysed for sector in item.ad.sectors} - set(sectors))
+    found = sorted({sector for item in analysed for sector in item.sectors} - set(sectors))
     return {
         "generated_at": generated_at,
         "ad_statuses": list(STATUSES) if include_inactive else [ACTIVE],
@@ -349,7 +361,7 @@ def build_profile(
             "unique_skills": len({skill.name for item in analysed for skill in item.skills}),
         },
         "sectors": [
-            _sector_summary(sector, [item for item in analysed if sector in item.ad.sectors])
+            _sector_summary(sector, [item for item in analysed if sector in item.sectors])
             for sector in [*sectors, *found]
         ],
         "skills": skill_demand(analysed),
@@ -445,7 +457,7 @@ def _role_summary(name: str, items: list[AnalysedAd]) -> dict:
     return {
         "role": name,
         "mapped": items[0].role.mapped,
-        "sectors": sorted({sector for item in items for sector in item.ad.sectors}),
+        "sectors": sorted({sector for item in items for sector in item.sectors}),
         "ads": len(items),
         "ads_with_text": sum(item.has_text for item in items),
         "titles": sorted({item.ad.job_title for item in items if item.ad.job_title}),
@@ -549,7 +561,8 @@ def write_profile(
 ) -> tuple[Path, Path]:
     """Write processed/skill_profile.md and .json (active ads, unless ``include_inactive``), and, for
     every stored ad including expired and removed ones (their history), processed/ad_skills.jsonl
-    (every skill mention) and processed/ad_analysis.jsonl (role, seniority, flags)."""
+    (every skill mention), processed/ad_analysis.jsonl (role, seniority, flags) and processed/insights.json
+    (skill clusters, salaries, trends, company insights: app/insights/)."""
     all_ads = [ad for site in sites for ad in storage.read_jsonl(site)]
     lexicon = lexicon or SkillLexicon.load()
     extraction = extraction or Extraction()
@@ -569,7 +582,18 @@ def write_profile(
     json_path.write_text(json.dumps(profile, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     md_path = storage.processed_dir / "skill_profile.md"
     md_path.write_text(render(profile), encoding="utf-8")
+    _write_insights(storage, analysed_all, profile["generated_at"])
     return md_path, json_path
+
+
+def _write_insights(storage: Storage, analysed_all: list[AnalysedAd], generated_at: str | None) -> None:
+    """processed/insights.json (app/insights/). A problem there never stops the skill profile or the sync."""
+    from app.insights.build import write_insights  # the insights package imports this module
+
+    try:
+        write_insights(storage.processed_dir, analysed_all, load_sectors(), generated_at)
+    except Exception:
+        log.exception("Could not write the insights; the skill profile is written")
 
 
 def write_ad_skills(path: Path, analysed: list[AnalysedAd], extraction: Extraction) -> None:

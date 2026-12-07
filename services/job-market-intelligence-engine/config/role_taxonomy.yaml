@@ -13,33 +13,43 @@
 # skill profile, so this list can be extended.
 
 roles:
+  # SSKS ids added on 6 Dec 2026 were checked against SSKS's role list (95 roles on Neon); a role is given one
+  # only where SSKS has a clear equivalent. Roles without one are looked up in SSKS and otherwise proposed to it.
+
   # --- HR ----------------------------------------------------------------------------------
   - role: HR Manager
     ssks_role_id: RL-000018  # SSKS: human resources manager
     patterns:
       - '\b(hr|human resources?)\b.*\b(manager|head|lead)\b'
       - '\b(manager|head)\b.*\b(hr|human resources?)\b'
+      - '\bpeople (and|&) culture\b.*\b(manager|head|lead)\b'
+      - '\b(manager|head)\b.*\bpeople (and|&) culture\b'
   - role: Recruitment / Talent Acquisition
     ssks_role_id: RL-000002  # SSKS: recruitment consultant
     patterns: ['recruit', 'talent acquisition', 'head ?hunt', 'sourcing specialist']
   - role: Payroll
     ssks_role_id: RL-000054  # SSKS: Payroll Specialist
     patterns: ['payroll']
+  - role: Compensation & Benefits Manager
+    ssks_role_id: RL-000023  # SSKS: Compensation and Benefits Managers
+    patterns:
+      - '\b(compensation|benefits|rewards?)\b.*\b(manager|head|lead)\b'
+      - '\b(manager|head)\b.*\b(compensation|rewards?)\b'
   - role: Training & Development
     ssks_role_id: RL-000081  # SSKS: Learning and Development Officer
-    patterns: ['\btraining\b', 'learning (and|&) development', '\bl ?& ?d\b']
+    patterns: ['\btraining\b', 'learning (and|&) development', '\bl ?& ?d\b', 'talent development']
   - role: HR Assistant
     ssks_role_id: RL-000035  # SSKS: Human Resources Assistants, Except Payroll and Timekeeping
     patterns: ['\b(hr|human resources?)\b.*\b(assistant|clerk|intern|trainee)\b', '\b(assistant|intern|trainee)\b.*\b(hr|human resources?)\b']
   - role: HR Executive / Officer
     ssks_role_id: RL-000016  # SSKS: human resources officer
-    patterns: ['\b(hr|human resources?)\b', 'personnel', 'employee relations']
+    patterns: ['\b(hr|human resources?)\b', 'personnel', 'employee relations', '\bpeople (and|&) culture\b']
 
   # --- IT ----------------------------------------------------------------------------------
   - role: QA / Test Engineer
     ssks_role_id: RL-000003  # SSKS: software tester
     sectors: [IT]
-    patterns: ['\b(qa|quality assurance|test(ing)?|sdet)\b']
+    patterns: ['\b(qa|quality assurance|test(ing)?|sdet)\b', 'quality engineer']
   - role: DevOps / Cloud Engineer
     ssks_role_id: RL-000007  # SSKS: cloud engineer
     sectors: [IT]
@@ -47,44 +57,119 @@ roles:
   - role: Data Analyst / Scientist
     ssks_role_id: RL-000017  # SSKS: data analyst
     sectors: [IT, Management]
-    patterns: ['\bdata\b', 'business intelligence', '\bbi\b', 'machine learning', '\bai\b']
+    patterns: ['\bdata\b', 'business intelligence', '\bbi\b', 'machine learning', '\bai\b', '\bmis\b', '\banalytics\b']
   - role: Business Analyst
     ssks_role_id: RL-000010  # SSKS: business analyst
     patterns: ['business (systems )?analyst']
-  - role: UI/UX / Graphic Designer
+  - role: UI/UX Designer
+    ssks_role_id: RL-000045  # SSKS: UI/UX Designer
     sectors: [IT]
-    patterns: ['\bui\b', '\bux\b', 'designer', 'graphic']
+    patterns: ['\bui\b', '\bux\b', 'web designer', 'product designer']
+  - role: Graphic Designer
+    sectors: [IT]
+    patterns: ['designer', 'graphic', 'video (editor|editing)', '\bcreative\b', 'visuali[sz]']
+  - role: IT Support / Technical Support
+    ssks_role_id: RL-000076  # SSKS: Technical Support Engineer
+    sectors: [IT]
+    patterns:
+      - 'it support'
+      - 'help ?desk'
+      - 'technical support'
+      - 'customer support engineer'
+      - 'application support'
+      - 'tech(nical)? services'
+      - '\bit (assistant|executive|officer|specialist|coordinator)\b'
+      - '\bit (and|&) digital operations\b'
+      - 'system operator'
+      - 'technical assistant'
   - role: Network / Systems Administrator
     ssks_role_id: RL-000042  # SSKS: System Administrator
     sectors: [IT]
-    patterns: ['network', 'system(s)? (administrator|admin|engineer)', 'it support', 'help ?desk', 'technical support', 'infrastructure']
+    patterns: ['network', 'system(s)? (administrator|admin|engineer)', 'infrastructure']
+  - role: Cyber Security
+    ssks_role_id: RL-000071  # SSKS: Cybersecurity Analyst (not "information security": SSKS matches those itself)
+    patterns: ['cyber ?-?security', '\binfo ?sec\b', '\bgrc\b', '\bit risk\b']
+  - role: Integration Engineer
+    ssks_role_id: RL-000075  # SSKS: Integration Engineer
+    sectors: [IT]
+    patterns: ['integration engineer', 'platform (and|&) integration']
+  - role: Software Architect
+    ssks_role_id: RL-000070  # SSKS: Software Architect
+    sectors: [IT]
+    patterns: ['\barchitect\b']
   - role: Software Engineer / Developer
     ssks_role_id: RL-000030  # SSKS: Software Developers
     sectors: [IT]
-    patterns: ['software', 'developer', 'programmer', '\b(full|back|front) ?-?end\b', '\bmobile\b.*\bengineer\b', '\b(java|python|php|\.net|react|node)\b']
+    patterns:
+      - 'software'
+      - 'developer'
+      - 'programmer'
+      - '\b(full|back|front) ?-?end\b'
+      - 'full ?-?stack'
+      - '\bmobile\b.*\bengineer\b'
+      - '\bapp develop'
+      - 'develope?ment interns?\b'
+      - '\b(java|python|php|react|node)\b'
+      - '\.net\b'
+      - 'tech(nical)? lead'
+      - 'bigcommerce'
+      - 'forward deployed'
   - role: GIS Specialist
     sectors: [IT]
     patterns: ['\bgis\b']
   - role: IT Manager
     sectors: [IT]
-    patterns: ['\b(it|technology|engineering)\b.*\b(manager|head|director|lead)\b']
+    patterns: ['\b(it|technology|engineering)\b.*\b(manager|head|director|lead)\b', '\b(head|director)\b.*\b(it|technology)\b']
 
   # --- Management --------------------------------------------------------------------------
   - role: Management Trainee
     patterns: ['management trainee']
   - role: Project Manager / Coordinator
     ssks_role_id: RL-000014  # SSKS: project manager
-    patterns: ['project (manager|management|coordinator|lead)', 'programme manager', 'scrum master']
+    patterns: ['project (manager|management|coordinator|lead|officer|executive|assistant)', 'project (and|&) systems', 'programme manager', 'scrum master']
   - role: General Manager / Director
-    sectors: [Management]
-    patterns: ['general manager', '\bdirector\b', '\b(ceo|coo|cfo|chief)\b', 'country manager', 'head of']
+    patterns: ['general manager', '\bdirector\b', '\b(ceo|coo|cfo|chief)\b', 'country manager', '\bhead of\b']  # not "Head Office"
   - role: Operations Manager
+    ssks_role_id: RL-000058  # SSKS: Operations Manager (SSKS matched this name itself before)
     sectors: [Management]
     patterns: ['operations?']
   - role: Business Development / Sales Manager
     ssks_role_id: RL-000059  # SSKS: Business Development Manager
+    patterns: ['business development', '\bsales\b', 'key account', 'dealer', 'channel management']
+  - role: Marketing Manager
+    ssks_role_id: RL-000011  # SSKS: marketing manager
+    patterns: ['\b(marketing|brand)\b.*\b(manager|head|lead)\b', '\b(manager|head)\b.*\b(marketing|brand)\b']
+  - role: Marketing / Digital Marketing Executive
+    ssks_role_id: RL-000062  # SSKS: Marketing Specialist
+    patterns: ['marketing', '\bseo\b', '\bbrand\b', 'content (writ|creat|market)', '\be\s*-?\s*commerce\b', 'lead generation', 'market insight']
+  - role: Customer Service / Contact Centre
+    patterns: ['call cent(er|re)', 'contact cent(er|re)', 'customer (service|care|experience)', 'help ?line']
+  - role: ERP Consultant / Specialist
+    patterns: ['\berp\b']
+  - role: Supply Chain
+    ssks_role_id: RL-000088  # SSKS: Supply Chain Analyst
+    patterns: ['supply chain', 'demand planning']
+  - role: HSE / Safety Officer
+    patterns:
+      - '\b(hse|ehs|she|osh|ohs)\b'
+      - '(?<!food )safety officer'
+      - 'health (and|&) safety'
+      - '(?<!food )safety (manager|manger|executive|engineer|coordinator)'
+  - role: Risk & Compliance
+    ssks_role_id: RL-000069  # SSKS: Risk Analyst
+    patterns: ['\baml\b', 'fraud', 'complian', '\brisk\b']
+  - role: Financial Analyst
+    ssks_role_id: RL-000060  # SSKS: Financial Analyst
     sectors: [Management]
-    patterns: ['business development', '\bsales\b', 'key account']
+    patterns: ['financial analyst']
+  - role: Finance Manager
+    ssks_role_id: RL-000022  # SSKS: Financial Managers
+    sectors: [Management]
+    patterns: ['financial controller', 'financ\w*\s+(manager|controller|director)', '\b(head|manager)\b.*\bfinanc']
+  - role: Accountant
+    ssks_role_id: RL-000061  # SSKS: Accountant
+    sectors: [Management]
+    patterns: ['\baccountant\b', '\baccounts? (executive|assistant|officer|clerk)\b', '\baccounting\b']
   - role: Finance / Accounting
     sectors: [Management]
     patterns: ['financ', 'account', 'audit']
@@ -93,9 +178,6 @@ roles:
     patterns: ['analyst']
 
   # --- Agriculture (topjobs' AGD category also lists HSE, environmental and food-safety jobs) --
-  - role: HSE / Safety Officer
-    sectors: [Agriculture]
-    patterns: ['\b(hse|ehs|she|osh)\b', 'safety officer', 'health (and|&) safety']
   - role: Food Safety / Quality
     sectors: [Agriculture]
     patterns: ['food safety', 'quality', '\b(qa|qc)\b', 'haccp']
@@ -104,7 +186,25 @@ roles:
     patterns: ['environment']
   - role: Agriculture / Plantation Officer
     sectors: [Agriculture]
-    patterns: ['agri', 'agronom', 'plantation', 'estate', 'farm', 'crop', 'livestock', 'dairy', 'veterinar', 'horticult']
+    patterns:
+      - 'agri'
+      - 'agronom'
+      - 'plantation'
+      - 'estate'
+      - 'farm'
+      - 'crop'
+      - 'livestock'
+      - 'dairy'
+      - 'veterinar'
+      - 'horticult'
+      - 'poultry'
+      - 'broiler'
+      - 'closed house'
+      - 'hatchery'
+      - 'feed mill'
+      - 'landscap'
+      - 'field officer'
+      - '\btea\b'
 
 # Seniority, read from the same title. The first match wins.
 seniority:

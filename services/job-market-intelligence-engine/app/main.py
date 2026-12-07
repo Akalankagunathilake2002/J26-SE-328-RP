@@ -12,6 +12,8 @@ or if the database can't be reached, it is read from data/processed/skill_profil
 Collection runs separately (python -m app.collectors.run). Nothing from raw/ is served.
 
 Company job posts (companies post jobs, admins verify companies, students apply) are in app/companies/api.py.
+Skill clusters, salary value, rising and declining skills and company insights (GET /jobs/insights/...) are
+in app/insights/api.py.
 """
 
 from __future__ import annotations
@@ -28,7 +30,9 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel
 
 from app.collectors.config import load_settings, load_sites
+from app.companies import store as company_store
 from app.companies.api import router as company_router
+from app.insights import api as insights_api
 
 log = logging.getLogger(__name__)
 
@@ -198,10 +202,14 @@ def all_sources(collected: list[dict]) -> list[dict]:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Warm the Market Pulse cache in the background, so the first visitor doesn't wait for the database."""
-    url = load_settings().database_url
-    if url:
-        threading.Thread(target=_refresh, args=(url,), daemon=True).start()
+    """Warm the Market Pulse and insights caches in the background, so the first visitor doesn't wait for
+    the database, and the SSKS ids of C01's skill names, so the job form's market table doesn't wait for SSKS."""
+    settings = load_settings()
+    if settings.database_url:
+        threading.Thread(target=_refresh, args=(settings.database_url,), daemon=True).start()
+        threading.Thread(target=insights_api.refresh, args=(settings.database_url,), daemon=True).start()
+    if settings.ssks_url:
+        threading.Thread(target=company_store.skill_ids, daemon=True).start()
     yield
 
 
@@ -215,3 +223,4 @@ app = FastAPI(
 )
 app.include_router(router)
 app.include_router(company_router)
+app.include_router(insights_api.router)

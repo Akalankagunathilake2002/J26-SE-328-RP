@@ -15,6 +15,7 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "SQLAlchemy>=2.0",  # the PostgreSQL loader (app/database/)
     "python-multipart>=0.0.9",  # CV uploads for company job posts (app/companies/)
+    "networkx>=3.2",  # skill clusters (app/insights/clusters.py)
 ]
 
 [project.optional-dependencies]

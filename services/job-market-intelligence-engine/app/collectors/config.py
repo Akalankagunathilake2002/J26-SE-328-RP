@@ -50,6 +50,7 @@ class Settings:
     ssks_candidate_min_ads: int = 2
     database_url: str | None = None
     auth_url: str | None = None
+    cv_retention_days: int = 180  # CVs of company jobs closed longer ago are deleted (0: kept)
 
 
 def load_settings(env: Mapping[str, str] | None = None, env_file: Path = DEFAULT_ENV_FILE) -> Settings:
@@ -72,6 +73,7 @@ def load_settings(env: Mapping[str, str] | None = None, env_file: Path = DEFAULT
                                          "SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS"),
         database_url=values.get("SKILLBRIDGE_DATABASE_URL") or None,
         auth_url=(values.get("SKILLBRIDGE_AUTH_URL") or "").rstrip("/") or None,
+        cv_retention_days=_whole(values.get("SKILLBRIDGE_CV_RETENTION_DAYS"), 180, "SKILLBRIDGE_CV_RETENTION_DAYS"),
     )
 
 
@@ -84,6 +86,15 @@ def _flag(value: str | None, default: bool, name: str) -> bool:
     if value in ("0", "false", "no", "off"):
         return False
     raise ValueError(f"{name} must be true or false, not {value!r}")
+
+
+def _whole(value: str | None, default: int, name: str) -> int:
+    value = (value or "").strip()
+    if not value:
+        return default
+    if not value.isdigit():
+        raise ValueError(f"{name} must be a whole number (0 or more), not {value!r}")
+    return int(value)
 
 
 def _positive(value: str | None, default: int, name: str) -> int:

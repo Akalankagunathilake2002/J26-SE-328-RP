@@ -110,10 +110,35 @@ sites:
 # so Agriculture ads without any of these keywords are flagged as possibly not agriculture.
 # A keyword matches the start of a word ("farm" also finds "farming" and "farms").
 agriculture_keywords:
-  - agriculture
-  - agricultural
+  # Word starts searched anywhere in an ad of an Agriculture category ("agri" also finds "agricultural" and
+  # "agribusiness"). An ad with none of them is flagged not_agriculture and isn't counted as Agriculture on
+  # Market Pulse. No "tea": it would match "team".
+  - agri
+  - agro
   - plantation
-  - agronomy
+  - agronom
   - farm
   - estate
   - livestock
+  - poultry
+  - broiler
+  - hatchery
+  - dairy
+  - cattle
+  - veterinar
+  - fertili
+  - seed
+  - irrigation
+  - crop
+  - paddy
+  - harvest
+  - horticult
+  - aquacultur
+  - fisher
+  - rubber
+  - coconut
+  - cinnamon
+  - spice
+  - tea factory
+  - tea taster
+  - feed mill

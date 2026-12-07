@@ -74,6 +74,8 @@ services:
       SKILLBRIDGE_SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES: ${C01_SSKS_SUBMIT_CANDIDATES:-true}
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
+      # Applicants' CVs are deleted this many days after their company job closed (0: kept).
+      SKILLBRIDGE_CV_RETENTION_DAYS: ${C01_CV_RETENTION_DAYS:-180}
     volumes:
       - ../services/job-market-intelligence-engine/data:/service/data
 

@@ -59,6 +59,16 @@ export type Job = {
   education: string | null;
   minimum_years: number | null;
   certifications: string[];
+  /** The role the company picked or typed; for older jobs, the one Skillaro took from the title. */
+  role_name: string;
+  /** Its SSKS id. */
+  role_id: string | null;
+  /** VERIFIED: in Skillaro's role list. CANDIDATE: waiting for review. UNMAPPED: not sent yet. */
+  role_status: "VERIFIED" | "CANDIDATE" | "UNMAPPED";
+  /** False: posted before companies could pick the role. */
+  role_picked: boolean;
+  /** The field (SSKS domain id). */
+  domain_id: string | null;
   applicants?: number | null;
   new_applicants?: number | null;
   application_status?: ApplicationStatus | null;
@@ -77,6 +87,57 @@ export type JobInput = {
   education: string | null;
   minimum_years: number | null;
   certifications: string[];
+  /** The role picked from the list (its name there) or typed. */
+  role_name: string | null;
+  /** The field picked (SSKS domain id). */
+  domain_id: string | null;
+};
+
+/** SSKS's lists in C01: ready, still loading (SSKS is slow), or unavailable (SSKS is down). */
+export type ListsState = "ready" | "loading" | "unavailable";
+
+/** What the post form picks from (GET /jobs/company/job-form). */
+export type JobFormOptions = {
+  fields: { domain_id: string; name: string; roles: number }[];
+  suggested_field: string | null;
+  levels: { value: string; label: string }[];
+  education_options: string[];
+  lists: ListsState;
+};
+
+export type RoleOption = {
+  /** Null: a name waiting for review. */
+  role_id: string | null;
+  name: string;
+  /** The other name the search matched. */
+  also_called: string | null;
+  domain_id: string | null;
+  waiting: boolean;
+};
+
+export type SkillOption = {
+  /** Null: not in Skillaro's skill list yet (C01's names without an SSKS id, and names waiting for review). */
+  skill_id: string | null;
+  name: string;
+  also_called: string | null;
+  skill_type: SkillType;
+  in_field: boolean;
+  waiting: boolean;
+};
+
+/** What employers ask for in a role at a level (GET /jobs/company/market). */
+export type MarketData = {
+  role_name: string | null;
+  role_id: string | null;
+  /** Career level → ads read in the last window_days days. */
+  levels: Record<string, number>;
+  /** The level of the skills; null: every level together (the level asked for has no ads). */
+  career_level: string | null;
+  ads: number;
+  window_days: number;
+  skills: { name: string; ads: number; share: number; skill_type: SkillType; skill_id: string | null; status: string }[];
+  education: { label: string; ads: number } | null;
+  minimum_years: { years: number; ads: number } | null;
 };
 
 export type DetectedSkills = {
@@ -129,6 +190,8 @@ export const CAREER_LEVELS: Record<string, string> = {
   MID_LEVEL: "Mid level",
   SENIOR: "Senior",
   LEAD: "Lead",
+  PRINCIPAL: "Principal",
+  EXECUTIVE: "Executive",
 };
 export const EMPLOYMENT_TYPES: Record<string, string> = {
   FULL_TIME: "Full time",
@@ -201,6 +264,31 @@ export async function getMyCompany(): Promise<Company | null> {
   } catch (error) {
     if (error instanceof JobsError && error.status === 404) return null;
     throw error;
+  }
+}
+
+/** What the post form picks from. Without the jobs service: no fields, and the levels and education options here. */
+export async function getJobFormOptions(): Promise<JobFormOptions> {
+  try {
+    return await jobsJson<JobFormOptions>("/company/job-form");
+  } catch {
+    return {
+      fields: [],
+      suggested_field: null,
+      levels: Object.entries(CAREER_LEVELS).map(([value, label]) => ({ value, label })),
+      education_options: [...EDUCATION_OPTIONS],
+      lists: "unavailable",
+    };
+  }
+}
+
+/** C01's skill names (as Market Pulse shows them), lower case. Empty when the service isn't available. */
+export async function getSkillNames(): Promise<string[]> {
+  try {
+    const { skills } = await jobsJson<{ skills: { name: string }[] }>("/company/skill-list");
+    return skills.map((s) => s.name.toLowerCase());
+  } catch {
+    return [];
   }
 }
 

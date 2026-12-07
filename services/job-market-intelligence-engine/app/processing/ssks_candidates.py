@@ -182,8 +182,7 @@ def submit_proposals(engine, client: SSKSClient, proposals: Iterable[Proposal], 
         items.append((proposal.entity_type, proposal.name, proposal.payload()))
     if not known.available:
         if items:
-            log.warning("%d SSKS candidates not sent: the table ssks_candidates is missing "
-                        "(run infrastructure/neon/migrations/2026-12-03-c01-ssks-candidates.sql)", len(items))
+            log.warning("%d SSKS candidates not sent: %s", len(items), known.reason)
         return Counter()
     return _send(engine, client, items, now)
 
@@ -248,7 +247,7 @@ def reconcile(engine, client: SSKSClient, now: datetime) -> ReconcileResult:
     result = ReconcileResult()
     known = Known.load_from(engine)
     if not known.available:
-        result.error = "table ssks_candidates missing"
+        result.error = known.reason
         return result
     queued = [(row.entity_type, row.submitted_name, row.payload) for row in known.rows.values()
               if row.status in TO_SEND and row.payload]
@@ -439,7 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     known = Known.load_from(engine)
     if not known.available:
-        print("error: the table ssks_candidates is missing (run the 2026-12-03 migration)", file=sys.stderr)
+        print(f"error: {known.reason}", file=sys.stderr)
         return 2
     rows = sorted(known.rows.values(), key=lambda r: (r.entity_type, r.status, r.normalized_name))
     for row in rows:

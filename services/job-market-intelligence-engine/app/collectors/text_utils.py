@@ -74,8 +74,10 @@ EXPERIENCE_PATTERNS = [
 MAX_PLAUSIBLE_YEARS = 15  # OCR often drops dashes ("1–6 years" becomes "16 years")
 
 SALARY_LINE = re.compile(r"^[ \t]*(?:salary|remuneration)[ \t]*[:\-–][ \t]*(.+)$", re.I | re.M)
+# A whole "Rs"/"LKR" word followed by a number. (Until December 2026 it also took the "rs," of words such as
+# "hours," and "years,": 147 of the 164 stored salary texts were that.)
 SALARY_AMOUNT = re.compile(
-    r"(?:Rs\.?|LKR)\s*[\d,]+(?:\.\d+)?(?:\s*(?:-|–|to)\s*(?:Rs\.?|LKR)?\s*[\d,]+(?:\.\d+)?)?", re.I
+    r"\b(?:Rs\.?|LKR)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*(?:Rs\.?|LKR)?\s*\d[\d,]*(?:\.\d+)?)?", re.I
 )
 
 

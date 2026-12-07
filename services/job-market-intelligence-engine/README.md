@@ -15,7 +15,7 @@ more job roles in the role taxonomy. See [Progress](#progress).
 | Site | Collected? | Why |
 |---|---|---|
 | topjobs.lk | Yes | No robots.txt restrictions and no scraping clause in its terms. Ads are mostly flyer images (OCR). |
-| itpro.lk | Yes | IT job board. Read through the RSS feeds it publishes; robots.txt allows them (10 s between requests) and its terms have no clause against it. Full-text ads, no OCR. No HR or Agriculture categories. **Since December 2026 its robots.txt disallows every feed, so nothing new is collected** (checked on 5 Dec 2026); its stored ads expire 30 days after they were last seen. |
+| itpro.lk | Yes | IT job board. Read through the RSS feeds it publishes; robots.txt allows them (10 s between requests) and its terms have no clause against it. Full-text ads, no OCR. No HR or Agriculture categories. Its ads have no closing date, so they expire 30 days after they were last seen. |
 | xpress.jobs | No | Its terms prohibit scraping |
 | ikman.lk | No | Its terms forbid storing content without written permission |
 | jobeka.lk | No | Its terms allow only "personal, non-commercial transitory viewing" and forbid copying |
@@ -47,13 +47,15 @@ job-market-intelligence-engine/
 │   ├── processing/          analysis (OCR, job roles, skill demand, NER extractor, SSKS candidates)
 │   ├── integrations/        client for the Shared Skill Knowledge Service (SSKS)
 │   ├── database/            PostgreSQL tables and the loader
+│   ├── insights/            skill clusters, salary value, rising and declining skills, company insights
+│   ├── companies/           company job posts and applications (and CV retention)
 │   └── main.py              the Market Pulse API
 ├── config/
 │   ├── sector_mapping.yaml  site categories → the four sectors
 │   ├── role_taxonomy.yaml   job titles → roles and seniority (editable)
 │   └── skills_lexicon.yaml  skills with their aliases (editable)
 ├── scripts/sync.sh          sync with a log file
-├── tests/                   279 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
+├── tests/                   398 tests on saved pages and feeds, a fake SSKS and SQLite; no live requests
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -85,8 +87,8 @@ from every site's stored ads.
 
 A sync (`scripts/sync.sh`, or `run --sync`) marks every stored ad **active**, **expired**
 (closing date passed, or not seen on the site for 30 days) or **removed** (taken down early), and
-downloads new ads only. The 30 days cover ads without a closing date on a site that can no longer be
-checked (itpro.lk since December 2026); an ad seen again is active again. An ad counts
+downloads new ads only. The 30 days cover ads without a closing date (itpro.lk) and sites that can't be
+read for a while; an ad seen again is active again. An ad counts
 as removed only if it is missing from both its listing and the site's own list of live ads:
 - **topjobs.lk:** the homepage, which lists every live ad posted directly by an employer. Ads posted
   through recruitment agencies are not on it, so they are never marked removed; they expire at
@@ -145,6 +147,12 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
   fuzzy, unmatched, pending) in `processed/ad_skills.jsonl`.
 - `lexicon` counts skills as before and adds their SSKS IDs. `ner` counts only skills SSKS matches
   exactly or through a verified alias; the rest are listed as **unverified** (visible, not counted).
+- A lexicon skill's SSKS IDs are those of its name and its aliases, the name's first. The first is the
+  skill's own ID in role profiles and job posts: an alias can match another SSKS skill (Git's alias "github"
+  matches GitHub, Spring Boot's "spring framework" matches Spring Framework). Before 7 Dec 2026 the lowest ID
+  won, which gave 15 skills the wrong one (Git → GitHub, Spring Boot → Spring Framework, HTML & CSS → Sass,
+  Jira / Confluence → Asana …); they are corrected the next time the profiles are published. A skill whose
+  name SSKS doesn't know takes its first matching alias's ID (CI/CD → Jenkins, because SSKS has no CI/CD).
 - If SSKS is down, mentions stay "pending" and collection continues; they are looked up on the next run.
   SSKS is asked 3 times (1 s and 2 s apart) before C01 gives up for that run; a wrong or missing key (401/403)
   is not retried, and the log names the setting to fix.
@@ -214,7 +222,8 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
   in `config/role_taxonomy.yaml`, else SSKS's match of the role name, else an approved candidate (VERIFIED),
   else a candidate waiting for review (CANDIDATE). Career level comes from the title's seniority. SSKS can't
   match taxonomy names like "Payroll" or "Network / Systems Administrator", so those have a hand-set id where
-  SSKS has a clear equivalent (14 roles on 5 Dec 2026).
+  SSKS has a clear equivalent (28 roles on 6 Dec 2026, each checked against SSKS's 95 roles; a test checks
+  every id has the `RL-` form).
 - One profile per SSKS role (or candidate) and career level: role names with the same id are one profile,
   titled with the name of most of its ads.
 - `domain_id`: the role's domain in SSKS; for roles SSKS doesn't know yet (candidates), or when SSKS can't
@@ -243,6 +252,14 @@ First run on Neon (24 Nov 2026): 11 published and 16 draft profiles for 10 roles
 (229 with an SSKS skill id). Checked on the same ads on 5 Dec 2026 against the live SSKS (nothing written):
 22 of 84 roles have an SSKS id (108 of 221 ads, was 91), and all 47 profiles get a domain from SSKS
 (`DOM-IT` 18, `DOM-HR` 15, `DOM-BUS` 14).
+
+**Role mapping (6 Dec 2026).** The taxonomy was extended with the job titles of the 486 ads collected by then:
+new roles (UI/UX Designer and Graphic Designer apart, IT Support, Cyber Security, Integration Engineer,
+Software Architect, Compensation & Benefits, Marketing, Supply Chain, Risk & Compliance, Finance roles,
+Customer Service, ERP), wider patterns for existing ones, and titles written level-first ("Manager -
+Compensation & Benefits", "Executive - Digital Marketing") read job-first. Re-classifying the stored ads
+(read-only preview): ads without an SSKS role id fell from 133 (100 roles) to 89 (56 roles), mostly one-off
+jobs outside the four sectors. The stored ads keep their old role until the next sync or `--reparse`.
 
 ## Database (PostgreSQL)
 
@@ -287,6 +304,50 @@ http://localhost:8080/jobs/ (API docs at `/jobs/docs`). The API container mounts
 `data/processed/`, read-only. Ads are collected by the daily sync or with the commands above, and
 a refresh of the page shows the new data.
 
+An ad in topjobs' "Agriculture/Dairy/Environment" category with no agriculture word anywhere (call-centre,
+drafting or safety jobs) is flagged `not_agriculture` and isn't counted in Agriculture (`AnalysedAd.sectors`);
+its role is still classified with every sector. 11 of the 41 active Agriculture ads were flagged on 6 Dec 2026.
+
+## Market insights
+
+Built on the same ads as Market Pulse (`app/insights/`, the methods at the top of each module), served like it:
+from the database when `SKILLBRIDGE_DATABASE_URL` is set (cached for `INSIGHTS_CACHE_SECONDS`, 600, warmed at
+start-up), else from `data/processed/insights.json`, which the sync writes with the skill profile. No login,
+no personal data, no company names.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /jobs/insights` | everything below in one document |
+| `GET /jobs/insights/clusters` | skill clusters (`?sector=IT` for one sector), the network, hidden expectations |
+| `GET /jobs/insights/salaries` | stated salaries and the salary value of skills (when there are enough) |
+| `GET /jobs/insights/trends` | rising, declining, gone and new skills (`?window_days=30`), monthly shares |
+| `GET /jobs/insights/company` | posting weekdays, reposted (hard-to-fill) roles, salary alignment |
+
+- **Skill clusters** (`clusters.py`, the TAF's "skills that appear together"): a co-occurrence network of the
+  skills in 5+ ads, links weighted by NPMI (3+ shared ads, NPMI ≥ 0.1, qualifications left out), split by
+  Louvain community detection over 10 seeds. Families are the broad split; clusters the most detailed split
+  that stays stable (adjusted Rand ≥ 0.7 between seeds) without single-skill groups. Each comes with its
+  modularity and stability, and `clear_structure` (modularity ≥ 0.3 and stability ≥ 0.7) tells the page when
+  to show a caution. "Hidden expectations": a technical skill and a skill of another kind asked together more
+  than chance (confidence, lift). Uses the ads seen in the last 90 days, like the role profiles.
+- **Salary value** (`salary.py`): the salary an ad states as a monthly LKR range; per skill, the median of the
+  salaried ads asking for it against those that don't, with a 90% bootstrap interval. Only once 30 ads state a
+  salary, and a skill needs 5 salaried ads on each side; until then it says "not enough data yet".
+- **Trends** (`trends.py`, "dead skills"): the share of ads asking for each skill, last 30 days against the 30
+  before, by the day each ad went up; two-proportion z-tests with Benjamini–Hochberg (false discovery rate
+  10%) and at least 3 points of change. "Gone" (in 3+ ads before, none since) and "new" are listed to watch.
+- **Company insights** (`company.py`): ads per weekday (the busiest and quietest posting days), roles the same
+  company advertises again 7+ days after its previous ad (reposts: hard-to-fill roles), and how offers compare
+  with a role's median salary (±15%).
+
+**First results** (486 ads to 6 Dec 2026, read-only on Neon): 120 skills in 3 families (business, software,
+HR; modularity 0.47, stability 0.98) and 9 clusters (resolution 2, modularity 0.35, stability 0.73), e.g.
+cloud and DevOps (Docker & Kubernetes, AWS, CI/CD, Azure, Python, Linux), web development, networking and
+security, HR administration and payroll, and agriculture with food safety and HSE. Strongest hidden
+expectation: HRIS / HR software → Payroll (67% of those ads against 7% of all). Trends: 218 ads (8 Oct–6 Nov)
+against 250 (7 Nov–6 Dec), no significant change yet; new: Laboratory & testing, Android. Busiest posting day
+Friday, quietest weekday Tuesday. Only 15 ads state a usable salary, so no salary value yet.
+
 ## Company job posts
 
 Companies post their own vacancies on Skillaro; students see them on the Jobs page (`/jobs`, a link in the site
@@ -294,8 +355,25 @@ header) and apply on Skillaro. The code is `app/companies/` (endpoints listed at
 pages are `/company/*`, `/admin/companies` and `/jobs` (tabs All jobs and My applications).
 
 1. A company account (Auth Service `account_type: company`, role `hr`) adds its company: `PENDING`.
-2. It posts a job. `POST /jobs/company/skills` finds the skills, education, minimum years and certificates
-   in the description with the same lexicon as Market Pulse; the company marks each skill Required or Preferred.
+2. It posts a job, in two steps (the "role first" form, 7 Dec 2026):
+   - **Role and skills.** The company picks the job's field (an SSKS domain), its role and its career level
+     (all 8) from SSKS's lists, searchable by any name (`GET /jobs/company/job-form`, `/company/roles?q=`). The
+     form then shows what employers ask for in that role and level (`GET /jobs/company/market`: the ROLE
+     profiles of the last 90 days, with the ads per level; all levels together when the level has none), and
+     the company marks each skill Must have (Required), Nice to have (Preferred) or Skip. Other skills come
+     from SSKS's list and Market Pulse's (`GET /jobs/company/skill-search?q=`), one per SSKS id. A role or skill
+     that isn't in the lists can be typed: it is saved at once and proposed to SSKS once the company is
+     verified (see [SSKS candidates](#ssks-candidates)); names already waiting for review are offered too.
+   - **More details.** Type, location, closing date, own application page, description, education and years
+     (with what the role's ads ask for), certificates. `POST /jobs/company/skills` still finds skills in the
+     description and adds them to the list.
+
+   SSKS's lists answer a logged-in person, not a service, so C01 reads them with the company's token and keeps
+   them for an hour (`app/companies/catalog.py`). The picked role's name is saved in `company_vacancies.role_name`
+   and the field in `domain_id` (older jobs: NULL, the role comes from the title); the job's `domain_id` is the
+   role's SSKS domain, else the picked field, else the company sector's. A skill picked from SSKS keeps its SSKS
+   name; two names of one SSKS skill become one requirement (Required wins).
+
    The skills are the vacancy's `VACANCY` role profile (`demand_weight` 1.0 Required, 0.5 Preferred), so C03
    can use it later. Each save writes a new profile version (v1, v2 …). The job's role and skills get SSKS ids
    (or candidate ids) and a `domain_id` like the role profiles; a new version is written when they change
@@ -305,11 +383,16 @@ pages are `/company/*`, `/admin/companies` and `/jobs` (tabs All jobs and My app
 4. A student applies: phone, education, an optional note, a PDF CV (up to 2 MB) and consent. The company sees
    only that, for its own jobs: no skill profile and no readiness score. Opening an application marks it Seen;
    the company can shortlist or mark it Not selected, and the student sees each status. Withdrawing deletes it.
+5. A CV is kept while the job is open and for `SKILLBRIDGE_CV_RETENTION_DAYS` (default 180) after it closed
+   (closing date, or the day the company closed it). Then the sync container deletes the CV
+   (`app/companies/retention.py`, checked every hour); the application stays, without a CV. `0` keeps every CV.
 
 Needs `SKILLBRIDGE_DATABASE_URL` (the tables come from `infrastructure/neon/setup.sql`, see
-`infrastructure/neon/migrations/2026-11-28-company-job-posts.sql`) and `SKILLBRIDGE_AUTH_URL` (C01 checks each
-caller's token with the Auth Service's `/auth/me`; no JWT secret is shared). Without them these endpoints
-answer 503. Tests: `tests/test_companies.py` (SQLite, fake logins).
+`infrastructure/neon/migrations/2026-11-28-company-job-posts.sql` and `2026-12-07-c01-job-form-role.sql`) and
+`SKILLBRIDGE_AUTH_URL` (C01 checks each caller's token with the Auth Service's `/auth/me`; no JWT secret is
+shared). Without them these endpoints answer 503. The form's lists need `SKILLBRIDGE_SSKS_URL`; without SSKS
+the company can still type the role and skills. Tests: `tests/test_companies.py` and `tests/test_job_form.py`
+(SQLite, fake logins, a fake SSKS).
 
 ## Progress
 
@@ -332,21 +415,19 @@ before the next one starts.
 The Market Pulse page was also redesigned in the style of the Skill Analysis page
 (`Akalanka-Frontend/market-pulse-redesign`).
 
-**Data so far** (sync of 22 October 2026): 221 active ads, 171 from topjobs.lk and 50 from itpro.lk.
-By sector: IT 73, HR 50, Management 69, Agriculture 35 (an ad can be in more than one). They have
-92 job roles, 66 of them not yet in `config/role_taxonomy.yaml`, and 137 different skills.
+**Data so far** (6 December 2026): 486 ads (topjobs.lk 386, itpro.lk 100), 301 of them active, and 8,587
+skill mentions. The daily sync adds up to 25 new ads per category a day. Role profiles: 35 published.
 
 ### Still to do
 
-- **NER evaluation on topjobs:** draw 100 test ads (`ml/c01-skill-ner/src/export_label_studio.py`;
-  165 topjobs ads qualify), label them by hand (`LABELLING.md`) and run the evaluation: lexicon vs
-  spaCy vs JobBERT on Sri Lankan ads. Then decide the extractor.
-- **Role taxonomy:** add the 66 job roles that are not mapped yet, so their ads are grouped
-  correctly on Market Pulse.
-- **Dead skills on Market Pulse:** skills that ads ask for less and less. Needs a few weeks of
-  daily syncs first.
-- **Data improvements:** filter the non-agriculture ads out of topjobs' Agriculture category
-  (already flagged) and tune the skill list on the larger sample.
+- **NER evaluation on topjobs:** the 100 test ads were drawn on 6 Dec 2026
+  (`ml/c01-skill-ner/data/topjobs_test/`); label them by hand (`LABELLING.md`) and run the evaluation:
+  lexicon vs spaCy vs JobBERT on Sri Lankan ads. Then decide the extractor.
+- **Market Pulse pages for the insights:** the API is ready; the page design comes first.
+- **Role taxonomy:** 56 job roles (89 ads, mostly one-off jobs outside the four sectors) still have no
+  SSKS role id; Graphic Designer, Customer Service and ERP Consultant are proposed to SSKS.
+- **Salaries:** few ads state one; a dataset with Sri Lankan salaries would make the salary value usable.
+- **Data improvements:** tune the skill list on the larger sample.
 - **SSKS:** C01 proposes its unknown skills and roles automatically (see [SSKS candidates](#ssks-candidates));
   run `--dry-run` first and agree the list with the SSKS owner.
 - **Flyer storage:** flyers take about 1.2 MB each (224 MB for the first 184), and the daily sync
@@ -355,8 +436,10 @@ By sector: IT 73, HR 50, Management 69, Agriculture 35 (an ad can be in more tha
 ### Known limitations
 
 - Only two sites can be collected (see [Sources](#sources)), and itpro.lk has IT and Management
-  ads only, so HR and Agriculture come from topjobs.lk alone. Since December 2026 itpro.lk's
-  robots.txt disallows its feeds, so topjobs.lk is the only source of new ads.
+  ads only, so HR and Agriculture come from topjobs.lk alone.
+- If a site's robots.txt can't be read (network trouble), the whole site counts as off-limits
+  until it can be read again (tried every 5 minutes): on 5 Dec 2026 this skipped itpro.lk for a
+  whole sync.
 - Almost every topjobs ad is a flyer image, so skills depend on OCR. Badly designed or garbled
   flyers give fewer or wrong skills, and only English text is read.
 - Skills are found by matching the skill list, so a skill missing from
@@ -366,3 +449,7 @@ By sector: IT 73, HR 50, Management 69, Agriculture 35 (an ad can be in more tha
   when they are back, but ads that opened and closed in between are not collected.
 - Fewer than half of the lexicon skills, and few NER phrases, have an SSKS ID with the current
   SSKS seed (no agriculture skills, few soft skills).
+- Before December 2026 the salary reader also took the "rs," of words like "hours," as a salary (147 of the
+  164 stored salary texts). Fixed; stored ads get the right value on the next sync or `--reparse`.
+- The insights rest on the ads collected: no sync ran between 22 Oct and 5 Dec 2026, and the 25-a-day limit
+  means a backlog is collected over days, so period comparisons and posting-day counts are indicative.

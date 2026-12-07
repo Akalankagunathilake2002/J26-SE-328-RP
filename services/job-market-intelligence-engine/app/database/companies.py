@@ -69,6 +69,10 @@ company_vacancies = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     Column("apply_url", Text),  # the company's own application page (web link or email), optional
+    # Added for the job form (7 Dec 2026). NULL in jobs posted before: their role comes from the title and
+    # their field from the company's sector.
+    Column("role_name", Text),  # the role the company picked from SSKS's list, or typed (SSKS reviews it)
+    Column("domain_id", String(50)),  # the field (SSKS domain) the company picked
 )
 
 vacancy_applications = Table(

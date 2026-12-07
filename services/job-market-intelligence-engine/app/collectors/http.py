@@ -3,7 +3,8 @@
 Every request:
 
 - stays on the site's own host (robots.txt is per host),
-- is checked against robots.txt (see ``robots.py``),
+- is checked against robots.txt (see ``robots.py``); if robots.txt can't be read, the whole site
+  is off-limits until it can (tried again every ``ROBOTS_RETRY_SECONDS``),
 - waits a random 3–5 seconds after the previous request (longer if robots.txt sets a Crawl-delay),
 - is retried with exponential backoff on network errors (including a download cut off halfway)
   and 5xx responses.
@@ -29,6 +30,9 @@ USER_AGENT = USER_AGENT_PRODUCT + "/0.1 (SLIIT student project; academic researc
 # The answer started but arrived broken (connection dropped mid-download, bad compression):
 # a network error like any other, so retried and then skipped, never a crash of the whole sync.
 BROKEN_BODY = (requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError)
+# An unreadable robots.txt (network trouble, 5xx) is read again after this long; until then the
+# site is off-limits (RFC 9309). On 5 Dec 2026 one failed read skipped itpro.lk for a whole sync.
+ROBOTS_RETRY_SECONDS = 300.0
 
 
 class CollectionError(Exception):
@@ -36,7 +40,12 @@ class CollectionError(Exception):
 
 
 class RobotsDisallowed(CollectionError):
-    pass
+    """robots.txt doesn't allow the URL, or couldn't be read (``unreadable`` then says why)."""
+
+    def __init__(self, url: str, unreadable: str | None = None) -> None:
+        super().__init__(url if unreadable is None else f"{url} (robots.txt could not be read: {unreadable})")
+        self.url = url
+        self.unreadable = unreadable
 
 
 class SiteBlocked(CollectionError):
@@ -90,6 +99,7 @@ class PoliteClient:
         self._clock = clock
         self._rng = rng or random.Random()
         self._robots: RobotsPolicy | None = None
+        self._robots_read_at = 0.0
         self._last_request_at: float | None = None
         self.blocked_reason: str | None = None
 
@@ -98,23 +108,31 @@ class PoliteClient:
         url = self._on_site(url)
         if self.blocked_reason:
             raise SiteBlocked(self.blocked_reason)
-        if not self.robots.allowed(url):
-            raise RobotsDisallowed(url)
+        robots = self.robots
+        if not robots.allowed(url):
+            raise RobotsDisallowed(url, robots.unreadable)
         response = self._fetch(url)
         self._on_site(response.url)  # a redirect must not take us to another site
         return response
 
     @property
     def robots(self) -> RobotsPolicy:
-        if self._robots is None:
+        retry = (
+            self._robots is not None
+            and self._robots.unreadable is not None
+            and self._clock() - self._robots_read_at >= ROBOTS_RETRY_SECONDS
+        )
+        if self._robots is None or retry:
             self._robots = self._load_robots()
+            self._robots_read_at = self._clock()
         return self._robots
 
     def _load_robots(self) -> RobotsPolicy:
         try:
             response = self._fetch(f"{self.scheme}://{self.host}/robots.txt")
-        except FetchFailed:
-            return RobotsPolicy.disallow_all()  # robots.txt can't be reached: treat the site as off-limits
+        except FetchFailed as exc:
+            # robots.txt can't be reached: the site is off-limits until it can be read (RFC 9309)
+            return RobotsPolicy.disallow_all(unreadable=str(exc))
         if 400 <= response.status_code < 500:
             return RobotsPolicy.allow_all()  # RFC 9309: no robots.txt means no restrictions
         content_type = response.headers.get("Content-Type", "")

@@ -3,10 +3,15 @@
 It answers like SSKS does since its candidate entity pipeline (PRs #79–#82): /normalize/skills and /roles,
 /candidates/entities (201, or 409 with an error_code, or 422), /candidates/entities/status and
 GET /roles/{id}/domains. Tests play the SSKS admin with ``decide`` and ``forget``.
+
+With ``lists`` (e.g. CATALOG) it also answers the lists the company job form reads (GET /domains, /roles,
+/skills, /aliases/roles, /aliases/skills, with limit, offset and domain_id) like SSKS does: only to a person's
+Bearer token (401 without one, 403 to a service key), and it normalizes those names and other names too.
 """
 
 import json
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -36,6 +41,35 @@ ROLE_DOMAINS = {
 }
 
 
+# SSKS's lists, as the job form reads them: id → (preferred name, other names, domains[, nature])
+CATALOG = {
+    "domains": {"DOM-AGR": "Agriculture", "DOM-BUS": "Business", "DOM-HR": "Human Resources",
+                "DOM-IT": "Information Technology"},
+    "roles": {
+        "RL-000030": ("Software Developers", ["Software Engineer", "Software Developer"], ["DOM-IT"]),
+        "RL-000042": ("Network Administrator", [], ["DOM-IT"]),
+        "RL-000070": ("Robotics Software Engineer", [], ["DOM-IT"]),
+        "RL-000018": ("human resources manager", ["HR Manager"], ["DOM-HR"]),
+        "RL-000059": ("Sales Manager", [], ["DOM-BUS"]),
+    },
+    "skills": {
+        "SK-000899": ("Python", [], ["DOM-IT"], "TECHNICAL"),
+        "SK-000919": ("Structured query language SQL", ["SQL"], ["DOM-IT"], "TECHNICAL"),
+        "SK-001189": ("Git", [], ["DOM-IT"], "TECHNICAL"),
+        "SK-000827": ("GitHub", [], ["DOM-IT"], "TECHNICAL"),  # C01's Git has the alias "github"
+        "SK-001632": ("Spring Boot", [], ["DOM-IT"], "TECHNICAL"),  # SSKS's real ids: Spring Framework's is lower
+        "SK-001239": ("Spring Framework", [], ["DOM-IT"], "TECHNICAL"),
+        "SK-001300": ("Docker", [], ["DOM-IT"], "TECHNICAL"),
+        "SK-000722": ("communication principles", [], [], "BEHAVIOURAL"),
+        "SK-000075": ("use spreadsheets software", ["MS Excel", "Excel"], ["DOM-BUS"], "TECHNICAL"),
+        "SK-000500": ("spring cleaning", [], [], "OTHER"),
+    },
+}
+
+
+LIST_ROUTES = {"/domains", "/roles", "/skills", "/aliases/roles", "/aliases/skills"}
+
+
 class FakeResponse:
     def __init__(self, status_code, body=None):
         self.status_code, self._body, self.text = status_code, body, json.dumps(body)
@@ -47,11 +81,22 @@ class FakeResponse:
 
 
 class FakeSSKS:
-    def __init__(self, skills=None, roles=None, down=False, key=None, domains=None):
+    def __init__(self, skills=None, roles=None, down=False, key=None, domains=None, lists=None):
         self.skills = SKILLS if skills is None else skills
         self.roles = ROLES if roles is None else roles
         self.domains = dict(ROLE_DOMAINS if domains is None else domains)
+        self.lists = lists
+        if lists is not None:  # SSKS normalizes the names and other names in its lists
+            self.skills, self.roles = dict(self.skills), dict(self.roles)
+            for kind, known in (("skills", self.skills), ("roles", self.roles)):
+                for cid, (name, aliases, *_) in lists[kind].items():
+                    known.setdefault(normalize_key(name), ("MATCHED", "CANONICAL_NAME", cid, name))
+                    for alias in aliases:
+                        known.setdefault(normalize_key(alias), ("MATCHED", "VERIFIED_ALIAS", cid, name))
+            for cid, (_, _, role_domains) in lists["roles"].items():
+                self.domains.setdefault(cid, list(role_domains))
         self.refuse_domains = False  # an SSKS from before services could read role domains (401)
+        self.refuse_lists = False  # answer the lists 401 (e.g. an expired token)
         self.down = down
         self.key = key  # set: refuse callers without this X-Internal-Service-Key (401)
         self.calls: list[tuple[str, dict]] = []
@@ -91,6 +136,9 @@ class FakeSSKS:
             raise requests.ConnectionError("refused")
         if self.fail and path.startswith(self.fail_on):
             return FakeResponse(self.fail.pop(0), {"detail": "Service temporarily unavailable"})
+        route, query = urlsplit(path).path, {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
+        if self.lists is not None and route in LIST_ROUTES:
+            return self._list(route, query)
         if self.refuse_domains or (self.key is not None and self.headers.get("X-Internal-Service-Key") != self.key):
             return FakeResponse(401, {"detail": "Not authenticated"})
         parts = path.strip("/").split("/")
@@ -100,6 +148,29 @@ class FakeSSKS:
             return FakeResponse(200, [{"domain_id": d, "name": d, "code": d[4:], "description": None,
                                        "status": "ACTIVE"} for d in self.domains[parts[1]]])
         return FakeResponse(404, {"detail": "Not Found"})
+
+    def _list(self, route, query):
+        if "X-Internal-Service-Key" in self.headers:
+            return FakeResponse(403, {"detail": "Internal services are not authorized for this operation"})
+        if self.refuse_lists or not self.headers.get("Authorization", "").startswith("Bearer "):
+            return FakeResponse(401, {"detail": "Not authenticated"})
+        if route == "/domains":
+            return FakeResponse(200, [{"domain_id": d, "name": n, "code": d[4:], "description": None, "status": "ACTIVE"}
+                                      for d, n in sorted(self.lists["domains"].items())])
+        kind = route.rsplit("/", 1)[-1]  # roles | skills
+        key = "role_id" if kind == "roles" else "skill_id"
+        if route.startswith("/aliases/"):
+            rows = [{"alias_id": str(uuid.uuid4()), key: cid, "alias_text": alias, "normalized_alias": normalize_key(alias),
+                     "source_id": None, "verification_status": "VERIFIED"}
+                    for cid, (_, aliases, *_) in sorted(self.lists[kind].items()) for alias in sorted(aliases)]
+        else:
+            rows = [{key: cid, "preferred_name": name, "description": None, "status": "ACTIVE",
+                     **({"skill_type": "OTHER_SKILL", "skill_nature": rest[0]} if rest else {}),
+                     "created_at": "2026-11-28T00:00:00Z", "updated_at": "2026-11-28T00:00:00Z"}
+                    for cid, (name, _, domains, *rest) in sorted(self.lists[kind].items())
+                    if "domain_id" not in query or query["domain_id"] in domains]
+        offset, limit = int(query.get("offset", 0)), int(query.get("limit", 100))
+        return FakeResponse(200, rows[offset:offset + limit])
 
     @staticmethod
     def _result(name, known, suggested_id):

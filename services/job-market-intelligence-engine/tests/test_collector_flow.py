@@ -153,6 +153,19 @@ def test_missing_and_disallowed_ad_pages_are_skipped(tmp_path):
     assert result.gone == 1 and len(result.skipped) == 1 and result.new_ads == {"IT": 0}
 
 
+@pytest.mark.parametrize(
+    "error, message",
+    [
+        (RobotsDisallowed(f"{BASE}/list/SW"), "robots.txt disallows"),
+        (RobotsDisallowed(f"{BASE}/list/SW", unreadable="DNS failure"), "robots.txt could not be read"),
+    ],
+)
+def test_a_skipped_category_says_whether_robots_disallows_or_could_not_be_read(tmp_path, caplog, error, message):
+    collector, _ = make_collector(tmp_path, {f"{BASE}/list/SW": error})
+    assert collector.collect(["IT"]).listed == {"IT": 0}
+    assert message in caplog.text
+
+
 def test_site_blocked_stops_the_run(tmp_path):
     pages = {
         f"{BASE}/list/SW": FakeResponse(text="1|Job|2026-10-15"),
