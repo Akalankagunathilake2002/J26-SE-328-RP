@@ -25,7 +25,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
 | 7. Evidence-fusion confidence scoring | ✅ Noisy-OR with Rank Order Centroid weights and an SMAA-style sensitivity analysis; student verification with task 8 |
 | 8. Generate and verify the student skill profile | 🟡 Each user's latest profile is saved in `profile_db` and shown again; verification next |
-| 9. Profile completeness and export to C03 | Not started |
+| 9. Profile completeness and export to C03 | 🟡 Each build is saved as a new structured version for C03 (`student_profiles`, `profile_skills`, `profile_evidence`); education and experience records, proficiency and completeness next |
 | 10. Test and evaluate | Not started |
 
 ## What is built so far
@@ -373,6 +373,45 @@ then says it was not saved), and loading answers 503. The table is created on fi
 Limit: the service trusts the `user_id` it is sent, like the team's other services; checking the
 login token in each service is future work.
 
+### Structured profile for C03 (TAF task 9, first part)
+
+C03 (readiness engine) does not call C02. It reads C02's tables in the shared database directly
+(`skill_profile` schema on Neon, read-only for `readiness_svc`) and takes its own snapshot of the
+version it analyses. The JSON row above cannot be read that way, so every build with a `user_id`
+also writes a **structured version**, in the same transaction as the JSON row: both are saved, or
+neither is. The tables follow `infrastructure/neon/setup.sql`; `app/models/profile.py` declares the
+same columns and constraints, and `app/profile/structured.py` fills them.
+
+| Table | One row per | Filled with |
+|---|---|---|
+| `student_profiles` | Build (version) | `profile_id`, `user_id`, `profile_version` (`v1`, `v2`, … per user), `created_at`; `domain_id` and `completeness_score` empty for now |
+| `profile_skills` | Skill in that version | SSKS `skill_id`, `standard_name`, the words found (`observed_terms`, the most frequent as `primary_observed_term`), `mapping_status`, `skill_type`, `evidence_confidence` (the fused confidence); proficiency columns empty |
+| `profile_evidence` | Document × evidence type × sentence for a skill | `source_name` (the document), `source_type` (its detected type), `evidence_type`, `excerpt` (the sentence), `verified = false` |
+| `education_records`, `experience_records` | | Not written yet (next step) |
+
+Rules agreed with C03:
+
+- **Versions are never changed.** Each build adds a version; C03 takes the newest by `created_at`
+  and records the `profile_id` it used. "Clear profile" deletes every version of the user.
+- **Canonical IDs where possible.** A skill with an SSKS `SK-` ID is `VERIFIED`. A C02-only skill
+  (`C02-` ID, waiting in `data/ssks_handover/`) is `UNMAPPED` with no `skill_id`: `CANDIDATE`
+  needs a candidate ID issued by SSKS.
+- **Evidence confidence and proficiency are separate.** Confidence says how sure we are the student
+  has the skill; proficiency (how good they are at it) is not measured yet, so its columns stay
+  empty.
+- **Unknown stays NULL**, never filled in with a guess (proficiency, domain, completeness).
+- **`skill_type`** must be `TECHNICAL` or `BEHAVIOURAL`. The dictionary's `skill_nature` is used;
+  its 361 `OTHER` skills are ESCO business and domain skills ("plan marketing strategy", "labour
+  legislation"), hard skills, so they are saved as `TECHNICAL` (to be confirmed with C03).
+
+To make each piece of evidence name its source, every mention in a built profile now also records
+its `document` and that document's `source_type`.
+
+Structured versions are written only when `user_id` is a UUID, as auth-service IDs are; any other
+ID saves only the JSON row. `POST /build` returns the version it saved in `profile_version`. On
+Neon the tables already exist (created by `setup.sql`); locally they are created on first use.
+Tests run the real store on an SQLite file (`tests/test_structured_profile.py`).
+
 ## Endpoints
 
 | Endpoint | Method | Description |
@@ -380,9 +419,9 @@ login token in each service is future work.
 | `/health` | `GET` | Health check |
 | `/api/v1/profile/health` | `GET` | Health check under the service prefix |
 | `/api/v1/profile/extract` | `POST` | Upload one document (PDF, DOCX, TXT; type detected automatically) and get its skills (dictionary + GLiNER) with evidence and confidence, plus unlinked phrases |
-| `/api/v1/profile/build` | `POST` | `files` (at most 10; each type detected automatically) and/or `portfolio_links` (GitHub, at most 3) → one fused student profile; with `user_id` it is also saved |
+| `/api/v1/profile/build` | `POST` | `files` (at most 10; each type detected automatically) and/or `portfolio_links` (GitHub, at most 3) → one fused student profile; with `user_id` it is also saved, and a UUID `user_id` adds a structured version for C03 (`profile_version` in the answer) |
 | `/api/v1/profile/users/{user_id}` | `GET` | The user's last saved profile (404 if none) |
-| `/api/v1/profile/users/{user_id}` | `DELETE` | Clear the user's saved profile (204, also when there was none) |
+| `/api/v1/profile/users/{user_id}` | `DELETE` | Clear the user's saved profile and all its structured versions (204, also when there was none) |
 | `/api/v1/profile/normalise` | `POST` | `{"terms": [...]}` (1–200) → each term's skill ID, method and match score |
 | `/api/v1/profile/docs` | `GET` | Interactive API documentation |
 
