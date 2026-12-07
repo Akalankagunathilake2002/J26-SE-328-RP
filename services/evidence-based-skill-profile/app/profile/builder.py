@@ -84,7 +84,8 @@ def fuse_skills(found: list[tuple[str, SourceType, SkillMention]]) -> list[Profi
             evidence=evidence,
             documents=list(dict.fromkeys(name for name, _, _ in items)),
             source_types=list(dict.fromkeys(source for _, source, _ in items)),
-            mentions=[m for _, _, m in items],
+            mentions=[m.model_copy(update={"document": name, "source_type": source})
+                      for name, source, m in items],
         ))
     return sorted(skills, key=lambda s: (-s.confidence, s.name))
 

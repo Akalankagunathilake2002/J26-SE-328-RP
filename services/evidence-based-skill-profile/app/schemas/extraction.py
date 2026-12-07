@@ -42,6 +42,9 @@ class SkillMention(BaseModel):
                                       description="How the text was mapped to the skill ID")
     match_score: float = Field(1.0, description="Detection x mapping certainty, 0-1")
     evidence_type: EvidenceType
+    # Filled in a multi-document profile, so each piece of evidence names where it came from.
+    document: str | None = Field(None, description="The document the mention was found in")
+    source_type: SourceType | None = Field(None, description="That document's detected type")
 
 
 class UnlinkedSpan(BaseModel):

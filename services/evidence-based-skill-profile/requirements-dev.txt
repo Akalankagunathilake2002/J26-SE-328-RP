@@ -1,3 +1,5 @@
 -r requirements.txt
 pytest==9.1.1
 httpx==0.28.1
+# The profile store's tests run on an SQLite file instead of PostgreSQL.
+aiosqlite==0.22.1

@@ -42,3 +42,6 @@ class SkillProfile(BaseModel):
                                          description="Skill-like phrases without a skill ID")
     saved_at: datetime | None = Field(
         None, description="When the profile was saved for the user; empty when not saved")
+    profile_version: str | None = Field(
+        None, description="The structured version saved for C03 (v1, v2, ...); empty when none "
+                          "was saved")

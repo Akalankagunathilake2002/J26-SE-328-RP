@@ -34,14 +34,18 @@ async def build_skill_profile(
     portfolio_links: list[str] = Form(
         default=[], description="GitHub user or repository links (comma-separated is fine)"),
     user_id: str | None = Form(
-        default=None, description="The logged-in user's ID; the profile is saved for them"),
+        default=None, description="The logged-in user's ID; the profile is saved for them. A "
+                                  "UUID (as from the auth-service) also saves a new structured "
+                                  "version for C03"),
     store: ProfileStore = Depends(default_profile_store),
     read_link: LinkReader = Depends(default_link_reader),
     detect: TypeDetector = Depends(default_type_detector),
 ) -> SkillProfile:
     """Build one skill profile from documents and GitHub links, fusing each skill's evidence.
 
-    With a user_id the profile is also saved, replacing the user's previous one.
+    With a user_id the profile is also saved: it replaces the user's latest profile, and a UUID
+    user_id adds a new structured version (student_profiles, profile_skills, profile_evidence)
+    that C03 reads.
     """
     portfolio_links = _split(portfolio_links)
     files = [upload for upload in files if upload.filename]
@@ -68,7 +72,8 @@ async def build_skill_profile(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     if user_id and user_id.strip():
         try:
-            profile.saved_at = await store.save(user_id.strip(), profile)
+            result = await store.save(user_id.strip(), profile)
+            profile.saved_at, profile.profile_version = result.saved_at, result.profile_version
         except STORE_ERRORS:
             # The user still gets the profile; saved_at stays empty so the website can say so.
             logger.exception("Could not save the profile for %s", user_id)
@@ -94,7 +99,8 @@ async def get_saved_profile(
 async def clear_saved_profile(
     user_id: str, store: ProfileStore = Depends(default_profile_store),
 ) -> None:
-    """Delete the user's saved profile, so they can start again (clearing twice is fine)."""
+    """Delete the user's saved profile and its structured versions, so they can start again
+    (clearing twice is fine)."""
     try:
         await store.delete(user_id)
     except STORE_ERRORS as error:
