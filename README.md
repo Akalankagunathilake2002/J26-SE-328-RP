@@ -21,9 +21,9 @@ ready they are for a role, and recommends what to learn next.
                  skill gaps, a readiness score and learning priorities
                                      │
                                      ▼
-                 C04 Learning Skill Tree
-                 ───────────────────────
-                 Turns learning priorities into a learning path
+                 C04 Learning assistant and mock interview
+                 ─────────────────────────────────────────
+                 Learning help and practice interviews for the priorities
 
 
   Shared Skill Knowledge: canonical skills, aliases, roles and verified
@@ -32,31 +32,29 @@ ready they are for a role, and recommends what to learn next.
 
 ## Components
 
-Only the Auth Service, the frontend and the API gateway exist so far. The Shared Skill Knowledge
-service has a folder with its plan (README only); C01–C04 get their folders under `services/`
-when development starts.
+Every component is built and runs with Docker Compose; each has a README in its folder.
 
 | Component | Folder | What it does |
 |---|---|---|
-| C01 Industry Skill Extraction | `services/job-market-intelligence-engine/` (steps 1–6 of 8 done; see its README) | Extracts the skills industry roles require and produces an industry skill profile for each role, with each skill's importance and required proficiency. |
-| C02 Student Skill Profile | planned: `services/c02-student-skill-profile/` | Builds an evidence-based profile of a student's skills: their proficiency, how confident the evidence is, and where the evidence came from. |
-| C03 Skill Gap Analysis and Career Readiness | planned: `services/c03-skill-gap-readiness/` | Compares an industry skill profile with a student skill profile, identifies skill gaps, measures career readiness and decides learning priorities. |
-| C04 Learning Skill Tree | planned: `services/c04-learning-skill-tree/` | Turns the learning priorities from C03 into a learning path for the student. |
-| Shared Skill Knowledge | `services/shared-skill-knowledge/` (plan only) | The single source of canonical skills, roles, aliases and verified skill relationships for all components. |
-| Auth Service | `services/auth-service/` | User accounts: registration, login and the current user. Issues signed access tokens. |
-| Frontend | `frontend/` | The web application for the system. |
-| API Gateway | `infrastructure/gateway/` | The single entry point to the backend services. Routes `/auth/…` to the Auth Service; each new service gets a route here. |
+| C01 Job Market Intelligence Engine | `services/job-market-intelligence-engine/`, `ml/c01-skill-ner/` | Collects Sri Lankan job ads every day, finds the skills each job role asks for, and publishes a role profile per role and career level for C03. Also: the Market Pulse page, market insights (skill clusters, trends, salaries) and company job posts. |
+| C02 Evidence-Based Student Skill Profile | `services/evidence-based-skill-profile/` | Builds a student's skill profile from a CV, projects, certificates and GitHub, with how confident the evidence is. |
+| C03 Readiness Engine | `services/readiness-engine/` | Compares a role profile with a student profile: skill gaps, a readiness score and learning priorities. |
+| C04 Learning assistant and mock interview | `services/learning-service/`, `services/interview-service/` | A learning assistant with cited answers, and AI mock interviews with feedback. |
+| Shared Skill Knowledge Service (SSKS) | `services/shared-skill-knowledge/` | The single source of canonical skills, roles, domains, aliases and verified skill relationships for all components. |
+| Auth Service | `services/auth-service/` | Accounts (students, companies, admins): registration, login, password reset. Issues signed access tokens. |
+| Frontend | `frontend/` | The web application. |
+| API Gateway | `infrastructure/gateway/` | The single entry point to the backend services. |
 
 ## Shared skill knowledge
 
 All components refer to skills by canonical ID, so different names for the same skill are
 treated as one skill. The Shared Skill Knowledge service owns:
 
-- **Canonical skill and role IDs**, such as `SK_001` for JavaScript
-- **Aliases** that lead to a canonical skill: `"JS"` → JavaScript → `SK_001`
-- **Skill categories** (domains)
+- **Canonical skill and role IDs**: `SK-` or `RL-` and six digits (`RL-000030` is Software Engineer)
+- **Aliases** that lead to a canonical skill: `"JS"` → JavaScript
+- **Domains** (`DOM-IT`, `DOM-HR`, `DOM-BUS`, `DOM-AGR`)
 - **Verified skill relationships**, each with a type, a direction and a verification status:
-  Amazon Web Services (`SK_205`) → Cloud Computing (`SK_100`)
+  Amazon Web Services → Cloud Computing
 
 No other component keeps its own copy of this knowledge.
 
@@ -82,29 +80,35 @@ Similarity between skill embeddings alone never does.
 
 - **Backend services:** Python, FastAPI, Pydantic
 - **Frontend:** Next.js, TypeScript, Tailwind CSS
-- **Database:** PostgreSQL, one database per service
+- **Database:** PostgreSQL with pgvector on Neon: one database `skillaro`, one schema and login per component
+  (`infrastructure/neon/`)
 - **Architecture:** microservices behind an Nginx API gateway, one folder per service in a single repository, run with Docker Compose
 - **Planned:** RabbitMQ for messaging between services
 
 ## Repository structure
 
 ```text
-├── frontend/                            Next.js + TypeScript web application
-├── services/                            One folder per backend microservice
-│   ├── auth-service/                    Working
-│   ├── job-market-intelligence-engine/  C01: working (steps 1–6 of 8)
-│   └── shared-skill-knowledge/          Plan only (README); C01–C04 are added here when built
-├── shared/                              Contracts shared between services (schemas, message formats)
-├── infrastructure/                      Docker Compose, API gateway (gateway/nginx.conf), database setup
-├── docs/                                Architecture and research documentation
-└── scripts/                             Development and setup scripts
+├── frontend/          Next.js + TypeScript web application
+├── services/          One folder per backend service
+│   ├── auth-service/
+│   ├── job-market-intelligence-engine/   C01
+│   ├── evidence-based-skill-profile/     C02
+│   ├── readiness-engine/                 C03
+│   ├── learning-service/                 C04
+│   ├── interview-service/                C04
+│   └── shared-skill-knowledge/           SSKS
+├── ml/c01-skill-ner/  C01's skill NER models and their evaluation
+├── shared/            Contracts shared between services
+├── infrastructure/    Docker Compose, API gateway, Neon database setup
+├── docs/              Reports and documentation
+└── scripts/           Development and setup scripts
 ```
 
 ## Running locally
 
-Start PostgreSQL, the backend services and the API gateway with Docker. Ports, the database
-password and the token secret live in `infrastructure/.env`. The first time, create it from the
-example and fill in `POSTGRES_PASSWORD` and `JWT_SECRET` (the example shows how to generate them):
+Every service uses the shared Neon database, so no local database is needed. Ports, logins and keys
+live in `infrastructure/.env`. The first time, create it from the example and fill in the empty values
+(ask the team lead privately for the shared ones; the example shows how to make random ones):
 
 ```bash
 cp infrastructure/.env.example infrastructure/.env   # Windows: copy infrastructure\.env.example infrastructure\.env
@@ -123,9 +127,15 @@ npm run dev
 |---|---|
 | Web app | http://localhost:3000 |
 | API gateway (single entry point to all services) | http://localhost:8080 |
-| Auth Service, through the gateway | http://localhost:8080/auth/… (API docs at `/auth/docs`) |
-| Job market data (Market Pulse), through the gateway | http://localhost:8080/jobs/… (API docs at `/jobs/docs`) |
-| PostgreSQL | `localhost:15432`, user and password from `infrastructure/.env` |
+| Auth Service | http://localhost:8080/auth/… (API docs at `/auth/docs`) |
+| SSKS | http://localhost:8080/ssks/… |
+| C01 job market data (Market Pulse, insights, company jobs) | http://localhost:8080/jobs/… (API docs at `/jobs/docs`) |
+| C02 student skill profile | http://localhost:8080/api/v1/profile/… |
+| C03 readiness | http://localhost:8080/readiness/… |
+| C04 learning assistant and interviews | http://localhost:8080/api/v1/learning/…, http://localhost:8080/api/v1/interview/… |
+
+C01's daily sync runs in its own container, switched on separately (see its README):
+`docker compose -f infrastructure/docker-compose.yml --profile job-market-sync up -d --build job-market-sync`.
 
 ### Mock interview: choosing the interviewer
 
@@ -155,7 +165,6 @@ exposes it to your local network).
 
 ## Status
 
-The project is at an early stage. The home page, login and registration work end to end with the
-Auth Service. C01 (`services/job-market-intelligence-engine/`) collects job ads from topjobs.lk and
-shows the skills each job role asks for on the Market Pulse page; see its README for what is done
-and what is left. C02–C04 and the Shared Skill Knowledge service are not implemented yet.
+All components are built and run on the shared Neon database. The links between them are still being
+finished (C03 reading C01's and C02's profiles, C03 → C04); each component's README says what is done and
+what is left.

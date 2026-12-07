@@ -73,22 +73,28 @@ UNMAPPED = Mapping("UNMAPPED")
 
 
 def verified(ids: Iterable[str]) -> Mapping | None:
-    ids = sorted(set(ids))
+    """VERIFIED with the first ID: a lexicon skill's own match comes before its aliases' (see _lexicon_ids)."""
+    ids = list(dict.fromkeys(ids))
     return Mapping("VERIFIED", ids[0]) if ids else None
+
+
+MISSING_TABLE = "the table ssks_candidates is missing (run infrastructure/neon/migrations/2026-12-03-c01-ssks-candidates.sql)"
 
 
 class Known:
     """The rows of ssks_candidates, by (entity type, normalized name). ``available`` is False when the table
-    doesn't exist yet (the migration wasn't run): then C01 works as before, without candidates."""
+    doesn't exist yet (the migration wasn't run) or the database can't be read: then C01 works as before,
+    without candidates, and ``reason`` says which."""
 
-    def __init__(self, rows: Iterable = (), available: bool = True) -> None:
+    def __init__(self, rows: Iterable = (), available: bool = True, reason: str | None = None) -> None:
         self.available = available
+        self.reason = None if available else reason or MISSING_TABLE
         self.rows = {(row.entity_type, row.normalized_name): row for row in rows}
 
     @classmethod
     def load(cls, conn: Connection) -> Known:
         if not table_ready(conn):
-            return cls(available=False)
+            return cls(available=False, reason=MISSING_TABLE)
         return cls(conn.execute(select(ssks_candidates)).all())
 
     @classmethod
@@ -98,7 +104,7 @@ class Known:
                 return cls.load(conn)
         except SQLAlchemyError as exc:
             log.warning("SSKS candidates not read (%s): working without them", type(exc).__name__)
-            return cls(available=False)
+            return cls(available=False, reason=f"the database could not be read ({type(exc).__name__})")
 
     def get(self, entity_type: str, name: str):
         return self.rows.get((entity_type, normalize_key(name)))

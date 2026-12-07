@@ -229,5 +229,34 @@ def test_robots_txt_redirecting_to_an_html_error_page_means_no_restrictions():
 def test_unreachable_robots_txt_blocks_the_site():
     client, _, _ = make_client({f"{BASE}/a": [FakeResponse()]})
     client.session.routes[f"{BASE}/robots.txt"] = [FakeResponse(status_code=500)]
-    with pytest.raises(RobotsDisallowed):
+    with pytest.raises(RobotsDisallowed) as caught:
         client.get(f"{BASE}/a")
+    # The error says robots.txt couldn't be read, not that the site disallows us (5 Dec 2026).
+    assert caught.value.unreadable and "HTTP 500" in caught.value.unreadable
+    assert "robots.txt could not be read" in str(caught.value)
+
+
+def test_a_robots_txt_that_disallows_is_not_called_unreadable():
+    client, _, _ = make_client({})
+    with pytest.raises(RobotsDisallowed) as caught:
+        client.get(f"{BASE}/private/page")
+    assert caught.value.unreadable is None and str(caught.value) == f"{BASE}/private/page"
+
+
+def test_an_unreadable_robots_txt_is_read_again_after_5_minutes():
+    now = [0.0]
+    routes = {
+        f"{BASE}/robots.txt": [requests.ConnectionError("DNS")] * 4 + [FakeResponse(text="User-agent: *\nDisallow:\n")],
+        f"{BASE}/a": [FakeResponse(text="ok")],
+    }
+    client = PoliteClient(BASE, session=FakeSession(routes), sleep=lambda _: None, clock=lambda: now[0],
+                          rng=FixedRandom())
+    with pytest.raises(RobotsDisallowed):
+        client.get(f"{BASE}/a")  # 4 failed reads: off-limits for now
+    now[0] = 299.0
+    with pytest.raises(RobotsDisallowed):
+        client.get(f"{BASE}/a")  # not read again yet
+    assert client.session.requested.count(f"{BASE}/robots.txt") == 4
+    now[0] = 300.0
+    assert client.get(f"{BASE}/a").text == "ok"  # read again, and now it allows the page
+    assert client.robots.unreadable is None

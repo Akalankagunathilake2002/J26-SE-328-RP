@@ -39,6 +39,9 @@ uv pip install --python .venv/bin/python -e "../../services/job-market-intellige
 .venv/bin/python src/train_spacy.py               # 3. model A: spaCy (CPU, ~10 min)
 .venv/bin/python src/train_jobbert.py             # 3. model B: JobBERT (~40 min on an Apple M4 GPU; Colab steps inside)
 .venv/bin/python src/export_label_studio.py       # 2. draw the 100 topjobs test ads (needs 100+ ads)
+                                                  # 4. label them by hand in Label Studio (LABELLING.md)
+.venv/bin/python src/agreement.py data/topjobs_test/labelled.json data/topjobs_test/labelled_second.json
+                                                  # 4b. optional: agreement of two people on the same ads
 .venv/bin/python src/evaluate.py --ssks-url http://localhost:8005/ssks   # 5. → reports/evaluation.md
 ```
 
@@ -47,7 +50,12 @@ uv pip install --python .venv/bin/python -e "../../services/job-market-intellige
   for evaluation and in the service both are one kind of mention. Where the two overlap, the
   knowledge span is kept (133 training spans).
 - **Test set.** 100 topjobs ads drawn at random with seed 42, leaving out the 5 ads the lexicon
-  was tuned on. Labelled by hand (LABELLING.md), never used for training.
+  was tuned on. Labelled by hand (LABELLING.md), never used for training. Drawn on 6 December 2026
+  from the 359 topjobs ads with readable text (IT 30, HR 25, Management 23, Agriculture 23; about
+  23,000 words). The draw is kept in `data/topjobs_test/` (git-ignored): don't draw again, or the
+  labels won't match.
+- **Agreement.** If a second person labels 20 of the same ads, `src/agreement.py` gives the
+  agreement F1 of the two people (exact and partial), the ceiling for the models' scores.
 - **Seed.** 42 everywhere. Each model folder has a `metadata.json` with the version, settings,
   data fingerprints, package versions and validation scores.
 

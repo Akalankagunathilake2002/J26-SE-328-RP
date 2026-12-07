@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import requests
 from fastapi import Header, HTTPException, status
@@ -27,6 +27,9 @@ class Caller:
     full_name: str
     email: str
     role: str
+    # The caller's access token: C01 forwards it to SSKS to read its lists for the job form (SSKS's list
+    # endpoints answer people, not services). Never logged or shown.
+    token: str = field(default="", repr=False, compare=False)
 
 
 class AuthUnavailable(Exception):
@@ -77,7 +80,7 @@ def current_caller(authorization: str | None = Header(default=None)) -> Caller:
     if caller is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has ended. Log in again.",
                             headers={"WWW-Authenticate": "Bearer"})
-    return caller
+    return Caller(caller.id, caller.full_name, caller.email, caller.role, token=token.strip())
 
 
 def require_role(caller: Caller, *roles: str) -> None:

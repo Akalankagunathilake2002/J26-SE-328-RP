@@ -193,7 +193,21 @@ def test_without_the_table_profiles_are_published_as_before(engine, client, ssks
     result = publish(engine, client)
 
     assert ssks.sent() == [] and result.published == 1
-    assert Known.load_from(engine).available is False
+    known = Known.load_from(engine)
+    assert known.available is False and "is missing" in known.reason
+
+
+def test_a_database_that_cant_be_read_is_not_called_a_missing_table(monkeypatch):
+    """6 Dec 2026: a dropped Neon connection was reported as "table ssks_candidates missing"."""
+    from sqlalchemy.exc import OperationalError
+
+    class Down:
+        def connect(self):
+            raise OperationalError("SELECT 1", {}, Exception("server closed the connection"))
+
+    known = Known.load_from(Down())
+    assert known.available is False
+    assert known.reason == "the database could not be read (OperationalError)"
 
 
 # --- SSKS's other answers ---------------------------------------------------------------------------------
@@ -318,6 +332,15 @@ def test_a_refusing_ssks_changes_nothing(engine, client, ssks, tmp_path):
     ("Trainee Accountant", "Accountant"),
     ("Graduate Trainee", "Graduate Trainee"),  # nothing but seniority: kept
     ("UI/UX Designer", "UI/UX Designer"),
+    # A level, then the job after the dash (6 Dec 2026: these all became "Manager", "Executive" or "Intern").
+    ("Manager - Compensation & Benefits", "Compensation & Benefits Manager"),
+    ("Senior Executive - Market Insight", "Market Insight Executive"),
+    ("Intern - Asset Management", "Asset Management Intern"),
+    ("Junior Associate - Contact Center", "Contact Center Associate"),
+    ("Executive – Operational Analytics (UK Calendar - UK Shift)", "Operational Analytics Executive"),
+    ("E - Commerce Assistant", "E-Commerce Assistant"),
+    ("Manager - Deshodaya", "Manager"),  # a name, not a line of work
+    ("Senior Executive - Regulatory Affairs (Surgical", "Regulatory Affairs Executive"),  # split at "|"
 ])
 def test_base_role(title, role):
     assert base_role(title) == role
@@ -344,7 +367,7 @@ def test_candidate_settings():
 @pytest.mark.parametrize("name, vague", [
     ("Executive", True), ("Assistant Manager", True), ("Senior Executive / Manager", True), ("Analyst", True),
     ("Office Assistant", False), ("Management Trainee", False), ("General Manager / Director", False),
-    ("Compliance Officer", False),
+    ("Compliance Officer", False), ("Internship", True), ("Graduate Trainee", True), ("Interns", True),
 ])
 def test_vague_roles_are_never_proposed(name, vague):
     assert is_vague(name) is vague

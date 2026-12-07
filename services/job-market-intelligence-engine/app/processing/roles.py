@@ -3,7 +3,8 @@
 A title often names more than one job ("HR Executive / HR Assistant", "Talent Acquisition
 Specialist | Senior Executive - Talent Acquisition"). The first part of the title that matches a
 role decides, so each ad counts once, under the job it names first. A title that matches no role
-keeps its own cleaned title and is marked as unmapped, so the taxonomy can be extended.
+keeps its own cleaned title (its first part that names a job, not only a level) and is marked as
+unmapped, so the taxonomy can be extended.
 """
 
 from __future__ import annotations
@@ -29,15 +30,31 @@ TITLE_NOISE = re.compile(
     re.IGNORECASE,
 )
 # For SSKS, which matches base roles only (its contract: seniority is the caller's business).
-BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
+# Also an unclosed bracket: "Executive - Regulatory Affairs (Surgical | Pharmaceutical)" is split at "|".
+BRACKETS = re.compile(r"\s*[(\[][^)\]]*(?:[)\]]|$)")
 AFTER_DASH = re.compile(r"\s+[-–—]\s+.*$")  # a place or team: "Branch Manager - Colombo South"
+# "Manager - Compensation & Benefits": a level, then the job after a dash (spaces on at least one side).
+LEVEL_THEN_JOB = re.compile(r"^(?P<level>.+?)(?:\s+[-–—]\s*|\s*[-–—]\s+)(?P<job>.+)$")
+# Words that name a line of work, so the part after the dash is a job, not a place ("- Valaichchenai").
+JOB_AREA = re.compile(
+    r"\b(?:accounts?|admin\w*|aml|analytics|asset|audit|benefits|brand|business|channel|commerce|compensation"
+    r"|complian\w*|contact|content|controls?|credit|culture|customer|cyber|data|dealer|design|develop\w*|digital"
+    r"|engineering|environment\w*|experience|facilit\w*|finance|financial|fraud|growth|health|hr|human|info|insights?"
+    r"|it|lean|legal|logistics|management|market\w*|media|mis|monitoring|network|ohs|operations?|operational"
+    r"|people|planning|procurement|process|product|projects?|quality|regulatory|relations|research|resources|risk"
+    r"|safety|sales|security|services?|software|strategy|supply|support|sustainability|talent|tech\w*|tendering"
+    r"|trading|training|transformation|treasury)\b",
+    re.IGNORECASE,
+)
+SPLIT_LETTER = re.compile(r"\b([a-z])\s+[-–—]\s+(?=[a-z])", re.IGNORECASE)  # OCR: "E - Commerce" → "E-Commerce"
 SENIORITY_PREFIX = re.compile(r"^(?:(?:senior|sr\.?|junior|jr\.?|principal|trainee|graduate)\s+)+", re.IGNORECASE)
 LEVEL_SUFFIX = re.compile(r"\s+(?:level\s+)?(?:i{1,3}|iv|[1-4])$", re.IGNORECASE)
 # Words that only say how senior someone is: a role made of nothing else names no job ("Executive").
 VAGUE_WORDS = frozenset({
     "executive", "manager", "assistant", "officer", "consultant", "analyst", "associate", "specialist",
     "coordinator", "supervisor", "lead", "head", "director", "deputy", "senior", "junior", "sr", "jr", "staff",
-    "member", "team", "trainee", "intern", "employee", "worker", "position", "vacancy",
+    "member", "team", "trainee", "intern", "interns", "internship", "internships", "graduate", "employee", "worker",
+    "position", "vacancy",
 })
 
 
@@ -96,7 +113,9 @@ class RoleTaxonomy:
             role = next((role for role in self.roles if role.matches(part, sectors)), None)
             if role:
                 return RoleMatch(role.name, mapped=True, seniority=self.seniority_of(part))
-        return RoleMatch(clean_title(parts[0]), mapped=False, seniority=self.seniority_of(parts[0]))
+        # Unmapped: the first part that names a job ("Senior Executive / Assistant Manager – Audit" → the second).
+        named = next((part for part in parts if not is_vague(base_role(clean_title(part)))), parts[0])
+        return RoleMatch(clean_title(named), mapped=False, seniority=self.seniority_of(named))
 
     def seniority_of(self, title: str) -> str:
         for level, patterns in self.seniority:
@@ -121,8 +140,16 @@ def clean_title(title: str) -> str:
 
 def base_role(name: str) -> str:
     """The role a title names, as sent to SSKS: without brackets, a place or team after " - ", seniority words
-    (kept as the career level) or a level number. "Senior Compliance Officer - Head Office" → "Compliance Officer"."""
-    text = AFTER_DASH.sub("", BRACKETS.sub("", name))
+    (kept as the career level) or a level number. "Senior Compliance Officer - Head Office" → "Compliance Officer".
+    A title that is only a level before the dash names its job after it: "Manager - Compensation & Benefits" →
+    "Compensation & Benefits Manager" (it used to become "Manager", a vague name that is never published)."""
+    text = SPLIT_LETTER.sub(r"\1-", BRACKETS.sub("", name).strip())
+    level_first = LEVEL_THEN_JOB.match(text)
+    if level_first and is_vague(level_first["level"]) and JOB_AREA.search(level_first["job"]):
+        level = SENIORITY_PREFIX.sub("", level_first["level"].strip()) or level_first["level"]
+        text = f"{level_first['job'].strip(' -–—/|,:')} {level.strip()}"
+    else:
+        text = AFTER_DASH.sub("", text)
     text = LEVEL_SUFFIX.sub("", SENIORITY_PREFIX.sub("", text.strip()))
     text = " ".join(text.split()).strip(" -–—/|,:")
     if not text or SENIORITY_PREFIX.fullmatch(text + " "):  # nothing but seniority: "Graduate Trainee"

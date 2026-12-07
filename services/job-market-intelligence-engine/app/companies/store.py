@@ -8,14 +8,17 @@ Rules:
 - A vacancy's skills, education, minimum years and certificates are its VACANCY role profile
   (Skillaro_DB_Contract_v2): demand_weight 1.0 for REQUIRED skills, 0.5 for PREFERRED. Saving a vacancy writes
   a new profile version (v1, v2 …) and archives the previous one.
-- SSKS ids: the job's role (the taxonomy's role for the title, else the title without seniority, place and
-  brackets) and each skill get their SSKS id (by hand in the taxonomy or lexicon, SSKS's match, or a candidate
-  SSKS approved), else the SSKS candidate id of a name waiting for review (CANDIDATE), else UNMAPPED. After a
-  live job of a verified company is saved, its unknown role and skills are proposed to SSKS in the background
-  (``after_vacancy_change``); when the ids change (a new candidate, or SSKS's decision, see
+- The job's role: the role the company picked from SSKS's list or typed (role_name, since 7 Dec 2026); for jobs
+  posted before, the taxonomy's role for the title, else the title without seniority, place and brackets.
+- SSKS ids: the role and each skill get their SSKS id (by hand in the taxonomy or lexicon, SSKS's match of the
+  name or a verified other name, or a candidate SSKS approved), else the SSKS candidate id of a name waiting for
+  review (CANDIDATE), else UNMAPPED. Two skill names with the same SSKS id are one requirement (Required wins).
+  After a live job of a verified company is saved, its unknown role and skills are proposed to SSKS in the
+  background (``after_vacancy_change``); when the ids change (a new candidate, or SSKS's decision, see
   app/processing/ssks_candidates.py) ``refresh_vacancy_profiles`` writes a new profile version.
-- domain_id: the SSKS domain of the job's role (GET /ssks/roles/{id}/domains), else the company sector's
-  (`ssks_domains` in config/sector_mapping.yaml; "Other" has none).
+- domain_id: the SSKS domain of the job's role (GET /ssks/roles/{id}/domains), else the field the company
+  picked (company_vacancies.domain_id), else the company sector's (`ssks_domains` in
+  config/sector_mapping.yaml; "Other" has none).
 - An application keeps a copy of what the student agreed to share (name, email, phone, education, note, CV).
   Withdrawing deletes it, CV included.
 """
@@ -129,6 +132,12 @@ def vacancy_role(title: str, sector: str | None) -> str:
     return match.role if match.mapped else base_role(match.role)
 
 
+def job_role(title: str, sector: str | None, role_name: str | None) -> str:
+    """A job's role: the one the company picked or typed, else the one its title names (jobs posted before
+    the company could pick one)."""
+    return role_name or vacancy_role(title, sector)
+
+
 def role_mapping(name: str, known: Known, client: SSKSClient | None) -> tuple[Mapping, SSKSMatch]:
     """A role's SSKS id (set by hand in the taxonomy, or SSKS's match) or C01's candidate record, and SSKS's
     answer for the name."""
@@ -138,12 +147,19 @@ def role_mapping(name: str, known: Known, client: SSKSClient | None) -> tuple[Ma
     return resolve(ids, known, ROLE, name), match
 
 
-def vacancy_domain(role: Mapping, sector: str | None, client: SSKSClient | None) -> str | None:
-    """A job's SSKS domain: its role's in SSKS, else its company's sector's (none for "Other")."""
+def sector_domain(sector: str | None) -> str | None:
+    """The SSKS domain of a company sector (none for "Other")."""
     if _shared["sector_domains"] is None:
         _shared["sector_domains"] = load_sector_domains()
+    return _shared["sector_domains"].get(sector or "")
+
+
+def vacancy_domain(role: Mapping, sector: str | None, client: SSKSClient | None,
+                   chosen: str | None = None) -> str | None:
+    """A job's SSKS domain: its role's in SSKS, else the field the company picked, else its company's sector's
+    (none for "Other")."""
     role_domains = client.role_domains([role.canonical_id]) if client is not None and role.canonical_id else {}
-    return domain_of(role.canonical_id, sector, role_domains, _shared["sector_domains"])
+    return domain_of(role.canonical_id, None, role_domains, {}) or chosen or sector_domain(sector)
 
 
 def skill_mappings(names: list[str], known: Known, client: SSKSClient | None) -> dict[str, tuple[Mapping, SSKSMatch]]:
@@ -268,15 +284,17 @@ class VacancyInput:
     education: str | None  # a label of EDUCATION_OPTIONS
     minimum_years: int | None
     certifications: list[str]
+    role_name: str | None = None  # picked from SSKS's list or typed; None: the role comes from the title
+    domain_id: str | None = None  # the field the company picked
 
 
 def save_vacancy(conn: Connection, company: Row, user_id: uuid.UUID, data: VacancyInput, now: datetime,
                  vacancy_id: uuid.UUID | None = None) -> uuid.UUID:
     known, client = Known.load(conn), ssks()
-    role, _ = role_mapping(vacancy_role(data.title, company.sector), known, client)
+    role, _ = role_mapping(job_role(data.title, company.sector, data.role_name), known, client)
     values = dict(
         job_title=data.title, role_id=role.canonical_id, candidate_role_id=role.candidate_id,
-        career_level=data.career_level,
+        role_name=data.role_name, domain_id=data.domain_id, career_level=data.career_level,
         employment_type=data.employment_type, location=data.location, description=data.description,
         closing_date=data.closing_date, apply_url=data.apply_url, status=data.status, updated_at=now,
     )
@@ -331,14 +349,19 @@ def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, 
         candidate_role_id=role.candidate_id, primary_observed_title=data.title, observed_titles=[data.title],
         mapping_status=role.status,
         profile_status="PUBLISHED" if published else "DRAFT", profile_version=f"v{len(versions) + 1}",
-        career_level=data.career_level, domain_id=vacancy_domain(role, sector, client), sector=sector,
-        job_posting_count=1, ads_with_text=1,
+        career_level=data.career_level, domain_id=vacancy_domain(role, sector, client, data.domain_id),
+        sector=sector, job_posting_count=1, ads_with_text=1,
         observation_period_from=None, observation_period_to=None, published_at=now if published else None,
         created_at=now,
     ))
     mappings = skill_mappings([name for name, _, _ in data.skills], known, client)
-    for name, skill_type, importance in data.skills:
+    written: set[str] = set()  # SSKS ids: two names of one skill are one requirement, Required first
+    for name, skill_type, importance in sorted(data.skills, key=lambda s: s[2] != "REQUIRED"):
         mapping = mappings[name][0]
+        if mapping.canonical_id in written:
+            continue
+        if mapping.canonical_id:
+            written.add(mapping.canonical_id)
         conn.execute(insert(role_profile_requirements).values(
             requirement_id=uuid.uuid4(), profile_id=profile_id, skill_id=mapping.canonical_id,
             candidate_skill_id=mapping.candidate_id, standard_name=name, primary_observed_term=name,
@@ -362,19 +385,22 @@ def _write_profile(conn: Connection, vacancy_id: uuid.UUID, data: VacancyInput, 
 
 
 def requirements_of(conn: Connection, vacancy_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
-    """The current (not archived) profile of each vacancy: skills by importance, education, years, certificates."""
+    """The current (not archived) profile of each vacancy: skills by importance, education, years, certificates,
+    and its SSKS domain (``profile_domain_id``)."""
     result = {v: {"required": [], "preferred": [], "skills": [], "education": None, "minimum_years": None,
-                  "certifications": []} for v in vacancy_ids}
+                  "certifications": [], "profile_domain_id": None} for v in vacancy_ids}
     if not vacancy_ids:
         return result
     profiles = conn.execute(
-        select(role_profiles.c.profile_id, role_profiles.c.vacancy_id, role_profiles.c.created_at)
+        select(role_profiles.c.profile_id, role_profiles.c.vacancy_id, role_profiles.c.created_at,
+               role_profiles.c.domain_id)
         .where(role_profiles.c.profile_type == "VACANCY", role_profiles.c.vacancy_id.in_(vacancy_ids),
                role_profiles.c.profile_status != "ARCHIVED")
     ).all()
     current: dict = {}
     for p in sorted(profiles, key=lambda p: p.created_at):
         current[p.vacancy_id] = p.profile_id
+        result[p.vacancy_id]["profile_domain_id"] = p.domain_id
     by_profile = {profile_id: result[vacancy_id] for vacancy_id, profile_id in current.items()}
     if not by_profile:
         return result
@@ -425,6 +451,13 @@ def company_vacancy(conn: Connection, company: Row, vacancy_id: uuid.UUID) -> di
 
 
 def vacancy_dict(row, company, reqs: dict) -> dict:
+    reqs = dict(reqs)
+    profile_domain = reqs.pop("profile_domain_id", None)
+    role_status = "UNMAPPED"
+    if row.role_id:
+        role_status = "VERIFIED"
+    elif row.candidate_role_id:
+        role_status = "CANDIDATE"
     return {
         "vacancy_id": row.vacancy_id, "title": row.job_title, "career_level": row.career_level,
         "employment_type": row.employment_type, "location": row.location, "description": row.description or "",
@@ -433,6 +466,9 @@ def vacancy_dict(row, company, reqs: dict) -> dict:
         "created_at": row.created_at, "updated_at": row.updated_at,
         "company": {"company_id": company.company_id, "name": company.name, "sector": company.sector,
                     "city": company.city, "website": company.website},
+        "role_name": job_role(row.job_title, company.sector, row.role_name), "role_id": row.role_id,
+        "role_status": role_status, "role_picked": row.role_name is not None,
+        "domain_id": row.domain_id or profile_domain,
         **reqs,
     }
 
@@ -669,7 +705,7 @@ def vacancy_proposals(conn: Connection, known: Known, client: SSKSClient | None,
     for r in rows:
         reference = f"job_market.company_vacancies:{r.vacancy_id}"
         where = f"a job post by a verified company on Skillaro ({r.company_name}, {r.sector or 'no sector'})"
-        role = vacancy_role(r.job_title, r.sector)
+        role = job_role(r.job_title, r.sector, r.role_name)
         mapping, match = role_mapping(role, known, client)
         if mapping.status == "UNMAPPED" and match.match_type != NOT_LOOKED_UP.match_type and not is_vague(role):
             proposals.append(Proposal(ROLE, role, reference, f"Job role of {where}; title: {r.job_title}.",
@@ -721,12 +757,13 @@ def refresh_vacancy_profiles(engine: Engine, now: datetime, client: SSKSClient |
             profile_id = current.get(r.vacancy_id)
             if profile_id is None:
                 continue
-            role, _ = role_mapping(vacancy_role(r.job_title, r.sector), known, client)
+            role, _ = role_mapping(job_role(r.job_title, r.sector, r.role_name), known, client)
             skills = reqs[r.vacancy_id]["skills"]
             mappings = skill_mappings([s["name"] for s in skills], known, client)
             stored = _stored_ids(conn, profile_id)
             new = {name: (m.canonical_id, m.candidate_id) for name, (m, _) in mappings.items()}
-            if stored == ((role.canonical_id, role.candidate_id, vacancy_domain(role, r.sector, client)), new):
+            domain = vacancy_domain(role, r.sector, client, r.domain_id)
+            if stored == ((role.canonical_id, role.candidate_id, domain), new):
                 continue
             conn.execute(update(company_vacancies).where(company_vacancies.c.vacancy_id == r.vacancy_id)
                          .values(role_id=role.canonical_id, candidate_role_id=role.candidate_id))
@@ -737,7 +774,7 @@ def refresh_vacancy_profiles(engine: Engine, now: datetime, client: SSKSClient |
                 description=r.description or "", status=r.status,
                 skills=[(s["name"], s["skill_type"], s["importance"]) for s in skills],
                 education=item["education"], minimum_years=item["minimum_years"],
-                certifications=item["certifications"])
+                certifications=item["certifications"], role_name=r.role_name, domain_id=r.domain_id)
             _write_profile(conn, r.vacancy_id, data, role, r.sector, now, known, client)
             written += 1
     return written

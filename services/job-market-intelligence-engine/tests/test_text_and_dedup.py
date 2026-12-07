@@ -100,6 +100,9 @@ def test_experience_formats():
 def test_salary():
     assert extract_salary("Salary: Negotiable\nApply now") == "Negotiable"
     assert extract_salary("We offer Rs. 150,000 - 200,000 per month") == "Rs. 150,000 - 200,000"
+    assert extract_salary("LKR90,000 per month") == "LKR90,000"
+    # Not the "rs," of "hours," or "years," (147 of the 164 stored salary texts on 6 Dec 2026).
+    assert extract_salary("Flexible working hours, 2 years, and more") is None
 
 
 def test_clean_ad_fills_fields_and_scrubs_text():

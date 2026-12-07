@@ -1,6 +1,7 @@
 """Job roles, skill extraction and the skill profile, using the real config files. No network."""
 
 import json
+import re
 
 import pytest
 import yaml
@@ -83,9 +84,50 @@ def test_taxonomy_file_is_valid():
          "Recruitment / Talent Acquisition"),
         ("Senior Software Engineer", "IT", "Software Engineer / Developer"),
         ("QA Engineer", "IT", "QA / Test Engineer"),
-        ("UI/UX Designer", "IT", "UI/UX / Graphic Designer"),
+        ("UI/UX Designer", "IT", "UI/UX Designer"),
         ("Quality Assurance Executive", "Agriculture", "Food Safety / Quality"),  # not software QA
         ("Management Trainee", "Management", "Management Trainee"),
+        # Titles of ads that had no SSKS role id on 6 Dec 2026 (133 ads in 100 roles).
+        ("Graphic Designer & Video Editor - (Work from Home)", "IT", "Graphic Designer"),
+        ("Video Editor", "IT", "Graphic Designer"),
+        ("Manager - Compensation & Benefits", "HR", "Compensation & Benefits Manager"),
+        ("Manager - People & Culture (Jungle Beach)", "HR", "HR Manager"),
+        ("Executive Officer - Talent Development", "HR", "Training & Development"),
+        ("Digital Marketing Executive", "IT", "Marketing / Digital Marketing Executive"),
+        ("SEO Executive", "Management", "Marketing / Digital Marketing Executive"),
+        ("E - Commerce Assistant", "Management", "Marketing / Digital Marketing Executive"),
+        ("Manager - Growth Marketing, SEO, AEO & GEO", "Management", "Marketing Manager"),
+        ("Sales & Marketing Intern", "Management", "Business Development / Sales Manager"),  # sales first, as before
+        ("Sales Executive -IT Products", "IT", "Business Development / Sales Manager"),
+        ("Consultant - Cyber Security", "IT", "Cyber Security"),
+        ("Assistant Manager / Deputy Manager - IT Risk", "Management", "Cyber Security"),
+        ("Senior Analyst - AML & Fraud Detection", "Management", "Risk & Compliance"),
+        ("Compliance Officer - Head Office", "Management", "Risk & Compliance"),
+        ("Executive - OHS & Compliance", "HR", "HSE / Safety Officer"),
+        ("Safety Manger", "Agriculture", "HSE / Safety Officer"),
+        ("Food Safety Officer", "Agriculture", "Food Safety / Quality"),
+        ("IT Executive", "IT", "IT Support / Technical Support"),
+        ("Technical Support Officer", "IT", "IT Support / Technical Support"),
+        ("System & Network Administrator", "IT", "Network / Systems Administrator"),
+        ("Head of IT", "IT", "IT Manager"),
+        ("Full Stack Developement Intern", "IT", "Software Engineer / Developer"),
+        ("Engineer .NET", "IT", "Software Engineer / Developer"),
+        ("BigCommerce Tech Lead", "IT", "Software Engineer / Developer"),
+        ("NetSuite Quality Engineer", "IT", "QA / Test Engineer"),
+        ("Senior Quality Engineering Lead", "IT", "QA / Test Engineer"),
+        ("Platform & Integration Engineer", "IT", "Integration Engineer"),
+        ("Principal Architect (Microsoft 365)", "IT", "Software Architect"),
+        ("Executive - MIS", "Management", "Data Analyst / Scientist"),
+        ("Financial Analyst", "Management", "Financial Analyst"),
+        ("Financial Controller", "Management", "Finance Manager"),
+        ("Finance Executive", "Management", "Finance / Accounting"),
+        ("Call Centre Executive", "Management", "Customer Service / Contact Centre"),
+        ("ERP Consultant", "Management", "ERP Consultant / Specialist"),
+        ("Demand Planning Intern", "Management", "Supply Chain"),
+        ("Project Officer", "Agriculture", "Project Manager / Coordinator"),
+        ("General Manager", "Agriculture", "General Manager / Director"),
+        ("Hatchery Officer", "Agriculture", "Agriculture / Plantation Officer"),
+        ("Boiler Closed House Manager", "Agriculture", "Agriculture / Plantation Officer"),
     ],
 )
 def test_titles_map_to_roles(title, sector, role):
@@ -113,6 +155,14 @@ def test_unmapped_titles_keep_a_cleaned_title():
     )
     # IT-only roles are not given to ads from other sectors.
     assert TAXONOMY.classify("Software Engineer", ["HR"]).mapped is False
+    # The part of the title that names a job, not only a level.
+    assert TAXONOMY.classify("Senior Executive / Assistant Manager – Group Audit", ["HR"]).role == (
+        "Assistant Manager – Group Audit")
+
+
+def test_every_ssks_role_id_in_the_taxonomy_is_an_ssks_role_id():
+    for role in TAXONOMY.roles:
+        assert role.ssks_role_id is None or re.fullmatch(r"RL-\d{6}", role.ssks_role_id), role.name
     assert TAXONOMY.classify(None, ["HR"]).role == "Unknown title"
 
 
@@ -196,6 +246,24 @@ def test_flags():
     assert NOT_AGRICULTURE not in flags["4"] and NOT_AGRICULTURE not in flags["5"]
 
 
+def test_ads_that_are_not_agriculture_are_not_counted_as_agriculture():
+    """topjobs' Agriculture/Dairy/Environment category also lists jobs such as a call-centre coordinator."""
+    from app.collectors.config import load_agriculture_keywords
+
+    keywords = load_agriculture_keywords()
+    ads = [
+        ad("1", "Call Center Coordinator", BARISTA, sectors=["Agriculture", "Management"]),
+        ad("2", "Deputy General Manager - Agro Fertilizer", BARISTA, sectors=["Agriculture"]),
+        ad("3", "Team Leader", BARISTA.replace("people", "our team"), sectors=["Agriculture"]),  # "team" isn't "tea"
+    ]
+    analysed = analyse(ads, TAXONOMY, LEXICON, keywords)
+    assert [NOT_AGRICULTURE in item.flags for item in analysed] == [True, False, True]
+    assert [item.sectors for item in analysed] == [["Management"], ["Agriculture"], []]
+    profile = build_profile(analysed, [], "2026-12-06T00:00:00+00:00", sectors=["Agriculture", "Management"])
+    assert {s["sector"]: s["ads"] for s in profile["sectors"]} == {"Agriculture": 1, "Management": 1}
+    assert profile["totals"]["ads"] == 3  # still counted overall
+
+
 def test_banner_only_ads_get_no_skills():
     [item] = analyse([ad("1", "HR Executive", "WE ARE HIRING\nHR Executive")], TAXONOMY, LEXICON, [])
     assert item.skills == [] and not item.has_text
@@ -277,3 +345,21 @@ def test_only_active_ads_unless_asked(tmp_path):
     _, json_path = write_profile(storage, ["topjobs"], include_inactive=True)
     history = json.loads(json_path.read_text())
     assert history["totals"]["ads"] == 2 and history["ad_statuses"] == ["active", "expired", "removed"]
+
+
+def test_a_lexicon_skill_takes_its_own_ssks_id_before_its_aliases():
+    """An alias can match another SSKS skill with a lower id (Git's "github" matches GitHub): the skill keeps the
+    id its own name matched, and the aliases' ids follow in the lexicon's order."""
+    from app.database.candidates import verified
+    from app.integrations.ssks import SSKSMatch
+    from app.processing.skills import Skill, _lexicon_ids
+
+    git = Skill("Git", "Tool", re.compile("git"), aliases=("git", "github", "version control"))
+    matches = {"Git": SSKSMatch("exact", "SK-001189"), "git": SSKSMatch("exact", "SK-001189"),
+               "github": SSKSMatch("exact", "SK-000827"), "version control": SSKSMatch("unmatched")}
+    assert _lexicon_ids(git, matches) == ("SK-001189", "SK-000827")
+    assert verified(_lexicon_ids(git, matches)).canonical_id == "SK-001189"
+    # a skill SSKS has no entry for takes its first alias's match
+    bucket = Skill("Docker & Kubernetes", "Technical", re.compile("docker"), aliases=("kubernetes", "docker"))
+    assert _lexicon_ids(bucket, {"docker": SSKSMatch("exact", "SK-001300"),
+                                 "kubernetes": SSKSMatch("exact", "SK-001400")}) == ("SK-001400", "SK-001300")

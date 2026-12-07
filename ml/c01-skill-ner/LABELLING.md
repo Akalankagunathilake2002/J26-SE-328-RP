@@ -49,4 +49,6 @@ Don't label:
 ## Time
 
 Expect about 3–5 minutes per ad (5–8 hours in total). Labelling in several sittings is fine.
-If someone else can label 20 of the same ads separately, we can report how far two people agree.
+If someone else can label 20 of the same ads separately, we can report how far two people agree:
+they import the same `tasks.json` into their own project, label tasks 1–20 without seeing your labels,
+export to `data/topjobs_test/labelled_second.json`, and `src/agreement.py` compares the two.

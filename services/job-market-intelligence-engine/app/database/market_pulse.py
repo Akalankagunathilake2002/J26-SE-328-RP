@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
@@ -43,6 +43,10 @@ def _iso(value: datetime | str | None) -> str | None:
     if value.tzinfo is None:  # SQLite returns naive datetimes; the loader stored UTC
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _day(value: date | str | None) -> str | None:
+    return value.isoformat() if isinstance(value, date) else value
 
 
 def profile_from_database(
@@ -82,7 +86,8 @@ def load_analysed(
         # Only the columns the profile needs: the ad texts are large and not used here.
         ad_rows = conn.execute(
             select(a.site, a.job_id, a.url, a.job_title, a.company, a.experience_level, a.status, a.collected_at,
-                   a.loaded_at, a.role, a.role_mapped, a.seniority, a.flags)
+                   a.loaded_at, a.role, a.role_mapped, a.seniority, a.flags, a.posted_date, a.closing_date,
+                   a.last_seen_at, a.salary_text)
             .where(wanted).order_by(a.site, a.job_id)
         ).mappings().all()
         if not ad_rows:
@@ -111,7 +116,9 @@ def load_analysed(
         ad = JobAd(
             site=row["site"], job_id=row["job_id"], url=row["url"], sectors=sectors.get(key, []),
             job_title=row["job_title"], company=row["company"], experience_level=row["experience_level"],
-            status=row["status"], collected_at=_iso(row["collected_at"]),
+            status=row["status"], collected_at=_iso(row["collected_at"]), posted_date=_day(row["posted_date"]),
+            closing_date=_day(row["closing_date"]), last_seen_at=_iso(row["last_seen_at"]),
+            salary_text=row["salary_text"],
         )
         role = RoleMatch(row["role"] or "", bool(row["role_mapped"]), row["seniority"] or "")
         flags = [flag for flag in (row["flags"] or "").split(",") if flag]

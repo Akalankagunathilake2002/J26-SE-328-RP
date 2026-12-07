@@ -14,7 +14,9 @@ Each sync is the same as scripts/sync.sh: `python -m app.collectors.run --site a
 
 Every hour it also reconciles C01's SSKS candidates (app/processing/ssks_candidates.py), when
 SKILLBRIDGE_DATABASE_URL and SKILLBRIDGE_SSKS_URL are set: names SSKS couldn't take are sent again, SSKS's
-decisions are saved, and profiles whose ids changed are written again.
+decisions are saved, and profiles whose ids changed are written again. And, with SKILLBRIDGE_DATABASE_URL,
+it deletes the CVs of company jobs that closed more than SKILLBRIDGE_CV_RETENTION_DAYS ago
+(app/companies/retention.py).
 
 It runs in Docker rather than as a macOS launchd job because macOS doesn't let background jobs
 read ~/Documents, where the project lives; Docker Desktop already has access to it.
@@ -145,6 +147,28 @@ def reconcile_candidates(settings: Settings) -> bool:
     return True
 
 
+def delete_old_cvs(settings: Settings) -> int | None:
+    """Delete the CVs past the retention limit. Never fatal: None when it couldn't run."""
+    if not settings.database_url or settings.cv_retention_days <= 0:
+        return None
+    try:
+        from sqlalchemy import create_engine
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.companies.retention import delete_expired_cvs
+    except ImportError as exc:
+        log.warning("Old CVs not checked: %s", exc)
+        return None
+    engine = create_engine(settings.database_url, pool_pre_ping=True)
+    try:
+        return delete_expired_cvs(engine, settings.cv_retention_days)
+    except SQLAlchemyError as exc:
+        log.warning("Old CVs not checked (%s); trying again in an hour", type(exc).__name__)
+        return None
+    finally:
+        engine.dispose()
+
+
 def status(storage: Storage, at: time, now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
     slot = latest_slot(now, at)
@@ -188,7 +212,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.info("daily sync at %s Sri Lanka time; checking every hour", f"{at:%H:%M}")
     while True:
         check(storage, at, args.limit)
-        reconcile_candidates(load_settings())
+        settings = load_settings()
+        reconcile_candidates(settings)
+        delete_old_cvs(settings)
         clock.sleep(CHECK_EVERY)
 
 

@@ -254,7 +254,8 @@ def test_every_sync_is_logged(tmp_path, monkeypatch):
 
 
 def test_ads_of_a_site_that_cant_be_checked_expire_after_30_days(tmp_path):
-    """itpro.lk on 5 Dec 2026: robots.txt now disallows its feeds, and its ads have no closing date."""
+    """Ads without a closing date (itpro.lk) on a site that can't be read: on 5 Dec 2026 itpro.lk's
+    robots.txt couldn't be fetched, so the whole site was skipped."""
     storage = Storage(tmp_path)
     sync_day(storage, "2026-10-22T04:00:00+00:00", ["5|", "6|"], None)
     sync_day(storage, "2026-11-20T04:00:00+00:00", ["6|"], None)

@@ -85,11 +85,14 @@ class RobotsPolicy:
         crawl_delay: float | None = None,
         parser: RobotFileParser | None = None,
         user_agent: str = "",
+        unreadable: str | None = None,
     ) -> None:
         self._rules = rules
         self.crawl_delay = crawl_delay
         self._parser = parser
         self._user_agent = user_agent
+        # Why robots.txt couldn't be read (then everything is disallowed); None if it was read.
+        self.unreadable = unreadable
 
     @classmethod
     def from_text(cls, text: str, user_agent: str) -> RobotsPolicy:
@@ -110,8 +113,8 @@ class RobotsPolicy:
         return cls(rules=[])
 
     @classmethod
-    def disallow_all(cls) -> RobotsPolicy:
-        return cls(rules=[Rule(allow=False, pattern="/")])
+    def disallow_all(cls, unreadable: str | None = None) -> RobotsPolicy:
+        return cls(rules=[Rule(allow=False, pattern="/")], unreadable=unreadable)
 
     def allowed(self, url: str) -> bool:
         parts = urlsplit(url)
