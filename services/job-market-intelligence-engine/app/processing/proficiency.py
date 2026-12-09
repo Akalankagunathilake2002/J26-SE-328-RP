@@ -1,17 +1,19 @@
-"""The level of a skill that job ads ask for: BEGINNER, INTERMEDIATE or ADVANCED (agreed with C03, 7 Dec 2026).
+"""The level of a skill that job ads ask for: BEGINNER, INTERMEDIATE or ADVANCED (agreed with C03; aggregation
+corrected after Salma's review, 9 Dec 2026).
 
 1. In one ad (``ProficiencyCues.stated_level``): a level word before the skill, in the same part of the
-   sentence ("Working knowledge of C#", "Strong leadership, communication and problem-solving skills"), at
-   the start of the skill's own words ("Advanced Excel"), or years stated for the skill ("3 years of
-   experience in Java"). The words are in
-   config/proficiency_cues.yaml. When words follow each other ("strong proficiency in"), the first gives the
-   level; of several, the one nearest the skill counts. "No experience in X" states nothing.
+   sentence ("Working knowledge of C#", "Strong leadership, communication and problem-solving skills"), or
+   at the start of the skill's own words ("Advanced Excel"). The words are in config/proficiency_cues.yaml.
+   When words follow each other ("strong proficiency in"), the first gives the level; of several, the one
+   nearest the skill counts. "No experience in X" states nothing. (No longer inferred from years of
+   experience: Salma asked for that to be removed, 9 Dec 2026.)
 2. For one ad and skill (``ad_observation``): the level its mentions state. An ad that states two different
    levels for one skill is ambiguous and counts for neither.
-3. For a role profile (``required_level``): a level needs at least ``min_supporting_ads`` (2) independent
-   ads stating that same level; ads of one company count once, an ad without a company name counts on its
-   own. Conflicting levels are never averaged: the level with the most support wins, a tie leaves it NULL,
-   and so does too little support. Its score is the level's score on the shared scale.
+3. For a role profile (``required_level``): one detection per independent source (ads of one company count
+   once; an ad without a company name counts on its own), across every level. With at least
+   ``min_detections`` (2) qualifying detections in total, the score is their mean on the shared scale, and
+   the level is the one nearest that score; an exact tie goes to the lower level. Fewer than that: both
+   fields stay NULL.
 
 The text is the one the skills were found in (``skill_text``), so the stored positions of the skill mentions
 (job_ad_skills.start_char / end_char) point into it; a mention whose text isn't at its position is skipped.
@@ -20,7 +22,7 @@ The text is the one the skills were found in (``skill_text``), so the stored pos
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,12 +45,6 @@ SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
 NEGATION = re.compile(r"\b(?:no|not|without)\s*$", re.IGNORECASE)
 # Level words that are part of a name, not a level: "G.C.E. Advanced Level", "Advanced Diploma".
 NOT_A_LEVEL = re.compile(r"\badvanced\s+(?:level|diploma|certificate)\b", re.IGNORECASE)
-YEARS = re.compile(
-    r"\b(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b(?:\s+of)?"
-    r"(?:\s+(?:hands-on|practical|proven|relevant|working|industry|professional))*\s+experience\s+"
-    r"(?:in|with|using|of)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -75,10 +71,10 @@ class RequiredLevel:
     """A role profile's level for one skill, and the ads behind it."""
 
     level: str | None
-    score: float | None
-    supporting: tuple[Observation, ...] = ()  # one ad per independent source, of the chosen level only
-    support: dict[str, int] = field(default_factory=dict)  # independent ads per stated level
-    contested: bool = False  # another level also had enough support (a tie leaves the level NULL)
+    score: float | None  # the mean of the qualifying detections' scores (not snapped to the level's own score)
+    supporting: tuple[Observation, ...] = ()  # every qualifying detection (one per independent source)
+    support: dict[str, int] = field(default_factory=dict)  # those detections by stated level, for reporting
+    contested: bool = False  # the mean score was an exact tie between two levels (resolved to the lower one)
 
 
 NO_LEVEL = RequiredLevel(None, None)
@@ -92,15 +88,14 @@ class _Cue:
 
 
 class ProficiencyCues:
-    def __init__(self, scale: dict[str, float], cues: dict[str, Sequence[str]], years: dict[str, int],
-                 min_supporting_ads: int = 2) -> None:
+    def __init__(self, scale: dict[str, float], cues: dict[str, Sequence[str]],
+                 min_detections: int = 2) -> None:
         if set(scale) != set(LEVELS) or set(cues) - set(LEVELS):
             raise ValueError(f"proficiency levels must be {', '.join(LEVELS)}")
         if not all(0 < score <= 1 for score in scale.values()):
             raise ValueError("proficiency scores must be above 0 and at most 1")
         self.scale = {level: float(score) for level, score in scale.items()}
-        self.min_supporting_ads = max(1, int(min_supporting_ads))
-        self.years = years
+        self.min_detections = max(1, int(min_detections))
         self._patterns = [
             (level, re.compile(r"\b(?:" + "|".join(_phrase(p) for p in sorted(phrases, key=len, reverse=True))
                                + r")\b", re.IGNORECASE))
@@ -110,15 +105,7 @@ class ProficiencyCues:
     @classmethod
     def load(cls, path: Path = DEFAULT_CUES) -> ProficiencyCues:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return cls(data["scale"], data.get("cues") or {}, data.get("years") or {},
-                   data.get("min_supporting_ads", 2))
-
-    def years_level(self, years: int) -> str:
-        if years <= self.years.get("BEGINNER", 1):
-            return "BEGINNER"
-        if years <= self.years.get("INTERMEDIATE", 3):
-            return "INTERMEDIATE"
-        return "ADVANCED"
+        return cls(data["scale"], data.get("cues") or {}, data.get("min_detections", 2))
 
     def stated_level(self, text: str, start: int, end: int,
                      other_skills: Iterable[tuple[int, int]] = ()) -> StatedLevel | None:
@@ -146,8 +133,7 @@ class ProficiencyCues:
 
     def _matches(self, clause: str) -> list[_Cue]:
         found = [_Cue(m.start(), m.end(), level) for level, pattern in self._patterns for m in pattern.finditer(clause)]
-        found += [_Cue(m.start(), m.end(), self.years_level(int(m.group(1)))) for m in YEARS.finditer(clause)]
-        # A match inside a longer one ("experience in" inside "3 years of experience in") is part of it.
+        # A match inside a longer one is part of it.
         return sorted((c for c in found
                        if not any(o is not c and o.start <= c.start and c.end <= o.end
                                   and (o.end - o.start) > (c.end - c.start) for o in found)),
@@ -210,16 +196,27 @@ def ad_observation(
 
 
 def required_level(observations: Iterable[Observation], cues: ProficiencyCues) -> RequiredLevel:
-    """A profile's level for one skill from its ads' observations (see the module docs)."""
-    by_level: dict[str, dict[str, Observation]] = defaultdict(dict)
+    """A profile's required level for one skill from its ads' observations (see the module docs; agreed with
+    C03, 9 Dec 2026): one detection per independent source, across every stated level; with at least
+    ``min_detections`` in total, the score is their mean and the level is the nearest to it, a tie going to
+    the lower level; otherwise both fields are NULL."""
+    by_source: dict[str, Observation] = {}
     for obs in sorted(observations, key=lambda o: (o.site, o.job_id)):
-        by_level[obs.level].setdefault(obs.source, obs)
-    support = {level: len(sources) for level, sources in sorted(by_level.items(), key=lambda p: LEVELS.index(p[0]))}
-    enough = sorted((level for level, n in support.items() if n >= cues.min_supporting_ads),
-                    key=lambda level: -support[level])
-    if not enough:
+        by_source.setdefault(obs.source, obs)
+    detections = tuple(by_source.values())
+    support = dict(sorted(Counter(o.level for o in detections).items(), key=lambda p: LEVELS.index(p[0])))
+    if len(detections) < cues.min_detections:
         return RequiredLevel(None, None, (), support, False)
-    if len(enough) > 1 and support[enough[0]] == support[enough[1]]:
-        return RequiredLevel(None, None, (), support, True)
-    level = enough[0]
-    return RequiredLevel(level, cues.scale[level], tuple(by_level[level].values()), support, len(enough) > 1)
+    mean_score = round(sum(cues.scale[o.level] for o in detections) / len(detections), 4)
+    level, contested = _nearest_level(mean_score, cues.scale)
+    return RequiredLevel(level, mean_score, detections, support, contested)
+
+
+def _nearest_level(score: float, scale: dict[str, float]) -> tuple[str, bool]:
+    """The level whose scale score is nearest ``score``, and whether it was an exact tie with the next
+    nearest (resolved to the lower level: among equal distances, the one with the lower scale score).
+    Distances are rounded before comparing, so float noise (0.5 is not quite bit-equidistant between
+    0.3333 and 0.6667) doesn't turn a real tie into a near-miss."""
+    diffs = sorted((round(abs(level_score - score), 6), level_score, level) for level, level_score in scale.items())
+    tied = len(diffs) > 1 and diffs[0][0] == diffs[1][0]
+    return diffs[0][2], tied

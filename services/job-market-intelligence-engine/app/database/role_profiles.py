@@ -16,19 +16,25 @@ Rules (agreed in the contract unless marked "C01 choice"):
   same id are one role (the profile is titled with the name of most of its ads). Roles without an id are not
   published: the contract needs a canonical or candidate role id.
 - domain_id: the SSKS domain of the role (GET /ssks/roles/{id}/domains). For roles SSKS doesn't know yet
-  (candidates), or if SSKS can't say, the domain of the ads' main sector (`ssks_domains` in
-  config/sector_mapping.yaml, C01 choice).
+  (candidates), or if SSKS can't say, the domain of the ads' main sector, but only for the sectors SSKS
+  confirmed have one (`ssks_domains` in config/sector_mapping.yaml, C01 choice; checked with Salma, 9 Dec
+  2026, so for example Agriculture has none yet: C01 never writes a domain SSKS hasn't confirmed, even if
+  a domain row of that name exists in SSKS). The industry sector (IT, HR, Management, Agriculture: C01's own
+  classification) and the SSKS domain are kept separate: a profile's `sector` and `domain_id` columns, never
+  one derived from the other beyond this agreed fallback.
 - Career level from the title's seniority (C01 choice): Trainee / Intern → INTERN, Assistant / Junior →
   JUNIOR, Executive / Officer → MID_LEVEL, Senior / Lead → SENIOR, Manager / Head → LEAD.
 - A skill's demand_weight = demand_frequency = ads asking for it ÷ ads with readable text, for that
   role and level.
-- Required proficiency (agreed with C03, 7 Dec 2026; only with SKILLBRIDGE_REQUIRED_PROFICIENCY on, off by
-  default until C03 has reviewed the evaluation): the level at least 2 independent ads state for the skill
-  (app/processing/proficiency.py), and its score on the shared scale (BEGINNER 0.3333, INTERMEDIATE 0.6667,
-  ADVANCED 1.0); NULL without such support or when two levels tie. The requirement's evidence is then the
-  supporting ads, one per company, each with the sentence that states the level, so their number is the
-  support. Without a level the evidence is the first EVIDENCE_PER_REQUIREMENT ads, each with the sentence
-  around the skill. With the switch off: no levels, and the evidence keeps only the skill's words.
+- Required proficiency (agreed with C03, corrected 9 Dec 2026; only with SKILLBRIDGE_REQUIRED_PROFICIENCY
+  on, off by default until C03 has reviewed the evaluation): one qualifying detection per independent ad
+  (app/processing/proficiency.py; ads of one company count once). With at least 2 detections in total, the
+  score is their mean on the shared scale (BEGINNER 0.3333, INTERMEDIATE 0.6667, ADVANCED 1.0), and the
+  level is the one nearest that score, a tie going to the lower level; fewer detections leave both fields
+  NULL. The requirement's evidence is then every detection that went into the mean, each with the sentence
+  that states its level. Without a level the evidence is the first EVIDENCE_PER_REQUIREMENT ads, each with
+  the sentence around the skill. With the switch off: no levels, and the evidence keeps only the skill's
+  words.
 - Skill ids: the lexicon's own id, or the SSKS match of the skill's name or verified alias (exact or
   alias only), or a candidate SSKS approved; else a candidate waiting for review (CANDIDATE). Nothing:
   UNMAPPED, which C03 never treats as a canonical skill.
@@ -721,11 +727,11 @@ def level_report(profiles: Sequence[Profile], csv_path=None) -> str:
     verified_rows = [r for r in rows if r["mapping_status"] == "VERIFIED"]
     lines.append(f"  VERIFIED requirements (the ones C03 scores) with a level: "
                  f"{share(sum(bool(r['required_level']) for r in verified_rows), len(verified_rows))}")
-    stated_once = sum(1 for r in rows if not r["required_level"] and r["support_by_level"] and not r["contested"])
+    too_few = sum(1 for r in rows if not r["required_level"] and r["support_by_level"])
     lines += [
-        f"  contested (another level also had 2+ ads): {sum(1 for r in with_level if r['contested'])} with a level, "
-        f"{sum(1 for r in rows if r['contested'] and not r['required_level'])} left NULL by a tie",
-        f"  NULL because no level had 2+ independent ads (but some ad stated one): {stated_once}",
+        f"  contested (the mean score was an exact tie between two levels, resolved to the lower one): "
+        f"{sum(1 for r in with_level if r['contested'])} of {len(with_level)} with a level",
+        f"  NULL because fewer than 2 ads stated a level in total: {too_few}",
         f"  ads stating two levels for one skill (counted for neither): {sum(p.ambiguous_ads for p in published)}",
         f"  skill positions that didn't match the ad text (skipped): {mismatched} of {mentions}",
     ]

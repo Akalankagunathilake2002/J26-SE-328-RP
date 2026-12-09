@@ -228,9 +228,13 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
 - One profile per SSKS role (or candidate) and career level: role names with the same id are one profile,
   titled with the name of most of its ads.
 - `domain_id`: the role's domain in SSKS; for roles SSKS doesn't know yet (candidates), or when SSKS can't
-  say, the domain of the ads' main sector (`ssks_domains` in `config/sector_mapping.yaml`: IT → `DOM-IT`,
-  HR → `DOM-HR`, Management → `DOM-BUS`, Agriculture → `DOM-AGR`). Company jobs work the same way, with the
-  company's sector ("Other" has no domain). A new domain is a new version, like any other change.
+  say, the domain of the ads' main sector, for the sectors Salma has confirmed one for (`ssks_domains` in
+  `config/sector_mapping.yaml`: IT → `DOM-IT`, HR → `DOM-HR`, Management → `DOM-BUS`). **Agriculture has no
+  fallback domain** (checked with Salma, 9 Dec 2026): SSKS's domains table does have a `DOM-AGR` row, but
+  with 0 roles under it, so C01 doesn't treat it as representing a real part of SSKS's knowledge yet.
+  Company jobs work the same way, with the company's sector ("Other" has no domain). A new domain is a new
+  version, like any other change. The sector itself (C01's own IT/HR/Management/Agriculture classification)
+  and the SSKS domain stay separate columns; one is never derived from the other beyond this fallback.
 - `demand_weight` = ads asking for the skill ÷ ads with readable text for that role and level.
   Skills get an SSKS id from the lexicon, an exact/alias SSKS match or an approved candidate, else a
   candidate id (CANDIDATE); otherwise they are UNMAPPED. Required proficiency is never invented (see
@@ -263,30 +267,34 @@ Compensation & Benefits", "Executive - Digital Marketing") read job-first. Re-cl
 (read-only preview): ads without an SSKS role id fell from 133 (100 roles) to 89 (56 roles), mostly one-off
 jobs outside the four sectors. The stored ads keep their old role until the next sync or `--reparse`.
 
-### Required proficiency (agreed with C03, 7 Dec 2026)
+### Required proficiency (agreed with C03, 7 Dec 2026; aggregation corrected after her review, 9 Dec 2026)
 
 `role_profile_requirements.required_proficiency_level` and `_score` (the contract already has them) are
 how well the student must know a skill, not how important it is (that's `demand_weight`). They are filled
 only when `SKILLBRIDGE_REQUIRED_PROFICIENCY` is on (compose: `C01_REQUIRED_PROFICIENCY`; **off by default**,
-waiting for Salma's review of the evaluation below), and never invented:
+waiting for Salma's sign-off on the correction below), and never invented:
 
 - A level word before the skill, in the same part of the sentence ("Working knowledge of C#", "Strong
-  leadership, communication and problem-solving skills"), at the start of the skill's own words ("Advanced
-  Excel"), or years stated for the skill ("3 years of experience in Java"); not when it belongs to another
-  skill ("deep **learning**" doesn't give TensorFlow a level) or is part of a name ("G.C.E. **Advanced**
-  Level"). Words and the shared scale are in `config/proficiency_cues.yaml`, agreed with C03: BEGINNER
-  0.3333, INTERMEDIATE 0.6667, ADVANCED 1.0 (equal steps; an assumption, reported as one in the evaluation).
-  Code: `app/processing/proficiency.py`.
-- A requirement's level needs **at least 2 independent ads** stating the *same* level (ads of one company
-  count once; an ad with no company name counts on its own). Conflicting levels are never averaged: the
-  level with the most support wins; a tie, or too little support, leaves both fields NULL (coverage-only
-  scoring in C03, as today). Behavioural and technical skills are both covered, but checked separately
-  (see the evaluation below), because of standard wording like "strong communication skills".
+  leadership, communication and problem-solving skills"), or at the start of the skill's own words
+  ("Advanced Excel"); not when it belongs to another skill ("deep **learning**" doesn't give TensorFlow a
+  level) or is part of a name ("G.C.E. **Advanced** Level"). **Not inferred from years of experience alone**
+  (Salma asked for that to be removed, 9 Dec 2026): "3+ years in Java" states no level by itself, though
+  "experience in/with" is still its own word cue regardless of a year count next to it. Words and the
+  shared scale are in `config/proficiency_cues.yaml`, agreed with C03: BEGINNER 0.3333, INTERMEDIATE
+  0.6667, ADVANCED 1.0 (equal steps; an assumption, reported as one in the evaluation). Code:
+  `app/processing/proficiency.py`.
+- **Aggregation (corrected 9 Dec 2026, replacing the first "most-supported level wins" rule):** one
+  qualifying detection per independent ad (ads of one company count once; an ad with no company name
+  counts on its own), across every stated level, not only a single one. With **at least 2 detections in
+  total**, the score is their mean on the shared scale, and the level is the one nearest that mean; an
+  exact tie between two levels goes to the lower one. Fewer than 2 detections: both fields stay NULL
+  (coverage-only scoring in C03, as today). Behavioural and technical skills are both covered, but checked
+  separately (see the evaluation below), because of standard wording like "strong communication skills".
 - **Evidence, no new tables or columns (Salma's decision):** with a level, `requirement_evidence` keeps one
-  row per supporting ad (one per company), each `text_excerpt` the sentence that states the level; the
-  number of rows is the support. Without a level, the evidence is unchanged: up to 5 ads, each with the
-  sentence around the skill. The level is part of the profile's version fingerprint, so a changed level
-  writes a new version like any other change.
+  row per qualifying detection (one per company), each `text_excerpt` the sentence that states its level;
+  their number is the support behind the mean. Without a level, the evidence is unchanged: up to 5 ads,
+  each with the sentence around the skill. The level is part of the profile's version fingerprint, so a
+  changed level writes a new version like any other change.
 - Company jobs: not yet; a level picker in the job form is a later step (optional for the company).
 
 **Read-only preview** (writes nothing, not even to the SSKS cache): `python -m app.database.role_profiles
@@ -294,12 +302,19 @@ waiting for Salma's review of the evaluation below), and never invented:
 the support by level and the supporting ads' sentences.
 
 Run against the real data on Neon on 9 Dec 2026 (without a live SSKS; role and skill ids are therefore
-mostly candidate/UNMAPPED in this run, which doesn't affect the level counts): 43 profiles would be
-PUBLISHED, 1,369 requirements. 212 (15%) get a level, 26% of demand weight; TECHNICAL 13%, BEHAVIOURAL 19%.
-By level: BEGINNER 20, INTERMEDIATE 72, ADVANCED 120. 480 requirements had an ad state a level but not with
-2 independent ads; 22 were contested (two levels each with 2+ ads: 17 still got the one with more support,
-5 were left NULL by a tie); 62 ads stated two levels for one skill in the same ad (counted for neither).
-Spot-checked samples of the detected levels against their ad sentences all looked right.
+mostly candidate/UNMAPPED in this run, which doesn't affect the level counts): 51 profiles would be
+PUBLISHED, 1,610 requirements. 375 (23%) get a level, 38% of demand weight; TECHNICAL 21%, BEHAVIOURAL
+27%. By level: BEGINNER 46, INTERMEDIATE 138, ADVANCED 191. 463 requirements had fewer than 2 ads state a
+level in total; 25 of the 375 were contested (the mean was an exact tie between two levels, resolved to the
+lower one); 86 ads stated two levels for one skill in the same ad (counted for neither). Spot-checked
+samples (including contested ones) against their ad sentences; the arithmetic and the sentences both
+checked out.
+
+**Domains, checked with Salma at the same time (9 Dec 2026):** Agriculture no longer has a fallback SSKS
+domain (see [Role profiles](#role-profiles-for-c03-the-readiness-engine) above); only `DOM-IT`, `DOM-HR`
+and `DOM-BUS` are used. 25 stored `role_profiles` rows on Neon still carry the old `DOM-AGR` fallback value
+from before this fix; they'll get no domain (not a new one) on their next publish. No sector of ours needs
+a domain SSKS hasn't confirmed, beyond that.
 
 **Still open before the switch goes on:** label the extraction's accuracy on the 100-ad NER test set (as
 agreed with Salma), separately for technical and behavioural skills; then share the evaluation and this

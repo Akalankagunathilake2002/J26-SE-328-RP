@@ -1,16 +1,18 @@
 # The level of a skill that a job ad asks for (app/processing/proficiency.py).
 #
-# Agreed with C03 (Salma, 7 Dec 2026). C01, C02 and C03 use the same three levels and scores. The
-# steps are equal; that is an assumption, and the evaluation reports it as one.
+# Agreed with C03 (Salma, 7 Dec 2026, aggregation corrected 9 Dec 2026). C01, C02 and C03 use the same
+# three levels and scores. The steps are equal; that is an assumption, and the evaluation reports it as one.
 scale:
   BEGINNER: 0.3333
   INTERMEDIATE: 0.6667
   ADVANCED: 1.0
 
-# A role profile gets a level for a skill only when at least this many independent ads (different
-# companies; an ad without a company name counts on its own) state the same level. Otherwise the
-# level stays NULL, and C03 scores the skill by coverage only.
-min_supporting_ads: 2
+# A role profile needs at least this many qualifying detections in total (independent ads: different
+# companies count once; an ad without a company name counts on its own) before it gets a level for a skill.
+# With enough, the score is the mean of those detections' scores, and the level is the one nearest that
+# score; an exact tie between two levels goes to the lower one. Fewer detections: both fields stay NULL,
+# and C03 scores the skill by coverage only.
+min_detections: 2
 
 # Words that state a level. They count only when they come before the skill, in the same part of the
 # sentence: "Strong leadership, communication and problem-solving skills" gives all three skills
@@ -67,9 +69,3 @@ cues:
     - willingness to learn
     - beginner
     - introductory
-
-# "3 years of experience in Java": years stated for the skill itself. Up to this many years is
-# BEGINNER, up to the next INTERMEDIATE, more is ADVANCED. A range ("2-3 years") counts its lower end.
-years:
-  BEGINNER: 1
-  INTERMEDIATE: 3

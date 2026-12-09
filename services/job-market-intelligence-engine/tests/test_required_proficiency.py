@@ -82,19 +82,24 @@ def test_off_by_default_nothing_changes(engine):
     assert [job for job, _ in evidence["Microsoft Excel"]] == ["1", "2", "3", "4"]
 
 
-def test_levels_need_two_independent_ads_stating_the_same_level(engine):
+def test_levels_are_the_mean_of_every_independent_detection(engine):
+    """Agreed with C03 (Salma), corrected 9 Dec 2026: every independent ad counts (not only those stating
+    the same level), the score is their mean, and the level is the one nearest that mean."""
     result = publish_role_profiles(engine, ["topjobs"], now=NOW, levels=True)
     levels, evidence = requirements(engine)
 
-    # Excel: INTERMEDIATE from Alpha (ads 1 and 4: one source) and Beta; ADVANCED from Gamma only.
-    assert levels["Microsoft Excel"] == ("INTERMEDIATE", 0.6667)
-    assert [job for job, _ in evidence["Microsoft Excel"]] == ["1", "2"]
+    # Excel: Alpha (ads 1 and 4: one source) and Beta say INTERMEDIATE, Gamma says ADVANCED.
+    # Mean of (0.6667, 0.6667, 1.0) = 0.7778, nearest INTERMEDIATE (not plain majority's 0.6667).
+    assert levels["Microsoft Excel"] == ("INTERMEDIATE", 0.7778)
+    assert [job for job, _ in evidence["Microsoft Excel"]] == ["1", "2", "3"]  # every detection, not a subset
     assert evidence["Microsoft Excel"][0][1].startswith("Working knowledge of MS Excel is required")
-    # Communication: ADVANCED from Alpha and Gamma; INTERMEDIATE from Beta only.
-    assert levels["Communication"] == ("ADVANCED", 1.0)
-    assert [job for job, _ in evidence["Communication"]] == ["1", "3"]
+    # Communication: Alpha and Gamma say ADVANCED, Beta says INTERMEDIATE.
+    # Mean of (1.0, 0.6667, 1.0) = 0.8889, nearest ADVANCED.
+    assert levels["Communication"] == ("ADVANCED", 0.8889)
+    assert [job for job, _ in evidence["Communication"]] == ["1", "2", "3"]
     assert evidence["Communication"][0][1].startswith("Excellent communication skills are expected")
-    # Payroll: one ad only → NULL; the evidence keeps the sentence around the skill.
+    # Payroll: one ad only → below the minimum of 2 detections → NULL; the evidence keeps the sentence
+    # around the skill, as it does for any requirement with no level.
     payroll = next(name for name in levels if "ayroll" in name)
     assert levels[payroll] == (None, None)
     assert evidence[payroll] == [("1", "Experience with payroll processing for a small group of people is "
@@ -127,5 +132,7 @@ def test_the_preview_writes_nothing(engine, tmp_path):
     assert lines[0].startswith("role,career_level,status,skill,")
     excel = next(line for line in lines if line.split(",")[3] == "Microsoft Excel")
     assert "INTERMEDIATE" in excel
-    assert "topjobs:1 topjobs:2" in excel
+    assert "0.7778" in excel
+    assert "topjobs:1 topjobs:2 topjobs:3" in excel  # every detection, not only the INTERMEDIATE ones
+    assert "INTERMEDIATE:2" in excel
     assert "ADVANCED:1" in excel
