@@ -141,6 +141,7 @@ docker compose --profile job-market-sync stop job-market-sync           # switch
 | `SKILLBRIDGE_SSKS_SERVICE_KEY` | SSKS's internal service key (its `INTERNAL_SERVICE_KEY`), sent as `X-Internal-Service-Key`. SSKS refuses services without it (401), so skills then get no SSKS IDs. In Docker it comes from `SSKS_INTERNAL_SERVICE_KEY` in `infrastructure/.env` (any random value of 32+ characters; the Neon override gives the same value to SSKS and C01). |
 | `SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES` | `true` (default) or `false`: whether C01 proposes the skills and roles SSKS doesn't know as candidates (see [SSKS candidates](#ssks-candidates)). In Docker: `C01_SSKS_SUBMIT_CANDIDATES` in `infrastructure/.env`. |
 | `SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS` | a skill or role from the ads is proposed once it is in this many ads of the last 90 days (default 2) |
+| `SKILLBRIDGE_REQUIRED_PROFICIENCY` | `true` or `false` (default): whether role profiles get required proficiency levels (see [Required proficiency](#required-proficiency-agreed-with-c03-7-dec-2026)). In Docker: `C01_REQUIRED_PROFICIENCY` in `infrastructure/.env`. |
 
 - With SSKS, every skill mention is normalized (`POST /ssks/normalize/skills`, cached in
   `processed/ssks_cache.json`) and stored with its raw text, SSKS ID and match type (exact, alias,
@@ -232,7 +233,8 @@ tables C03 reads (`Skillaro_DB_Contract_v2`): `role_profiles`, `role_profile_req
   company's sector ("Other" has no domain). A new domain is a new version, like any other change.
 - `demand_weight` = ads asking for the skill ÷ ads with readable text for that role and level.
   Skills get an SSKS id from the lexicon, an exact/alias SSKS match or an approved candidate, else a
-  candidate id (CANDIDATE); otherwise they are UNMAPPED. Proficiency is never invented.
+  candidate id (CANDIDATE); otherwise they are UNMAPPED. Required proficiency is never invented (see
+  "Required proficiency" below): without enough support it is left NULL.
 - When SSKS approves a candidate, the next publish writes a new version with the canonical id; the
   profiles written under a role's candidate id are archived.
 - Degrees go to education (`SLQF_1`…`SLQF_12`), professional qualifications and licences to
@@ -260,6 +262,48 @@ Customer Service, ERP), wider patterns for existing ones, and titles written lev
 Compensation & Benefits", "Executive - Digital Marketing") read job-first. Re-classifying the stored ads
 (read-only preview): ads without an SSKS role id fell from 133 (100 roles) to 89 (56 roles), mostly one-off
 jobs outside the four sectors. The stored ads keep their old role until the next sync or `--reparse`.
+
+### Required proficiency (agreed with C03, 7 Dec 2026)
+
+`role_profile_requirements.required_proficiency_level` and `_score` (the contract already has them) are
+how well the student must know a skill, not how important it is (that's `demand_weight`). They are filled
+only when `SKILLBRIDGE_REQUIRED_PROFICIENCY` is on (compose: `C01_REQUIRED_PROFICIENCY`; **off by default**,
+waiting for Salma's review of the evaluation below), and never invented:
+
+- A level word before the skill, in the same part of the sentence ("Working knowledge of C#", "Strong
+  leadership, communication and problem-solving skills"), at the start of the skill's own words ("Advanced
+  Excel"), or years stated for the skill ("3 years of experience in Java"); not when it belongs to another
+  skill ("deep **learning**" doesn't give TensorFlow a level) or is part of a name ("G.C.E. **Advanced**
+  Level"). Words and the shared scale are in `config/proficiency_cues.yaml`, agreed with C03: BEGINNER
+  0.3333, INTERMEDIATE 0.6667, ADVANCED 1.0 (equal steps; an assumption, reported as one in the evaluation).
+  Code: `app/processing/proficiency.py`.
+- A requirement's level needs **at least 2 independent ads** stating the *same* level (ads of one company
+  count once; an ad with no company name counts on its own). Conflicting levels are never averaged: the
+  level with the most support wins; a tie, or too little support, leaves both fields NULL (coverage-only
+  scoring in C03, as today). Behavioural and technical skills are both covered, but checked separately
+  (see the evaluation below), because of standard wording like "strong communication skills".
+- **Evidence, no new tables or columns (Salma's decision):** with a level, `requirement_evidence` keeps one
+  row per supporting ad (one per company), each `text_excerpt` the sentence that states the level; the
+  number of rows is the support. Without a level, the evidence is unchanged: up to 5 ads, each with the
+  sentence around the skill. The level is part of the profile's version fingerprint, so a changed level
+  writes a new version like any other change.
+- Company jobs: not yet; a level picker in the job form is a later step (optional for the company).
+
+**Read-only preview** (writes nothing, not even to the SSKS cache): `python -m app.database.role_profiles
+--preview-levels [--out file.csv]`. One row per requirement of every profile that would be PUBLISHED, with
+the support by level and the supporting ads' sentences.
+
+Run against the real data on Neon on 9 Dec 2026 (without a live SSKS; role and skill ids are therefore
+mostly candidate/UNMAPPED in this run, which doesn't affect the level counts): 43 profiles would be
+PUBLISHED, 1,369 requirements. 212 (15%) get a level, 26% of demand weight; TECHNICAL 13%, BEHAVIOURAL 19%.
+By level: BEGINNER 20, INTERMEDIATE 72, ADVANCED 120. 480 requirements had an ad state a level but not with
+2 independent ads; 22 were contested (two levels each with 2+ ads: 17 still got the one with more support,
+5 were left NULL by a tie); 62 ads stated two levels for one skill in the same ad (counted for neither).
+Spot-checked samples of the detected levels against their ad sentences all looked right.
+
+**Still open before the switch goes on:** label the extraction's accuracy on the 100-ad NER test set (as
+agreed with Salma), separately for technical and behavioural skills; then share the evaluation and this
+preview with her for the final review before publishing real levels.
 
 ## Database (PostgreSQL)
 
@@ -420,6 +464,9 @@ skill mentions. The daily sync adds up to 25 new ads per category a day. Role pr
 
 ### Still to do
 
+- **Required proficiency levels:** label the extraction's accuracy on the 100-ad test set (technical and
+  behavioural skills separately), then share it and the read-only preview with Salma before turning
+  `SKILLBRIDGE_REQUIRED_PROFICIENCY` on; add a level picker to the company job form.
 - **NER evaluation on topjobs:** the 100 test ads were drawn on 6 Dec 2026
   (`ml/c01-skill-ner/data/topjobs_test/`); label them by hand (`LABELLING.md`) and run the evaluation:
   lexicon vs spaCy vs JobBERT on Sri Lankan ads. Then decide the extractor.

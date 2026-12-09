@@ -51,6 +51,7 @@ class Settings:
     database_url: str | None = None
     auth_url: str | None = None
     cv_retention_days: int = 180  # CVs of company jobs closed longer ago are deleted (0: kept)
+    required_proficiency: bool = False  # role profiles get required proficiency levels (C03 review first)
 
 
 def load_settings(env: Mapping[str, str] | None = None, env_file: Path = DEFAULT_ENV_FILE) -> Settings:
@@ -74,6 +75,8 @@ def load_settings(env: Mapping[str, str] | None = None, env_file: Path = DEFAULT
         database_url=values.get("SKILLBRIDGE_DATABASE_URL") or None,
         auth_url=(values.get("SKILLBRIDGE_AUTH_URL") or "").rstrip("/") or None,
         cv_retention_days=_whole(values.get("SKILLBRIDGE_CV_RETENTION_DAYS"), 180, "SKILLBRIDGE_CV_RETENTION_DAYS"),
+        required_proficiency=_flag(values.get("SKILLBRIDGE_REQUIRED_PROFICIENCY"), False,
+                                   "SKILLBRIDGE_REQUIRED_PROFICIENCY"),
     )
 
 

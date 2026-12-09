@@ -21,7 +21,14 @@ Rules (agreed in the contract unless marked "C01 choice"):
 - Career level from the title's seniority (C01 choice): Trainee / Intern → INTERN, Assistant / Junior →
   JUNIOR, Executive / Officer → MID_LEVEL, Senior / Lead → SENIOR, Manager / Head → LEAD.
 - A skill's demand_weight = demand_frequency = ads asking for it ÷ ads with readable text, for that
-  role and level. Required proficiency stays NULL: the ads don't state it reliably.
+  role and level.
+- Required proficiency (agreed with C03, 7 Dec 2026; only with SKILLBRIDGE_REQUIRED_PROFICIENCY on, off by
+  default until C03 has reviewed the evaluation): the level at least 2 independent ads state for the skill
+  (app/processing/proficiency.py), and its score on the shared scale (BEGINNER 0.3333, INTERMEDIATE 0.6667,
+  ADVANCED 1.0); NULL without such support or when two levels tie. The requirement's evidence is then the
+  supporting ads, one per company, each with the sentence that states the level, so their number is the
+  support. Without a level the evidence is the first EVIDENCE_PER_REQUIREMENT ads, each with the sentence
+  around the skill. With the switch off: no levels, and the evidence keeps only the skill's words.
 - Skill ids: the lexicon's own id, or the SSKS match of the skill's name or verified alias (exact or
   alias only), or a candidate SSKS approved; else a candidate waiting for review (CANDIDATE). Nothing:
   UNMAPPED, which C03 never treats as a canonical skill.
@@ -55,12 +62,15 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from functools import cached_property
+from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import select, tuple_, update
 from sqlalchemy.engine import Connection, Engine
 
 from app.collectors.base import utc_now
 from app.collectors.config import load_sector_domains, load_settings, load_sites
+from app.collectors.models import JobAd
 from app.database.candidates import ROLE, SKILL, UNMAPPED, Known, Mapping, resolve, verified
 from app.database.contract import (
     metadata,
@@ -72,10 +82,20 @@ from app.database.contract import (
     role_profiles,
 )
 from app.database.market_pulse import load_analysed
+from app.database.schema import job_ads
 from app.integrations.ssks import SSKSClient, SSKSMatch, normalize_key
 from app.integrations.ssks import PENDING as NOT_LOOKED_UP
+from app.processing.proficiency import (
+    NO_LEVEL,
+    Observation,
+    ProficiencyCues,
+    RequiredLevel,
+    ad_observation,
+    excerpt,
+    required_level,
+)
 from app.processing.roles import RoleTaxonomy, base_role
-from app.processing.skills import VERIFIED_CATEGORY, AnalysedAd, SkillLexicon, _lexicon_ids
+from app.processing.skills import VERIFIED_CATEGORY, AnalysedAd, SkillLexicon, _lexicon_ids, skill_text
 from app.processing.ssks_candidates import role_proposals, skill_proposals, submit_proposals
 
 log = logging.getLogger(__name__)
@@ -119,6 +139,7 @@ class PublishResult:
     unmapped_roles: Counter = field(default_factory=Counter)  # role → ads, roles without an SSKS id
     skills_without_id: int = 0  # requirements written as UNMAPPED
     skills_as_candidates: int = 0  # requirements written with an SSKS candidate id
+    with_level: int = 0  # requirements written with a required proficiency level
     candidate_roles: int = 0  # new versions written under an SSKS candidate role id
     without_domain: int = 0  # new versions written without a domain_id
     retired_published: int = 0  # PUBLISHED profiles archived: their role and level has too few ads in the window
@@ -136,6 +157,8 @@ class Profile:
     skill_map: dict[str, Mapping]  # skill name → its SSKS id or candidate id
     replaces: tuple[uuid.UUID, ...] = ()  # approved candidate ids of the role's names: profiles under them are archived
     domain_id: str | None = None  # SSKS domain (DOM-…)
+    cues: ProficiencyCues | None = None  # set (with texts): required proficiency levels are worked out
+    texts: dict[tuple[str, str], str] | None = None  # (site, job_id) → the text its skills were found in
 
     @property
     def role_id(self) -> str | None:
@@ -154,12 +177,19 @@ class Profile:
         sectors = Counter(s for item in self.items for s in item.ad.sectors)
         return sectors.most_common(1)[0][0] if sectors else None
 
-    def requirements(self) -> list[dict]:
+    @cached_property
+    def _tally(self) -> dict:
+        """Per skill: ads asking for it, its words, evidence ads, category and the ads' stated levels."""
         counts: Counter = Counter()
         terms: dict[str, Counter] = defaultdict(Counter)
         ads: dict[str, list] = defaultdict(list)
         categories: dict[str, str] = {}
+        observed: dict[str, list[Observation]] = defaultdict(list)
+        ambiguous = 0
+        levels_on = self.cues is not None and self.texts is not None
         for item in self.with_text:
+            site, job_id = item.ad.site, item.ad.job_id
+            text = self.texts.get((site, job_id)) if levels_on else None
             for skill in item.skills:
                 if skill.category == QUALIFICATION:
                     continue
@@ -168,12 +198,45 @@ class Profile:
                 found = [f for f in item.found if (f.lexicon_skill or f.ssks.preferred_name) == skill.name]
                 for f in found:
                     terms[skill.name][f.text] += 1
-                ads[skill.name].append((item.ad.site, item.ad.job_id, found[0].text if found else None))
+                shown = found[0].text if found else None
+                if text and found:
+                    own = {(f.start, f.end) for f in found}
+                    others = [(f.start, f.end) for f in item.found if (f.start, f.end) not in own]
+                    obs, unclear = ad_observation(self.cues, text, [(f.text, f.start, f.end) for f in found],
+                                                  site, job_id, item.ad.company, others)
+                    ambiguous += unclear
+                    if obs is not None:
+                        observed[skill.name].append(obs)
+                    if text[found[0].start:found[0].end].lower() == found[0].text.lower():
+                        shown = excerpt(text, found[0].start, found[0].end)
+                ads[skill.name].append((site, job_id, shown))
+        return {"counts": counts, "terms": terms, "ads": ads, "categories": categories,
+                "observed": observed, "ambiguous": ambiguous}
+
+    @cached_property
+    def required_levels(self) -> dict[str, RequiredLevel]:
+        """Each skill's required proficiency (NO_LEVEL unless the levels are worked out)."""
+        tally = self._tally
+        if self.cues is None or self.texts is None:
+            return {name: NO_LEVEL for name in tally["counts"]}
+        return {name: required_level(tally["observed"].get(name, ()), self.cues) for name in tally["counts"]}
+
+    @property
+    def ambiguous_ads(self) -> int:
+        """Ads that state two different levels for one skill (they count for neither)."""
+        return self._tally["ambiguous"]
+
+    def requirements(self) -> list[dict]:
+        tally = self._tally
+        counts, terms, ads, categories = tally["counts"], tally["terms"], tally["ads"], tally["categories"]
         n = len(self.with_text)
         rows = []
         for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
             mapping = self.skill_map.get(name, UNMAPPED)
             share = round(count / n, 4)
+            level = self.required_levels[name]
+            evidence = ([(o.site, o.job_id, o.excerpt) for o in level.supporting] if level.level
+                        else ads[name][:EVIDENCE_PER_REQUIREMENT])
             rows.append({
                 "standard_name": name,
                 "skill_id": mapping.canonical_id,
@@ -185,7 +248,9 @@ class Profile:
                 "demand_frequency": share,
                 "demand_weight": share,
                 "job_ads_containing_skill": count,
-                "evidence": ads[name][:EVIDENCE_PER_REQUIREMENT],
+                "required_proficiency_level": level.level,
+                "required_proficiency_score": level.score,
+                "evidence": evidence,
             })
         return rows
 
@@ -213,8 +278,8 @@ class Profile:
 
     def fingerprint(self) -> tuple:
         """What makes two versions the same: the counts and the requirements."""
-        reqs = tuple((r["standard_name"], r["job_ads_containing_skill"], r["skill_id"], r["candidate_skill_id"])
-                     for r in self.requirements())
+        reqs = tuple((r["standard_name"], r["job_ads_containing_skill"], r["skill_id"], r["candidate_skill_id"],
+                      r["required_proficiency_level"]) for r in self.requirements())
         education, certifications = self.qualifications()
         return (len(self.items), len(self.with_text), reqs,
                 tuple(sorted((e["qualification_level"], e["job_ads_count"]) for e in education)),
@@ -274,9 +339,11 @@ def build_profiles(
     role_matches: dict[str, SSKSMatch] | None = None, known: Known | None = None,
     role_domains: dict[str, str | None] | None = None, sector_domains: dict[str, str] | None = None,
     mappings: dict[str, Mapping] | None = None,
+    cues: ProficiencyCues | None = None, texts: dict[tuple[str, str], str] | None = None,
 ) -> tuple[list[Profile], Counter]:
     """One profile per (SSKS role id or candidate id, career level): role names with the same id are one role.
-    Also the ads of roles without one. ``role_domains``: SSKS role id → domain (SSKSClient.role_domains)."""
+    Also the ads of roles without one. ``role_domains``: SSKS role id → domain (SSKSClient.role_domains).
+    ``cues`` and ``texts`` (load_skill_texts): work out each skill's required proficiency."""
     known = known or Known(available=False)
     role_domains = role_domains or {}
     sector_domains = load_sector_domains() if sector_domains is None else sector_domains
@@ -304,7 +371,7 @@ def build_profiles(
         replaces = tuple(dict.fromkeys(
             c for name in sorted(names[key]) if (c := known.approved_candidate(ROLE, name)) is not None
         )) if mapping.status == "VERIFIED" else ()
-        profile = Profile(role, mapping, key[2], items, version, skill_map, replaces)
+        profile = Profile(role, mapping, key[2], items, version, skill_map, replaces, cues=cues, texts=texts)
         profile.domain_id = domain_of(mapping.canonical_id, profile.sector, role_domains, sector_domains)
         profiles.append(profile)
     return profiles, unmapped
@@ -384,10 +451,10 @@ def _insert(conn: Connection, profile: Profile, version: str, status: str, now: 
         requirement_id = uuid.uuid4()
         evidence = req.pop("evidence")
         conn.execute(role_profile_requirements.insert().values(
-            requirement_id=requirement_id, profile_id=profile_id, importance=None,
-            required_proficiency_level=None, required_proficiency_score=None, **req,
+            requirement_id=requirement_id, profile_id=profile_id, importance=None, **req,
         ))
         result.requirements += 1
+        result.with_level += req["required_proficiency_level"] is not None
         result.skills_without_id += req["mapping_status"] == "UNMAPPED"
         result.skills_as_candidates += req["mapping_status"] == "CANDIDATE"
         if evidence:
@@ -415,9 +482,10 @@ def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
                             role_profiles.c.domain_id)
                      .where(role_profiles.c.profile_id == profile_id)).one()
     r = role_profile_requirements.c
-    reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id, r.candidate_skill_id)
+    reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id, r.candidate_skill_id,
+                               r.required_proficiency_level)
                         .where(r.profile_id == profile_id)).all()
-    reqs = tuple(sorted(((n, c, s, k) for n, c, s, k in reqs), key=lambda x: (-x[1], x[0])))
+    reqs = tuple(sorted((tuple(row) for row in reqs), key=lambda x: (-x[1], x[0])))
     e = role_profile_education.c
     education = tuple(sorted(conn.execute(select(e.qualification_level, e.job_ads_count)
                                           .where(e.profile_id == profile_id)).all()))
@@ -481,11 +549,31 @@ class Inputs:
     lexicon_matches: dict[str, SSKSMatch]
     groups: dict[str, list[AnalysedAd]]  # role → its ads
     role_matches: dict[str, SSKSMatch]
+    texts: dict[tuple[str, str], str] | None = None  # the ads' texts (load_skill_texts), for required levels
+
+
+def load_skill_texts(engine: Engine, analysed: Sequence[AnalysedAd]) -> dict[tuple[str, str], str]:
+    """The text each ad's skills were found in (``skill_text``), rebuilt from the stored ad: the positions in
+    job_ad_skills point into it. Read only for the ads of the window."""
+    keys = sorted({(item.ad.site, item.ad.job_id) for item in analysed if item.has_text})
+    a = job_ads.c
+    texts = {}
+    with engine.connect() as conn:
+        for i in range(0, len(keys), 500):
+            rows = conn.execute(
+                select(a.site, a.job_id, a.company, a.description_text, a.requirements_text)
+                .where(tuple_(a.site, a.job_id).in_(keys[i:i + 500]))
+            ).mappings()
+            for row in rows:
+                ad = JobAd(site=row["site"], job_id=row["job_id"], url="", company=row["company"],
+                           description_text=row["description_text"], requirements_text=row["requirements_text"])
+                texts[(row["site"], row["job_id"])] = skill_text(ad)
+    return texts
 
 
 def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None, lexicon: SkillLexicon,
-                now: datetime | None = None) -> Inputs | None:
-    """The ads seen in the WINDOW_DAYS before ``now`` (default: now)."""
+                now: datetime | None = None, with_texts: bool = False) -> Inputs | None:
+    """The ads seen in the WINDOW_DAYS before ``now`` (default: now); ``with_texts``: their texts too."""
     since = (now or datetime.now(timezone.utc)) - timedelta(days=WINDOW_DAYS)
     loaded = load_analysed(engine, sites, False, lexicon, seen_since=since)
     if loaded is None:
@@ -495,7 +583,8 @@ def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None,
     lexicon_ids, lexicon_matches = lexicon_links(lexicon, client)
     groups = role_groups(analysed)
     role_matches = client.lookup_roles(list(groups)) if client else {}
-    return Inputs(analysed, newest[:10], lexicon_ids, lexicon_matches, groups, role_matches)
+    texts = load_skill_texts(engine, analysed) if with_texts else None
+    return Inputs(analysed, newest[:10], lexicon_ids, lexicon_matches, groups, role_matches, texts)
 
 
 def ad_proposals(inputs: Inputs, taxonomy: RoleTaxonomy, lexicon: SkillLexicon, known: Known, min_ads: int) -> list:
@@ -516,19 +605,22 @@ def publish_role_profiles(
     client: SSKSClient | None = None,
     submit: bool | None = None,
     min_ads: int | None = None,
+    levels: bool | None = None,
 ) -> PublishResult:
     """Publish the role profiles. With SSKS (``ssks_url`` or ``client``), roles are looked up in SSKS and the
     skills and roles it doesn't know are proposed first (``submit``, default SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES;
-    ``min_ads``, default SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS)."""
+    ``min_ads``, default SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS). ``levels``: work out required proficiency levels
+    (default SKILLBRIDGE_REQUIRED_PROFICIENCY, off)."""
     settings = load_settings()
     submit = settings.ssks_submit_candidates if submit is None else submit
+    levels = settings.required_proficiency if levels is None else levels
     min_ads = min_ads or settings.ssks_candidate_min_ads
     lexicon = lexicon or SkillLexicon.load()
     taxonomy = taxonomy or RoleTaxonomy.load()
     now = now or datetime.now(timezone.utc)
     if client is None and ssks_url:
         client = SSKSClient(ssks_url, cache_path=(cache_dir / "ssks_cache.json") if cache_dir else None)
-    inputs = read_inputs(engine, sites, client, lexicon, now)
+    inputs = read_inputs(engine, sites, client, lexicon, now, with_texts=levels)
     if inputs is None:
         return PublishResult()
     known = Known.load_from(engine)
@@ -541,7 +633,8 @@ def publish_role_profiles(
     role_ids = sorted({m.canonical_id for m in mappings.values() if m.canonical_id})
     domains = client.role_domains(role_ids) if client is not None else {}
     profiles, unmapped = build_profiles(inputs.analysed, taxonomy, inputs.version, inputs.lexicon_ids,
-                                        inputs.role_matches, known, domains, mappings=mappings)
+                                        inputs.role_matches, known, domains, mappings=mappings,
+                                        cues=ProficiencyCues.load() if levels else None, texts=inputs.texts)
     # Without SSKS's answer for every role name, some roles have no id in this run only: retire nothing.
     complete = (client is not None and known.available
                 and all(match.match_type != NOT_LOOKED_UP.match_type for match in inputs.role_matches.values()))
@@ -553,6 +646,92 @@ def publish_role_profiles(
     return result
 
 
+def preview_levels(engine: Engine, sites: Sequence[str], client: SSKSClient | None,
+                   lexicon: SkillLexicon | None = None, taxonomy: RoleTaxonomy | None = None,
+                   now: datetime | None = None) -> list[Profile]:
+    """Read only: the profiles a publish with required proficiency levels would build. Nothing is written:
+    no profiles, no SSKS candidates (pass a client without a cache path to leave the SSKS cache alone)."""
+    lexicon = lexicon or SkillLexicon.load()
+    taxonomy = taxonomy or RoleTaxonomy.load()
+    inputs = read_inputs(engine, sites, client, lexicon, now, with_texts=True)
+    if inputs is None:
+        return []
+    known = Known.load_from(engine)
+    mappings = role_mappings(inputs.groups, taxonomy, inputs.role_matches, known)
+    role_ids = sorted({m.canonical_id for m in mappings.values() if m.canonical_id})
+    domains = client.role_domains(role_ids) if client is not None else {}
+    profiles, _ = build_profiles(inputs.analysed, taxonomy, inputs.version, inputs.lexicon_ids, inputs.role_matches,
+                                 known, domains, mappings=mappings, cues=ProficiencyCues.load(), texts=inputs.texts)
+    return profiles
+
+
+PREVIEW_COLUMNS = ["role", "career_level", "status", "skill", "skill_type", "mapping_status", "skill_id",
+                   "demand_weight", "ads_with_skill", "required_level", "required_score", "support_by_level",
+                   "contested", "supporting_ads", "excerpts"]
+
+
+def level_report(profiles: Sequence[Profile], csv_path=None) -> str:
+    """What the levels would be: a summary, and (``csv_path``) one row per requirement of every profile that
+    would be PUBLISHED, with the supporting ads and their sentences."""
+    import csv
+
+    published = [p for p in profiles if len(p.with_text) >= MIN_ADS_WITH_TEXT]
+    rows, mentions, mismatched = [], 0, 0
+    for profile in published:
+        for item in profile.with_text:
+            text = (profile.texts or {}).get((item.ad.site, item.ad.job_id))
+            for f in item.found:
+                if f.extractor == "lexicon" and text is not None:
+                    mentions += 1
+                    mismatched += text[f.start:f.end].lower() != f.text.lower()
+        for req in profile.requirements():
+            level = profile.required_levels[req["standard_name"]]
+            rows.append({
+                "role": profile.role, "career_level": profile.career_level, "status": "PUBLISHED",
+                "skill": req["standard_name"], "skill_type": req["skill_type"],
+                "mapping_status": req["mapping_status"], "skill_id": req["skill_id"] or "",
+                "demand_weight": req["demand_weight"], "ads_with_skill": req["job_ads_containing_skill"],
+                "required_level": level.level or "", "required_score": level.score if level.score else "",
+                "support_by_level": "; ".join(f"{k}:{v}" for k, v in level.support.items()),
+                "contested": "yes" if level.contested else "",
+                "supporting_ads": " ".join(f"{o.site}:{o.job_id}" for o in level.supporting),
+                "excerpts": " || ".join(o.excerpt for o in level.supporting),
+            })
+    if csv_path is not None:
+        with open(csv_path, "w", newline="", encoding="utf-8") as out:
+            writer = csv.DictWriter(out, fieldnames=PREVIEW_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def share(part, whole):
+        return f"{part} of {whole} ({part / whole:.0%})" if whole else "0"
+
+    with_level = [r for r in rows if r["required_level"]]
+    weight = sum(r["demand_weight"] for r in rows)
+    lines = [
+        f"profiles that would be PUBLISHED: {len(published)} ({len(profiles) - len(published)} drafts not counted)",
+        f"requirements with a level: {share(len(with_level), len(rows))}; demand weight with a level: "
+        f"{sum(r['demand_weight'] for r in with_level) / weight:.0%}" if weight else "requirements: 0",
+    ]
+    for skill_type in ("TECHNICAL", "BEHAVIOURAL"):
+        of_type = [r for r in rows if r["skill_type"] == skill_type]
+        lines.append(f"  {skill_type}: {share(sum(bool(r['required_level']) for r in of_type), len(of_type))}")
+    by_level = Counter(r["required_level"] for r in with_level)
+    lines.append("  by level: " + ", ".join(f"{lvl} {by_level[lvl]}" for lvl in ("BEGINNER", "INTERMEDIATE", "ADVANCED")))
+    verified_rows = [r for r in rows if r["mapping_status"] == "VERIFIED"]
+    lines.append(f"  VERIFIED requirements (the ones C03 scores) with a level: "
+                 f"{share(sum(bool(r['required_level']) for r in verified_rows), len(verified_rows))}")
+    stated_once = sum(1 for r in rows if not r["required_level"] and r["support_by_level"] and not r["contested"])
+    lines += [
+        f"  contested (another level also had 2+ ads): {sum(1 for r in with_level if r['contested'])} with a level, "
+        f"{sum(1 for r in rows if r['contested'] and not r['required_level'])} left NULL by a tie",
+        f"  NULL because no level had 2+ independent ads (but some ad stated one): {stated_once}",
+        f"  ads stating two levels for one skill (counted for neither): {sum(p.ambiguous_ads for p in published)}",
+        f"  skill positions that didn't match the ad text (skipped): {mismatched} of {mentions}",
+    ]
+    return "\n".join(lines)
+
+
 def summary(result: PublishResult) -> str:
     skipped = sum(result.unmapped_roles.values())
     sent = ", ".join(f"{n} {outcome}" for outcome, n in sorted(result.candidates.items()))
@@ -561,7 +740,9 @@ def summary(result: PublishResult) -> str:
             f"has too few ads in the last {WINDOW_DAYS} days; {result.candidate_roles} new under an SSKS candidate role id, "
             f"{result.without_domain} without a domain); "
             f"{result.requirements} requirements written ({result.skills_without_id} without an SSKS skill id, "
-            f"{result.skills_as_candidates} with a candidate id); {skipped} ads of "
+            f"{result.skills_as_candidates} with a candidate id"
+            + (f", {result.with_level} with a required proficiency level" if result.with_level else "")
+            + f"); {skipped} ads of "
             f"{len(result.unmapped_roles)} roles skipped (no SSKS role id)"
             + (f"; SSKS candidates sent: {sent}" if sent else "")
             + ("; old profiles kept: SSKS didn't answer every role name" if result.nothing_retired else ""))
@@ -570,7 +751,11 @@ def summary(result: PublishResult) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="Publish the role profiles C03 reads (see module docs).")
-    parser.parse_args(argv)
+    parser.add_argument("--preview-levels", action="store_true",
+                        help="read only: show the required proficiency levels a publish would write")
+    parser.add_argument("--out", type=Path, help="with --preview-levels: CSV file, one row per requirement "
+                        "(default: data/processed/proficiency_preview.csv)")
+    args = parser.parse_args(argv)
     settings = load_settings()
     if not settings.database_url:
         log.error("SKILLBRIDGE_DATABASE_URL is not set")
@@ -578,6 +763,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     from app.database.loader import connect
 
     sites = [name for name, site in load_sites().items() if site.enabled]
+    if args.preview_levels:
+        client = SSKSClient(settings.ssks_url) if settings.ssks_url else None  # no cache path: nothing written
+        if client is None:
+            log.warning("SKILLBRIDGE_SSKS_URL is not set: roles get only their hand-set or candidate ids")
+        out = args.out or settings.data_dir / "processed" / "proficiency_preview.csv"
+        print(level_report(preview_levels(connect(settings.database_url), sites, client), out))
+        print(f"one row per requirement: {out}")
+        return 0
     result = publish_role_profiles(connect(settings.database_url), sites, settings.ssks_url,
                                    settings.data_dir / "processed")
     print(summary(result))
