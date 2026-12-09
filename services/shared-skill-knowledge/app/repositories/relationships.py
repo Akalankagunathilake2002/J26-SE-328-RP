@@ -10,7 +10,6 @@ from app.models.relationships import (
     SkillRelationship,
     CandidateSkillRelationship,
     SkillDomain,
-    RoleDomain,
 )
 from app.repositories.base import ConflictError, commit_or_conflict, delete_and_commit
 from app.schemas.relationships import (
@@ -278,40 +277,4 @@ class DomainAssociationRepository:
         return assoc
 
     async def delete_skill_domain(self, assoc: SkillDomain) -> None:
-        await delete_and_commit(self.session, assoc)
-
-    async def get_role_domains(self, role_id: str) -> Sequence[Domain]:
-        stmt = (
-            select(Domain)
-            .join(RoleDomain, Domain.domain_id == RoleDomain.domain_id)
-            .where(RoleDomain.role_id == role_id)
-            .order_by(Domain.domain_id)
-        )
-        result = await self.session.execute(stmt)
-        return result.scalars().all()
-
-    async def get_role_domain(self, role_id: str, domain_id: str) -> RoleDomain | None:
-        stmt = select(RoleDomain).where(
-            RoleDomain.role_id == role_id,
-            RoleDomain.domain_id == domain_id,
-        )
-        result = await self.session.execute(stmt)
-        return result.scalars().first()
-
-    async def add_role_domain(self, role_id: str, domain_id: str) -> RoleDomain:
-        existing = await self.get_role_domain(role_id, domain_id)
-        if existing:
-            return existing
-        return await commit_or_conflict(self.session, RoleDomain(role_id=role_id, domain_id=domain_id))
-
-    async def stage_role_domain(self, role_id: str, domain_id: str) -> RoleDomain:
-        existing = await self.get_role_domain(role_id, domain_id)
-        if existing:
-            return existing
-        assoc = RoleDomain(role_id=role_id, domain_id=domain_id)
-        self.session.add(assoc)
-        await self.session.flush()
-        return assoc
-
-    async def delete_role_domain(self, assoc: RoleDomain) -> None:
         await delete_and_commit(self.session, assoc)

@@ -42,7 +42,6 @@ from app.models.profiles import (
 from app.repositories.readiness_repo import ReadinessSnapshotRepository
 from app.repositories.ssks_repo import (
     domains_table,
-    role_domains_table,
     roles_table,
     skill_aliases_table,
     skill_embeddings_table,
@@ -284,6 +283,7 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         role_id TEXT PRIMARY KEY,
         preferred_name TEXT NOT NULL,
         description TEXT,
+        domain_id TEXT,
         status TEXT NOT NULL,
         created_at TIMESTAMP NOT NULL,
         updated_at TIMESTAMP NOT NULL
@@ -294,13 +294,6 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         skill_id TEXT NOT NULL,
         domain_id TEXT NOT NULL,
         PRIMARY KEY (skill_id, domain_id)
-    )
-    """,
-    """
-    CREATE TABLE ssks.role_domains (
-        role_id TEXT NOT NULL,
-        domain_id TEXT NOT NULL,
-        PRIMARY KEY (role_id, domain_id)
     )
     """,
     """
@@ -1159,13 +1152,11 @@ def seed_default_v1_2_data(sync_session: Session) -> dict[str, Any]:
                 role_id=role_id,
                 preferred_name=role_name,
                 description=role_name,
+                domain_id="DOM-IT",
                 status="ACTIVE",
                 created_at=now,
                 updated_at=now,
             )
-        )
-        sync_session.execute(
-            role_domains_table.insert().values(role_id=role_id, domain_id="DOM-IT")
         )
 
     base_skills = [

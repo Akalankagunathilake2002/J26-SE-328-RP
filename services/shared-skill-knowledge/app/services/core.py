@@ -124,9 +124,22 @@ class CoreService:
             raise HTTPException(status_code=404, detail="Role not found")
         return role
 
+    async def _validate_role_domain(self, domain_id: str | None) -> None:
+        if domain_id is None:
+            return
+        domain = await self.domain_repo.get_by_id(domain_id)
+        if not domain:
+            raise HTTPException(status_code=404, detail=f"Domain '{domain_id}' not found")
+        if domain.status != "ACTIVE":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Domain '{domain_id}' is not ACTIVE (status: {domain.status})",
+            )
+
     async def create_role(self, data: RoleCreate) -> Role:
         if data.role_id and await self.role_repo.get_by_id(data.role_id):
             raise HTTPException(status_code=409, detail="Role ID already exists")
+        await self._validate_role_domain(data.domain_id)
         norm = normalize_name(data.preferred_name)
         dup = await self.role_repo.find_by_normalized_name(norm)
         if dup:
@@ -144,6 +157,8 @@ class CoreService:
 
     async def update_role(self, role_id: str, data: RoleUpdate) -> Role:
         role = await self.get_role(role_id)
+        if "domain_id" in data.model_fields_set:
+            await self._validate_role_domain(data.domain_id)
         if data.preferred_name is not None:
             norm = normalize_name(data.preferred_name)
             dup = await self.role_repo.find_by_normalized_name(norm, exclude_role_id=role_id)

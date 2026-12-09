@@ -663,6 +663,24 @@ test("Review forms render entity-appropriate fields (SKILL vs ROLE) and explicit
   );
   assert.doesNotMatch(roleApproveHtml, /Skill Type/);
   assert.doesNotMatch(roleApproveHtml, /Skill Nature/);
+  assert.match(roleApproveHtml, /Canonical Domain/);
+  assert.match(roleApproveHtml, /No domain \(unassigned\)/);
+
+  // ROLE rejects multiple domains in validation
+  const badRoleErr = mods.helpers.validateApproveNewForm({
+    entityType: "ROLE",
+    submittedName: "Platform Engineer",
+    preferredName: "Platform Engineer",
+    description: "",
+    skillType: "",
+    skillNature: "",
+    domainIds: ["DOM-IT", "DOM-BUS"],
+    addSubmittedNameAsAlias: false,
+    aliases: [],
+    externalIds: [],
+    reviewNote: "",
+  });
+  assert.match(String(badRoleErr), /at most one domain/i);
 
   const mapHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.MapForm, {

@@ -138,26 +138,20 @@ test("all 8 ssksApi functions route browser requests through /api/ssks with expe
     assert.equal(calls.at(-1).url, "/api/ssks/skills/SK-0001%2Fa/domains/DOM-IT%261");
     assert.equal(calls.at(-1).init.method, "PUT");
 
-    // 2. associateRoleDomain (with special characters)
-    await mods.ssksApi.associateRoleDomain("RL-0001/b", "DOM-HR 2");
-    assert.equal(calls.at(-1).url, "/api/ssks/roles/RL-0001%2Fb/domains/DOM-HR%202");
-    assert.equal(calls.at(-1).init.method, "PUT");
-
-    // 3. createSsksRole (with domain_id triggering associateRoleDomain through proxy)
+    // 2. createSsksRole (sends domain_id directly on POST /ssks/roles/ in single-domain model)
     const role = await mods.ssksApi.createSsksRole({
       preferred_name: "ML Engineer",
       description: "Builds ML systems",
       domain_id: "DOM-IT",
     });
     assert.equal(role.role_id, "RL-000099");
-    assert.equal(calls.at(-2).url, "/api/ssks/roles/");
-    assert.equal(calls.at(-2).init.method, "POST");
-    assert.deepEqual(JSON.parse(String(calls.at(-2).init.body)), {
+    assert.equal(calls.at(-1).url, "/api/ssks/roles/");
+    assert.equal(calls.at(-1).init.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls.at(-1).init.body)), {
       preferred_name: "ML Engineer",
       description: "Builds ML systems",
+      domain_id: "DOM-IT",
     });
-    assert.equal(calls.at(-1).url, "/api/ssks/roles/RL-000099/domains/DOM-IT");
-    assert.equal(calls.at(-1).init.method, "PUT");
 
     // 4. createSsksSkill (with domain_id triggering associateSkillDomain through proxy)
     const skill = await mods.ssksApi.createSsksSkill({

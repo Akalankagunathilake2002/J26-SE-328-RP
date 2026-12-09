@@ -11,7 +11,7 @@ from app.main import app
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.candidates import CandidateEntity
 from app.models.core import Domain, Role, Skill
-from app.models.relationships import RoleDomain, SkillDomain
+from app.models.relationships import SkillDomain
 from app.models.sources import KnowledgeSource, RoleExternalId, SkillExternalId
 from tests.conftest import ADMIN_UUID, TestingSessionLocal, make_jwt
 
@@ -49,6 +49,7 @@ async def _seed_phase3_fixtures() -> uuid.UUID:
                     role_id="RL-000001",
                     preferred_name="Backend Engineer",
                     description="Designs and builds backend APIs and data services",
+                    domain_id="DOM-IT",
                     status="ACTIVE",
                 ),
                 Role(
@@ -62,7 +63,6 @@ async def _seed_phase3_fixtures() -> uuid.UUID:
         session.add_all(
             [
                 SkillDomain(skill_id="SK-000001", domain_id="DOM-IT"),
-                RoleDomain(role_id="RL-000001", domain_id="DOM-IT"),
                 SkillAlias(
                     alias_id=uuid.uuid4(),
                     skill_id="SK-000001",
@@ -230,12 +230,24 @@ async def test_phase3_approve_new_skill_and_role_with_domains_aliases_ext_ids(
         description="Designs enterprise AI platform infrastructure",
     )
     role_cid = role_cand["candidate_entity_id"]
-    rev_role = await client.patch(
+    # Multi-domain assignment is rejected for ROLE candidates (0..1 cardinality).
+    bad_role_rev = await client.patch(
         f"/ssks/candidates/entities/{role_cid}/review",
         headers=admin_headers,
         json={
             "action": "APPROVE_NEW",
             "domain_ids": ["DOM-IT", "DOM-BUS"],
+            "review_note": "Invalid multi-domain role",
+        },
+    )
+    assert bad_role_rev.status_code == 422
+
+    rev_role = await client.patch(
+        f"/ssks/candidates/entities/{role_cid}/review",
+        headers=admin_headers,
+        json={
+            "action": "APPROVE_NEW",
+            "domain_id": "DOM-IT",
             "review_note": "Approved canonical role",
         },
     )
@@ -247,10 +259,12 @@ async def test_phase3_approve_new_skill_and_role_with_domains_aliases_ext_ids(
     assert rl_out["review_status"] == "APPROVED"
     assert rl_out["resolution_outcome"] == "NEW_CANONICAL"
     assert rl_out["resolved_name"] == "AI Platform Architect"
-    assert rl_out["assigned_domain_ids"] == ["DOM-IT", "DOM-BUS"]
+    assert rl_out["assigned_domain_id"] == "DOM-IT"
+    assert rl_out["assigned_domain_ids"] == ["DOM-IT"]
 
-    rl_domains = await client.get(f"/ssks/roles/{new_role_id}/domains", headers=user_headers)
-    assert {d["domain_id"] for d in rl_domains.json()} == {"DOM-IT", "DOM-BUS"}
+    rl_detail = await client.get(f"/ssks/roles/{new_role_id}", headers=user_headers)
+    assert rl_detail.status_code == 200
+    assert rl_detail.json()["domain_id"] == "DOM-IT"
 
     role_norm = await client.post(
         "/ssks/normalize/roles", headers=user_headers, json={"items": ["AI Platform Architect"]}

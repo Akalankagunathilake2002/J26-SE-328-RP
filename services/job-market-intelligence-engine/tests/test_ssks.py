@@ -372,9 +372,9 @@ def test_role_domains_are_checked_again_after_a_week(tmp_path):
     assert client(tmp_path, ssks, now="2026-12-08T10:00:00+00:00").role_domains(["RL-000030"]) == {"RL-000030": "DOM-BUS"}
 
 
-def test_a_role_with_several_domains_gets_the_first(tmp_path):
-    ssks = FakeSSKS(domains={"RL-000001": ["DOM-IT", "DOM-BUS"]})
-    assert client(tmp_path, ssks).role_domains(["RL-000001"]) == {"RL-000001": "DOM-BUS"}
+def test_a_role_without_a_domain_returns_none(tmp_path):
+    ssks = FakeSSKS(domains={"RL-000001": []})
+    assert client(tmp_path, ssks).role_domains(["RL-000001"]) == {"RL-000001": None}
 
 
 def test_refused_role_domains_leave_everything_else_working(tmp_path, caplog):
@@ -384,7 +384,7 @@ def test_refused_role_domains_leave_everything_else_working(tmp_path, caplog):
     c = client(tmp_path, ssks)
     with caplog.at_level("WARNING"):
         assert c.role_domains(["RL-000030", "RL-000016"]) == {"RL-000030": None, "RL-000016": None}
-    assert "GET /roles/{id}/domains" in caplog.text
+    assert "GET /roles/{id}" in caplog.text
     assert c.domains_refused and c.reachable is not False
     assert len(ssks.asked_domains()) == 1  # not every role: SSKS said no
     c.role_domains(["RL-000010"])

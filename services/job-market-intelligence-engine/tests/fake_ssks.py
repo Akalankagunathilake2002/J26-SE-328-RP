@@ -142,11 +142,20 @@ class FakeSSKS:
         if self.refuse_domains or (self.key is not None and self.headers.get("X-Internal-Service-Key") != self.key):
             return FakeResponse(401, {"detail": "Not authenticated"})
         parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[0] == "roles" and parts[2] == "domains":
+        if len(parts) == 2 and parts[0] == "roles":
             if parts[1] not in self.domains:
                 return FakeResponse(404, {"detail": f"Role '{parts[1]}' not found"})
-            return FakeResponse(200, [{"domain_id": d, "name": d, "code": d[4:], "description": None,
-                                       "status": "ACTIVE"} for d in self.domains[parts[1]]])
+            doms = self.domains[parts[1]]
+            domain_id = doms[0] if isinstance(doms, list) and doms else (None if isinstance(doms, list) else doms)
+            return FakeResponse(200, {
+                "role_id": parts[1],
+                "preferred_name": parts[1],
+                "description": None,
+                "domain_id": domain_id,
+                "status": "ACTIVE",
+                "created_at": "2026-11-28T00:00:00Z",
+                "updated_at": "2026-11-28T00:00:00Z",
+            })
         return FakeResponse(404, {"detail": "Not Found"})
 
     def _list(self, route, query):
@@ -243,7 +252,8 @@ class FakeSSKS:
         del self.candidates[cid]
 
     def asked_domains(self):
-        return [p.split("/")[2] for p, body in self.calls if p.startswith("/roles/") and p.endswith("/domains")]
+        return [p.split("/")[2] for p, body in self.calls
+                if p.startswith("/roles/") and len(p.strip("/").split("/")) == 2]
 
     def sent(self, path="/candidates/entities"):
         return [body for p, body in self.calls if p == path]

@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.dependencies import (
     get_core_service,
     require_admin,
-    require_authenticated_user,
+    require_authenticated_user_or_service,
 )
 from app.schemas.core import EntityStatus, RoleCreate, RoleOut, RoleUpdate
 from app.services.core import CoreService
@@ -20,7 +20,7 @@ async def list_roles(
     domain_id: str | None = None,
     search: str | None = None,
     service: CoreService = Depends(get_core_service),
-    _=Depends(require_authenticated_user),
+    _=Depends(require_authenticated_user_or_service),
 ):
     return await service.list_roles(
         limit=limit,
@@ -35,7 +35,7 @@ async def list_roles(
 async def get_role(
     role_id: str,
     service: CoreService = Depends(get_core_service),
-    _=Depends(require_authenticated_user),
+    _=Depends(require_authenticated_user_or_service),
 ):
     return await service.get_role(role_id)
 

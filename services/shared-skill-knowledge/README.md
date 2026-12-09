@@ -60,7 +60,6 @@ services/shared-skill-knowledge/
 │           ├── skills.py
 │           ├── roles.py
 │           ├── skill_domains.py
-│           ├── role_domains.py
 │           ├── normalization.py
 │           ├── candidates.py
 │           ├── relationships.py
@@ -93,8 +92,8 @@ The structure follows a layered design:
 | Concept | Purpose |
 |---|---|
 | Canonical skills | Authoritative skill records with stable `SK-xxxxxx` IDs. |
-| Canonical roles | Authoritative job-role records with stable `RL-xxxxxx` IDs. |
-| Domains | Group skills and roles into areas such as IT, HR, and Business. |
+| Canonical roles | Authoritative job-role records with stable `RL-xxxxxx` IDs and at most one canonical domain (`roles.domain_id`, `0..1`). |
+| Domains | Group skills (`0..N` via `skill_domains`) and roles (`0..1` via `roles.domain_id`) into areas such as IT, HR, and Business. |
 | Aliases | Store alternative names for canonical skills or roles. Only verified aliases are used for normalization. |
 | External IDs | Connect canonical entities to identifiers from external taxonomies. |
 | Knowledge sources | Record source systems such as ESCO, O*NET, and custom sources. |
@@ -221,12 +220,11 @@ The review endpoint enables an administrator to refine and verify candidate rela
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/ssks/skills/{skill_id}/domains` | List domains associated with a skill. |
+| GET | `/ssks/skills/{skill_id}/domains` | List domains associated with a skill (`0..N`). |
 | PUT | `/ssks/skills/{skill_id}/domains/{domain_id}` | Associate a skill with a domain. |
 | DELETE | `/ssks/skills/{skill_id}/domains/{domain_id}` | Remove a skill-domain association. |
-| GET | `/ssks/roles/{role_id}/domains` | List domains associated with a role. |
-| PUT | `/ssks/roles/{role_id}/domains/{domain_id}` | Associate a role with a domain. |
-| DELETE | `/ssks/roles/{role_id}/domains/{domain_id}` | Remove a role-domain association. |
+
+> **Cardinality note:** Skills support many-to-many domain associations (`Skill → 0..N domains` via `skill_domains`). Roles support at most one canonical domain (`Role → 0..1 domain` via `roles.domain_id`, managed on `POST /ssks/roles/` and `PATCH /ssks/roles/{role_id}`). The legacy `role_domains` table and `/ssks/roles/{role_id}/domains` endpoints have been retired.
 
 These endpoints manage many-to-many domain associations separately from creating canonical skills or roles.
 
@@ -280,7 +278,7 @@ Automated internal services (such as C01 and C02) authenticate without impersona
   - `POST /ssks/normalize/skills`
   - `POST /ssks/normalize/roles`
   - `POST /ssks/candidates/entities`
-  - `GET /ssks/roles/{role_id}/domains` (read-only; C01 fills its role profiles' `domain_id` from it)
+  - `GET /ssks/roles/` and `GET /ssks/roles/{role_id}` (read-only; C01 fills its role profiles' `domain_id` from `RoleOut.domain_id`)
 - **Denied:** Candidate review, candidate queues, merge-as-alias, canonical CRUD/retire, alias verification, embeddings, and all administrative operations.
 
 Example request from C01/C02:
@@ -296,7 +294,7 @@ Content-Type: application/json
 
 Important boundaries:
 
-- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or (for normalization, candidate entity submission and reading a role's domains only) a valid `X-Internal-Service-Key`.
+- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or (for normalization, candidate entity submission, and reading canonical roles) a valid `X-Internal-Service-Key`.
 - **Consumer Cache Synchronization (C03):** SSKS exports immutable, version-fingerprinted snapshots (`vYYYYMMDD-{hash}`) on demand. The Readiness Engine (C03) maintains an independent local cache in PostgreSQL. Automatic cache push/invalidation (e.g. webhooks or event bus) is not currently implemented; C03 must synchronize via periodic snapshot validation (`/ssks/snapshots/validate`) or manual snapshot import scripts.
 - **Test Suite Environment:** The automated test suite executes on SQLite + aiosqlite for fast, isolated verification. Live PostgreSQL schema migrations are managed via idempotent SQL migrations in `migrations/003_refine_and_verify_candidate_relationships.sql` and `app/db/session.py`.
 - **Snapshot Scope:** The snapshot schema exports canonical skills, verified aliases, active domains, and verified canonical relationships. Role snapshots are not currently included in the snapshot export schema.

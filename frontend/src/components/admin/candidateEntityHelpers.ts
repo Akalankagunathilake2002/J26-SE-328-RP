@@ -274,6 +274,9 @@ export function validateApproveNewForm(input: ApproveNewFormInput): string | nul
   if (input.entityType === "SKILL" && !input.skillType.trim()) {
     return "Skill type is required when approving a new canonical skill.";
   }
+  if (input.entityType === "ROLE" && input.domainIds.length > 1) {
+    return "A canonical role can be associated with at most one domain.";
+  }
 
   const cleanNorm = normalizeConceptNameClient(cleanName);
   const seenAliases = new Set<string>();
@@ -328,11 +331,11 @@ export function buildApproveNewPayload(input: ApproveNewFormInput): CandidateEnt
     }))
     .filter((e) => e.source_id.length > 0 && e.external_identifier.length > 0);
 
+  const uniqueDomains = Array.from(new Set(input.domainIds));
   const payload: CandidateEntityApproveNewPayload = {
     action: "APPROVE_NEW",
     preferred_name: preferredName,
     description: input.description.trim() || null,
-    domain_ids: Array.from(new Set(input.domainIds)),
     aliases: cleanAliases,
     add_submitted_name_as_alias: includeSubmittedAsAlias,
     external_ids: cleanExts,
@@ -342,6 +345,10 @@ export function buildApproveNewPayload(input: ApproveNewFormInput): CandidateEnt
   if (input.entityType === "SKILL") {
     payload.skill_type = input.skillType.trim();
     payload.skill_nature = input.skillNature.trim() || null;
+    payload.domain_ids = uniqueDomains;
+  } else {
+    payload.domain_id = uniqueDomains[0] ?? null;
+    payload.domain_ids = uniqueDomains.slice(0, 1);
   }
 
   return payload;
@@ -375,6 +382,9 @@ export function validateMapExistingForm(input: MapExistingFormInput): string | n
   if (input.target.item.status !== "ACTIVE") {
     return `Only ACTIVE canonical entities may be targeted (selected target status: ${input.target.item.status}).`;
   }
+  if (input.candidateEntityType === "ROLE" && input.domainIds.length > 1) {
+    return "A canonical role can be associated with at most one domain.";
+  }
   if (input.createAlias) {
     const cleanAlias = input.aliasName.trim();
     if (!cleanAlias) {
@@ -395,13 +405,20 @@ export function buildMapExistingPayload(input: MapExistingFormInput): CandidateE
     throw new Error("Target canonical entity is required.");
   }
   const targetId = getCanonicalTargetId(input.target);
+  const uniqueDomains = Array.from(new Set(input.domainIds));
   const payload: CandidateEntityMapExistingPayload = {
     action: "MAP_EXISTING",
     target_entity_id: targetId,
     create_alias: input.createAlias,
-    domain_ids: Array.from(new Set(input.domainIds)),
     review_note: input.reviewNote.trim() || null,
   };
+
+  if (input.candidateEntityType === "SKILL") {
+    payload.domain_ids = uniqueDomains;
+  } else if (uniqueDomains.length > 0) {
+    payload.domain_id = uniqueDomains[0];
+    payload.domain_ids = [uniqueDomains[0]];
+  }
 
   if (input.createAlias) {
     payload.alias_name = input.aliasName.trim();

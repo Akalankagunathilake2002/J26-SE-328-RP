@@ -15,9 +15,9 @@ answers services only when they send that key in the X-Internal-Service-Key head
   a new candidate, one already waiting for review, one already approved, or a name SSKS already knows.
 - ``candidate_statuses`` asks what happened to candidates (POST /ssks/candidates/entities/status, 500 ids
   per request): still pending, approved with a canonical SK-/RL- id, or rejected.
-- ``role_domains`` gives each SSKS role's domain id (GET /ssks/roles/{id}/domains; SSKS links every role to
-  one domain), cached like the lookups and asked again after ``recheck_days``. If SSKS refuses this read
-  (an SSKS from before services were allowed it), the roles get no domain and nothing else is affected.
+- ``role_domains`` gives each SSKS role's domain id (GET /ssks/roles/{id}, field ``domain_id``), cached like
+  the lookups and asked again after ``recheck_days``. If SSKS refuses this read (an SSKS from before
+  services were allowed it), the roles get no domain and nothing else is affected.
 
 Errors: SSKSRefused when SSKS refuses C01 (401/403: the service key is missing or wrong), SSKSUnavailable
 when it can't be reached or answers with a server error (tried ``retries`` more times first, waiting
@@ -263,7 +263,7 @@ class SSKSClient:
                     cache[role_id] = {"domain_id": self._ask_domain(role_id), "checked_at": checked_at}
                 self.reachable = True
             except SSKSRefused as exc:
-                log.warning("%s. SSKS must let services read GET /roles/{id}/domains; until then role profiles "
+                log.warning("%s. SSKS must let services read GET /roles/{id}; until then role profiles "
                             "get their sector's domain", exc)
                 self.domains_refused = True
             except SSKSUnavailable as exc:
@@ -277,19 +277,18 @@ class SSKSClient:
             datetime.fromisoformat(self.now()) - datetime.fromisoformat(cached["checked_at"]) >= self.recheck)
 
     def _ask_domain(self, role_id: str) -> str | None:
-        response = self._send("get", f"/roles/{quote(role_id, safe='')}/domains")
+        response = self._send("get", f"/roles/{quote(role_id, safe='')}")
         if response.status_code == 404:
             return None
         self._raise_for(response, "role domains")
         try:
             body = response.json()
-            domains = sorted(d["domain_id"] for d in body if d.get("status", "ACTIVE") == "ACTIVE")
+            if not isinstance(body, dict):
+                raise TypeError("expected role object")
+            domain_id = body.get("domain_id")
         except (ValueError, KeyError, TypeError) as exc:
             raise SSKSUnavailable(f"unexpected role domains answer ({type(exc).__name__})") from exc
-        if len(domains) > 1:
-            log.info("SSKS role %s has %d domains (%s): %s is used", role_id, len(domains), ", ".join(domains),
-                     domains[0])
-        return domains[0] if domains else None
+        return domain_id or None
 
     # --- helpers ---------------------------------------------------------------------------------
 

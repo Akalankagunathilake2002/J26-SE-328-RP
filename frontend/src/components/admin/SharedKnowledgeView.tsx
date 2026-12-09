@@ -293,6 +293,14 @@ export function SharedKnowledgeView({
     }
   }, [activeTab]);
 
+  const domainsMap = useMemo(() => {
+    const map: Record<string, DomainItem> = {};
+    domains.forEach((d) => {
+      map[d.domain_id] = d;
+    });
+    return map;
+  }, [domains]);
+
   // Filtered dataset for active tab
   const filteredData = useMemo(() => {
     const q = searchTerm.toLowerCase().trim();
@@ -637,6 +645,7 @@ export function SharedKnowledgeView({
                   <tr>
                     <th className="px-4 py-3">Role ID</th>
                     <th className="px-4 py-3">Canonical Title</th>
+                    <th className="px-4 py-3">Domain</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Description</th>
                     <th className="px-4 py-3 text-right">Created</th>
@@ -645,7 +654,7 @@ export function SharedKnowledgeView({
                 <tbody className="divide-y-2 divide-ink/10">
                   {paginatedData.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-muted">
+                      <td colSpan={6} className="py-8 text-center text-muted">
                         {searchTerm.trim()
                           ? <>No roles found matching &ldquo;{searchTerm}&rdquo;</>
                           : "No roles found in the SSKS knowledge base."}
@@ -660,6 +669,15 @@ export function SharedKnowledgeView({
                           </span>
                         </td>
                         <td className="px-4 py-3.5 font-bold text-ink capitalize">{r.preferred_name}</td>
+                        <td className="whitespace-nowrap px-4 py-3.5">
+                          {r.domain_id ? (
+                            <span className="inline-flex items-center rounded border border-ink bg-[#edddfc] px-2 py-0.5 text-[10px] font-bold text-ink">
+                              {domainsMap[r.domain_id]?.name || r.domain_id} ({r.domain_id})
+                            </span>
+                          ) : (
+                            <span className="text-[11px] italic text-muted">Unassigned</span>
+                          )}
+                        </td>
                         <td className="px-4 py-3.5">
                           <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#d0ffa4] px-2 py-0.5 text-[10px] font-black uppercase text-ink">
                             <CheckCircle2 className="size-3" />

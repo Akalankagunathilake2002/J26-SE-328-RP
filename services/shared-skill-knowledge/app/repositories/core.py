@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import normalize_name
 from app.models.core import Domain, Skill, Role
-from app.models.relationships import SkillDomain, RoleDomain
+from app.models.relationships import SkillDomain
 from app.repositories.base import ConflictError, commit_or_conflict, generate_prefixed_sequence_id
 from app.schemas.core import DomainCreate, DomainUpdate, SkillCreate, SkillUpdate, RoleCreate, RoleUpdate
 
@@ -196,9 +196,7 @@ class RoleRepository:
         if status:
             stmt = stmt.where(Role.status == status)
         if domain_id:
-            stmt = stmt.where(
-                Role.role_id.in_(select(RoleDomain.role_id).where(RoleDomain.domain_id == domain_id))
-            )
+            stmt = stmt.where(Role.domain_id == domain_id)
         if search and search.strip():
             term = f"%{search.strip().lower()}%"
             stmt = stmt.where(
@@ -248,6 +246,7 @@ class RoleRepository:
         *,
         preferred_name: str,
         description: str | None,
+        domain_id: str | None = None,
     ) -> Role:
         # Serialize canonical RL-* sequence allocation in PostgreSQL without premature commit.
         bind = self.session.get_bind()
@@ -261,6 +260,7 @@ class RoleRepository:
             role_id=role_id,
             preferred_name=preferred_name,
             description=description,
+            domain_id=domain_id,
             status="ACTIVE",
         )
         self.session.add(role)

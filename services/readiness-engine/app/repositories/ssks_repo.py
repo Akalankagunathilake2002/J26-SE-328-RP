@@ -90,6 +90,7 @@ roles_table = Table(
     Column("role_id", String(50), primary_key=True),
     Column("preferred_name", String(255), nullable=False),
     Column("description", Text),
+    Column("domain_id", String(50)),
     Column("status", String(50), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -109,13 +110,6 @@ skill_domains_table = Table(
     "skill_domains",
     ssks_metadata,
     Column("skill_id", String(50), primary_key=True),
-    Column("domain_id", String(50), primary_key=True),
-)
-
-role_domains_table = Table(
-    "role_domains",
-    ssks_metadata,
-    Column("role_id", String(50), primary_key=True),
     Column("domain_id", String(50), primary_key=True),
 )
 
@@ -448,15 +442,15 @@ class SSKSRepository:
         clean_ids = [rid for rid in role_ids if rid]
         if not clean_ids:
             return {}
-        rd = role_domains_table.c
+        r = roles_table.c
         d = domains_table.c
         stmt = (
-            select(rd.role_id, domains_table)
+            select(r.role_id, domains_table)
             .select_from(
-                role_domains_table.join(domains_table, rd.domain_id == d.domain_id)
+                roles_table.join(domains_table, r.domain_id == d.domain_id)
             )
-            .where(rd.role_id.in_(clean_ids), d.status == "ACTIVE")
-            .order_by(rd.role_id, d.domain_id)
+            .where(r.role_id.in_(clean_ids), r.domain_id.is_not(None), d.status == "ACTIVE")
+            .order_by(r.role_id, d.domain_id)
         )
         try:
             rows = (await session.execute(stmt)).all()

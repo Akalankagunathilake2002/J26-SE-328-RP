@@ -84,16 +84,6 @@ CREATE TABLE IF NOT EXISTS ssks.skills (
     CONSTRAINT pk_skills PRIMARY KEY (skill_id)
 );
 
-CREATE TABLE IF NOT EXISTS ssks.roles (
-    role_id varchar(50) NOT NULL,
-    preferred_name varchar(255) NOT NULL,
-    description text,
-    status varchar(50) NOT NULL,
-    created_at timestamptz DEFAULT now() NOT NULL,
-    updated_at timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT pk_roles PRIMARY KEY (role_id)
-);
-
 CREATE TABLE IF NOT EXISTS ssks.domains (
     domain_id varchar(50) NOT NULL,
     name varchar(255) NOT NULL,
@@ -103,20 +93,26 @@ CREATE TABLE IF NOT EXISTS ssks.domains (
     CONSTRAINT pk_domains PRIMARY KEY (domain_id)
 );
 
+CREATE TABLE IF NOT EXISTS ssks.roles (
+    role_id varchar(50) NOT NULL,
+    preferred_name varchar(255) NOT NULL,
+    description text,
+    domain_id varchar(50),
+    status varchar(50) NOT NULL,
+    created_at timestamptz DEFAULT now() NOT NULL,
+    updated_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_roles PRIMARY KEY (role_id),
+    CONSTRAINT fk_roles_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_roles_domain_id ON ssks.roles (domain_id);
+
 CREATE TABLE IF NOT EXISTS ssks.skill_domains (
     skill_id varchar(50) NOT NULL,
     domain_id varchar(50) NOT NULL,
     CONSTRAINT pk_skill_domains PRIMARY KEY (skill_id, domain_id),
     CONSTRAINT fk_skill_domains_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id),
     CONSTRAINT fk_skill_domains_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id)
-);
-
-CREATE TABLE IF NOT EXISTS ssks.role_domains (
-    role_id varchar(50) NOT NULL,
-    domain_id varchar(50) NOT NULL,
-    CONSTRAINT pk_role_domains PRIMARY KEY (role_id, domain_id),
-    CONSTRAINT fk_role_domains_role_id FOREIGN KEY (role_id) REFERENCES ssks.roles (role_id),
-    CONSTRAINT fk_role_domains_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id)
 );
 
 CREATE TABLE IF NOT EXISTS ssks.candidate_entities (
@@ -293,7 +289,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_entities_pending_type_norm ON ssk
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_candidate_entity_id ON ssks.candidate_entity_submissions (candidate_entity_id);
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_source_component ON ssks.candidate_entity_submissions (source_component);
 GRANT USAGE ON SCHEMA ssks TO readiness_svc;
-GRANT SELECT ON ssks.skills, ssks.roles, ssks.domains, ssks.skill_aliases, ssks.role_aliases, ssks.skill_domains, ssks.role_domains, ssks.skill_relationships, ssks.skill_embeddings TO readiness_svc;
+GRANT SELECT ON ssks.skills, ssks.roles, ssks.domains, ssks.skill_aliases, ssks.role_aliases, ssks.skill_domains, ssks.skill_relationships, ssks.skill_embeddings TO readiness_svc;
 RESET ROLE;
 
 -- ================================================================ job_market  (login job_market_svc)
