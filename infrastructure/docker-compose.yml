@@ -76,6 +76,8 @@ services:
       SKILLBRIDGE_DATABASE_URL: postgresql+psycopg://job_market_svc:${NEON_JOB_MARKET_PASSWORD:?Set NEON_JOB_MARKET_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?sslmode=require
       # Applicants' CVs are deleted this many days after their company job closed (0: kept).
       SKILLBRIDGE_CV_RETENTION_DAYS: ${C01_CV_RETENTION_DAYS:-180}
+      # Required proficiency levels in the role profiles for C03 (off until C03 has reviewed the evaluation).
+      SKILLBRIDGE_REQUIRED_PROFICIENCY: ${C01_REQUIRED_PROFICIENCY:-false}
     volumes:
       - ../services/job-market-intelligence-engine/data:/service/data
 

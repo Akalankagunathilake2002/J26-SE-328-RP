@@ -1,0 +1,131 @@
+"""Required proficiency levels in the role profiles C03 reads, on a temporary SQLite database."""
+
+from datetime import datetime, timezone
+
+import pytest
+from sqlalchemy import create_engine, select
+
+from app.collectors.models import JobAd, ListingEntry
+from app.collectors.storage import Storage
+from app.collectors.text_utils import clean_ad
+from app.database.contract import metadata, requirement_evidence, role_profile_requirements, role_profiles
+from app.database.loader import load
+from app.database.role_profiles import level_report, preview_levels, publish_role_profiles
+from app.processing.skills import write_profile
+
+NOW = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
+SEEN = "2026-10-17T08:00:00+00:00"
+ADS = [  # (job id, company, text): all HR Executive (MID_LEVEL). Each at least 15 words (MIN_WORDS), with
+    # filler words chosen not to match any other lexicon skill, so only Excel/Communication/Payroll are found.
+    ("1", "Alpha Holdings",
+     "Requirements:\nWorking knowledge of MS Excel is required for this role, suitable for anyone willing "
+     "to join our busy team quickly and reliably every single weekday without any trouble at all.\n"
+     "Excellent communication skills are expected of every candidate who wishes to apply for this role.\n"
+     "Experience with payroll processing for a small group of people is wanted for this particular role."),
+    ("2", "Beta Lanka",
+     "Requirements:\nWorking knowledge of MS Excel is needed to help a small friendly team that meets "
+     "weekly and enjoys working together closely on a wide range of different tasks every single week.\n"
+     "Good communication skills are needed to speak with colleagues who work in different parts of the firm."),
+    ("3", "Gamma PLC",
+     "Requirements:\nAdvanced Excel skills are required for a small friendly team based near a quiet and "
+     "pleasant part of the city, where everyone enjoys their work and their colleagues very much indeed.\n"
+     "Excellent communication skills are required for this role, which suits a friendly and cheerful person."),
+    ("4", "Alpha Holdings",  # Alpha again: counts once
+     "Requirements:\nWorking knowledge of MS Excel is required to help a small friendly team that enjoys "
+     "working together closely on a wide range of different tasks every single week without any trouble."),
+]
+
+
+@pytest.fixture
+def engine(tmp_path):
+    storage = Storage(tmp_path / "data")
+    for job_id, _, _ in ADS:
+        storage.save_raw(ListingEntry("topjobs", job_id, f"https://www.topjobs.lk/ad?jc={job_id}", "HR", "HAT"),
+                         "<html></html>", SEEN)
+    storage.write_jsonl("topjobs", [
+        clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["HR"],
+                       job_title="HR Executive", company=company, description_text=text, collected_at=SEEN,
+                       last_seen_at=SEEN))
+        for job_id, company, text in ADS
+    ])
+    storage.append_sync_log({"synced_at": SEEN, "site": "topjobs", "live_on_homepage": 1, "listed": 4, "new_ads": 4,
+                             "active": 4, "expired": 0, "removed": 0, "reactivated": 0, "unconfirmed": 0})
+    write_profile(storage, ["topjobs"])
+    engine = create_engine(f"sqlite:///{tmp_path / 'skillaro.db'}")
+    load(engine, storage, ["topjobs"])
+    metadata.create_all(engine)
+    return engine
+
+
+def requirements(engine):
+    r, p = role_profile_requirements.c, role_profiles.c
+    with engine.connect() as conn:
+        reqs = conn.execute(select(r.requirement_id, r.standard_name, r.required_proficiency_level,
+                                   r.required_proficiency_score)
+                            .join(role_profiles, p.profile_id == r.profile_id)
+                            .where(p.profile_status == "PUBLISHED")).mappings().all()
+        evidence = {}
+        for req in reqs:
+            evidence[req["standard_name"]] = conn.execute(
+                select(requirement_evidence.c.job_id, requirement_evidence.c.text_excerpt)
+                .where(requirement_evidence.c.requirement_id == req["requirement_id"])
+                .order_by(requirement_evidence.c.job_id)).all()
+    return {req["standard_name"]: (req["required_proficiency_level"],
+                                   float(req["required_proficiency_score"]) if req["required_proficiency_score"] else None)
+            for req in reqs}, evidence
+
+
+def test_off_by_default_nothing_changes(engine):
+    publish_role_profiles(engine, ["topjobs"], now=NOW)
+    levels, evidence = requirements(engine)
+    assert set(levels.values()) == {(None, None)}
+    assert [job for job, _ in evidence["Microsoft Excel"]] == ["1", "2", "3", "4"]
+
+
+def test_levels_need_two_independent_ads_stating_the_same_level(engine):
+    result = publish_role_profiles(engine, ["topjobs"], now=NOW, levels=True)
+    levels, evidence = requirements(engine)
+
+    # Excel: INTERMEDIATE from Alpha (ads 1 and 4: one source) and Beta; ADVANCED from Gamma only.
+    assert levels["Microsoft Excel"] == ("INTERMEDIATE", 0.6667)
+    assert [job for job, _ in evidence["Microsoft Excel"]] == ["1", "2"]
+    assert evidence["Microsoft Excel"][0][1].startswith("Working knowledge of MS Excel is required")
+    # Communication: ADVANCED from Alpha and Gamma; INTERMEDIATE from Beta only.
+    assert levels["Communication"] == ("ADVANCED", 1.0)
+    assert [job for job, _ in evidence["Communication"]] == ["1", "3"]
+    assert evidence["Communication"][0][1].startswith("Excellent communication skills are expected")
+    # Payroll: one ad only → NULL; the evidence keeps the sentence around the skill.
+    payroll = next(name for name in levels if "ayroll" in name)
+    assert levels[payroll] == (None, None)
+    assert evidence[payroll] == [("1", "Experience with payroll processing for a small group of people is "
+                                       "wanted for this particular role.")]
+    assert result.with_level == 2
+    from app.database.role_profiles import summary
+    assert "2 with a required proficiency level" in summary(result)
+
+
+def test_levels_are_part_of_the_version(engine):
+    # A different `now` each call (as a real daily sync would give), so "latest" isn't a tie.
+    a_day_later = NOW.replace(day=NOW.day + 1)
+    two_days_later = NOW.replace(day=NOW.day + 2)
+    publish_role_profiles(engine, ["topjobs"], now=NOW)
+    switched = publish_role_profiles(engine, ["topjobs"], now=a_day_later, levels=True)
+    assert (switched.published, switched.archived) == (1, 1)  # the levels changed: a new version
+    again = publish_role_profiles(engine, ["topjobs"], now=two_days_later, levels=True)
+    assert (again.published, again.unchanged) == (0, 1)
+
+
+def test_the_preview_writes_nothing(engine, tmp_path):
+    out = tmp_path / "preview.csv"
+    report = level_report(preview_levels(engine, ["topjobs"], None, now=NOW), out)
+
+    with engine.connect() as conn:
+        assert conn.execute(select(role_profiles)).first() is None
+    assert "requirements with a level: 2 of 3 (67%)" in report
+    assert "skill positions that didn't match the ad text (skipped): 0 of" in report
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("role,career_level,status,skill,")
+    excel = next(line for line in lines if line.split(",")[3] == "Microsoft Excel")
+    assert "INTERMEDIATE" in excel
+    assert "topjobs:1 topjobs:2" in excel
+    assert "ADVANCED:1" in excel

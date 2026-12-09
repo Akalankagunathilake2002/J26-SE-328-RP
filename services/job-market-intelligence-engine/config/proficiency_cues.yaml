@@ -1,0 +1,75 @@
+# The level of a skill that a job ad asks for (app/processing/proficiency.py).
+#
+# Agreed with C03 (Salma, 7 Dec 2026). C01, C02 and C03 use the same three levels and scores. The
+# steps are equal; that is an assumption, and the evaluation reports it as one.
+scale:
+  BEGINNER: 0.3333
+  INTERMEDIATE: 0.6667
+  ADVANCED: 1.0
+
+# A role profile gets a level for a skill only when at least this many independent ads (different
+# companies; an ad without a company name counts on its own) state the same level. Otherwise the
+# level stays NULL, and C03 scores the skill by coverage only.
+min_supporting_ads: 2
+
+# Words that state a level. They count only when they come before the skill, in the same part of the
+# sentence: "Strong leadership, communication and problem-solving skills" gives all three skills
+# ADVANCED. When words follow each other ("strong proficiency in"), the first one gives the level.
+# Matched as whole words, ignoring case; a "-" matches a hyphen or a space.
+cues:
+  ADVANCED:
+    - expert
+    - expertise
+    - advanced
+    - in-depth
+    - extensive
+    - excellent
+    - outstanding
+    - exceptional
+    - strong
+    - deep knowledge
+    - deep understanding
+    - deep expertise
+    - thorough
+    - solid
+    - proven
+    - mastery
+    - highly skilled
+    - highly proficient
+  INTERMEDIATE:
+    - good
+    - sound
+    - working knowledge
+    - hands-on
+    - proficient
+    - proficiency
+    - competent
+    - competence
+    - practical knowledge
+    - practical experience
+    - well-versed
+    - experience in
+    - experience with
+    - experience using
+    - experienced in
+    - experienced with
+  BEGINNER:
+    - basic
+    - basics of
+    - fundamental
+    - fundamentals of
+    - familiarity with
+    - familiar with
+    - exposure to
+    - understanding of
+    - awareness of
+    - willing to learn
+    - willingness to learn
+    - beginner
+    - introductory
+
+# "3 years of experience in Java": years stated for the skill itself. Up to this many years is
+# BEGINNER, up to the next INTERMEDIATE, more is ADVANCED. A range ("2-3 years") counts its lower end.
+years:
+  BEGINNER: 1
+  INTERMEDIATE: 3
