@@ -394,22 +394,28 @@ async def test_skill_and_role_domain_associations(client: AsyncClient, admin_hea
     assert (await client.put("/ssks/skills/SK-NONEXISTENT/domains/DOM-10", headers=admin_headers)).status_code == 404
     assert (await client.put("/ssks/skills/SK-601/domains/DOM-NONEXISTENT", headers=admin_headers)).status_code == 404
 
-    assert (await client.get("/ssks/roles/RL-601/domains", headers=user_headers)).json() == []
-    res_r_put = await client.put("/ssks/roles/RL-601/domains/DOM-10", headers=admin_headers)
-    assert res_r_put.status_code == 200
-    assert res_r_put.json() == {"role_id": "RL-601", "domain_id": "DOM-10"}
-    assert (await client.put("/ssks/roles/RL-601/domains/DOM-10", headers=admin_headers)).status_code == 200
+    # Single-domain role contract on roles.domain_id
+    role_res = await client.get("/ssks/roles/RL-601", headers=user_headers)
+    assert role_res.status_code == 200
+    assert role_res.json()["domain_id"] is None
 
-    res_r_list = await client.get("/ssks/roles/RL-601/domains", headers=user_headers)
-    assert len(res_r_list.json()) == 1
-    assert res_r_list.json()[0]["code"] == "CLOUD"
+    patch_res = await client.patch("/ssks/roles/RL-601", headers=admin_headers, json={"domain_id": "DOM-10"})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["domain_id"] == "DOM-10"
 
-    assert (await client.delete("/ssks/roles/RL-601/domains/DOM-10", headers=admin_headers)).status_code == 204
-    assert (await client.get("/ssks/roles/RL-601/domains", headers=user_headers)).json() == []
-    assert (await client.delete("/ssks/roles/RL-601/domains/DOM-10", headers=admin_headers)).status_code == 404
+    filtered = await client.get("/ssks/roles/?domain_id=DOM-10", headers=user_headers)
+    assert filtered.status_code == 200
+    assert [r["role_id"] for r in filtered.json()] == ["RL-601"]
 
-    assert (await client.put("/ssks/roles/RL-NONEXISTENT/domains/DOM-10", headers=admin_headers)).status_code == 404
-    assert (await client.put("/ssks/roles/RL-601/domains/DOM-NONEXISTENT", headers=admin_headers)).status_code == 404
+    clear_res = await client.patch("/ssks/roles/RL-601", headers=admin_headers, json={"domain_id": None})
+    assert clear_res.status_code == 200
+    assert clear_res.json()["domain_id"] is None
+
+    bad_dom = await client.patch("/ssks/roles/RL-601", headers=admin_headers, json={"domain_id": "DOM-NONEXISTENT"})
+    assert bad_dom.status_code == 404
+
+    # Obsolete many-to-many role_domains endpoints are removed
+    assert (await client.get("/ssks/roles/RL-601/domains", headers=user_headers)).status_code == 404
 
 
 @pytest.mark.anyio
@@ -426,8 +432,6 @@ async def test_openapi_schema_contains_all_endpoints_and_no_snapshots(client: As
         "/ssks/candidates/relationships/{candidate_relationship_id}/review",
         "/ssks/skills/{skill_id}/domains",
         "/ssks/skills/{skill_id}/domains/{domain_id}",
-        "/ssks/roles/{role_id}/domains",
-        "/ssks/roles/{role_id}/domains/{domain_id}",
         "/ssks/skills/{skill_id}/aliases",
         "/ssks/roles/{role_id}/aliases",
         "/ssks/aliases/skills",

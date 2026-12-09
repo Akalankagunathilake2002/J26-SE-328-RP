@@ -16,7 +16,7 @@ from sqlalchemy import func, insert, select, text
 
 from app.db.base import Base
 from app.models import (
-    Domain, KnowledgeSource, Role, RoleAlias, RoleDomain, RoleExternalId,
+    Domain, KnowledgeSource, Role, RoleAlias, RoleExternalId,
     Skill, SkillAlias, SkillDomain, SkillExternalId,
 )
 
@@ -55,12 +55,12 @@ SOURCE_NAMES = {
 
 TABLES = [
     "knowledge_sources", "skills", "roles", "skill_aliases", "role_aliases",
-    "skill_domains", "role_domains", "skill_external_ids", "role_external_ids",
+    "skill_domains", "skill_external_ids", "role_external_ids",
 ]
 MODEL_BY_TABLE = {
     "knowledge_sources": KnowledgeSource, "skills": Skill, "roles": Role,
     "skill_aliases": SkillAlias, "role_aliases": RoleAlias,
-    "skill_domains": SkillDomain, "role_domains": RoleDomain,
+    "skill_domains": SkillDomain,
     "skill_external_ids": SkillExternalId, "role_external_ids": RoleExternalId,
 }
 
@@ -115,7 +115,7 @@ class Snapshot:
     skill_aliases: dict = field(default_factory=dict)  # alias_id -> (skill_id, alias_text)
     role_aliases: dict = field(default_factory=dict)
     skill_domains: set = field(default_factory=set)
-    role_domains: set = field(default_factory=set)
+    role_domains: dict = field(default_factory=dict)  # role_id -> domain_id | None
     skill_ext: dict = field(default_factory=dict)  # ext_id_id -> (skill_id, source_id, identifier)
     role_ext: dict = field(default_factory=dict)
     schema_problems: list = field(default_factory=list)
@@ -346,28 +346,50 @@ def _plan_aliases(plan: Plan, data: SeedData, snap: Snapshot) -> None:
 
 def _plan_domains(plan: Plan, data: SeedData, snap: Snapshot) -> None:
     seen = set()
+    planned_roles = {row["role_id"]: row for row in plan.inserts["roles"]}
     for row in data.entity_domains:
         entity_id = _clean(row["entity_id"])
+        codes = sorted({c.strip().upper() for c in _clean(row["domains"]).split(",") if c.strip()})
         if entity_id in plan.skill_ids:
-            table, parent_col, existing = "skill_domains", "skill_id", snap.skill_domains
+            for code in codes:
+                domain_id = snap.domains.get(code)
+                if domain_id is None:
+                    plan.skip("domains", entity_id, f"unknown_domain:{code}")
+                    continue
+                if ("skill_domains", entity_id, domain_id) in seen:
+                    continue
+                seen.add(("skill_domains", entity_id, domain_id))
+                if (entity_id, domain_id) in snap.skill_domains:
+                    plan.present["skill_domains"] += 1
+                    continue
+                plan.inserts["skill_domains"].append({"skill_id": entity_id, "domain_id": domain_id})
         elif entity_id in plan.role_ids:
-            table, parent_col, existing = "role_domains", "role_id", snap.role_domains
+            resolved_domains = []
+            for code in codes:
+                domain_id = snap.domains.get(code)
+                if domain_id is None:
+                    plan.skip("domains", entity_id, f"unknown_domain:{code}")
+                    continue
+                resolved_domains.append(domain_id)
+            if len(resolved_domains) > 1:
+                plan.conflicts.append(
+                    f"role {entity_id} has multiple domains in entity_domains.csv: {resolved_domains}"
+                )
+                continue
+            if resolved_domains:
+                domain_id = resolved_domains[0]
+                if entity_id in planned_roles:
+                    existing_planned = planned_roles[entity_id].get("domain_id")
+                    if existing_planned and existing_planned != domain_id:
+                        plan.conflicts.append(
+                            f"role {entity_id} has conflicting domains: {existing_planned} vs {domain_id}"
+                        )
+                        continue
+                    planned_roles[entity_id]["domain_id"] = domain_id
+                elif snap.role_domains.get(entity_id) == domain_id:
+                    plan.present["roles"] += 0
         else:
             plan.skip("domains", entity_id, "entity_not_imported")
-            continue
-
-        for code in {c.strip().upper() for c in _clean(row["domains"]).split(",") if c.strip()}:
-            domain_id = snap.domains.get(code)
-            if domain_id is None:
-                plan.skip("domains", entity_id, f"unknown_domain:{code}")
-                continue
-            if (table, entity_id, domain_id) in seen:
-                continue
-            seen.add((table, entity_id, domain_id))
-            if (entity_id, domain_id) in existing:
-                plan.present[table] += 1
-                continue
-            plan.inserts[table].append({parent_col: entity_id, "domain_id": domain_id})
 
 
 def _plan_external_ids(plan: Plan, data: SeedData, snap: Snapshot, sources: dict) -> None:
@@ -468,7 +490,7 @@ async def fetch_snapshot(session) -> Snapshot:
     snap.role_aliases = {r[0]: (r[1], r[2]) for r in await session.execute(
         select(RoleAlias.alias_id, RoleAlias.role_id, RoleAlias.alias_text))}
     snap.skill_domains = {tuple(r) for r in await session.execute(select(SkillDomain.skill_id, SkillDomain.domain_id))}
-    snap.role_domains = {tuple(r) for r in await session.execute(select(RoleDomain.role_id, RoleDomain.domain_id))}
+    snap.role_domains = {r[0]: r[1] for r in await session.execute(select(Role.role_id, Role.domain_id))}
     snap.skill_ext = {r[0]: tuple(r[1:]) for r in await session.execute(select(
         SkillExternalId.external_id, SkillExternalId.skill_id,
         SkillExternalId.source_id, SkillExternalId.external_identifier))}
@@ -519,8 +541,7 @@ async def verify_import(session, plan: Plan, expected_domains: dict) -> list[tup
         "role_aliases.role_id": "select count(*) from role_aliases a left join roles r on r.role_id = a.role_id where r.role_id is null",
         "skill_domains.skill_id": "select count(*) from skill_domains d left join skills s on s.skill_id = d.skill_id where s.skill_id is null",
         "skill_domains.domain_id": "select count(*) from skill_domains d left join domains x on x.domain_id = d.domain_id where x.domain_id is null",
-        "role_domains.role_id": "select count(*) from role_domains d left join roles r on r.role_id = d.role_id where r.role_id is null",
-        "role_domains.domain_id": "select count(*) from role_domains d left join domains x on x.domain_id = d.domain_id where x.domain_id is null",
+        "roles.domain_id": "select count(*) from roles r left join domains x on x.domain_id = r.domain_id where r.domain_id is not null and x.domain_id is null",
         "skill_external_ids.skill_id": "select count(*) from skill_external_ids e left join skills s on s.skill_id = e.skill_id where s.skill_id is null",
         "skill_external_ids.source_id": "select count(*) from skill_external_ids e left join knowledge_sources k on k.source_id = e.source_id where k.source_id is null",
         "role_external_ids.role_id": "select count(*) from role_external_ids e left join roles r on r.role_id = e.role_id where r.role_id is null",

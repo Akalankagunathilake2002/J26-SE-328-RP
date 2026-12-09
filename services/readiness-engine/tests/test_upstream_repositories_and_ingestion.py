@@ -34,7 +34,6 @@ from app.models.profiles import (  # noqa: E402
 )
 from app.repositories.ssks_repo import (  # noqa: E402
     domains_table,
-    role_domains_table,
     roles_table,
     skill_aliases_table,
     skill_embeddings_table,
@@ -242,6 +241,7 @@ SQLITE_DDL_STATEMENTS = [
         role_id TEXT PRIMARY KEY,
         preferred_name TEXT NOT NULL,
         description TEXT,
+        domain_id TEXT,
         status TEXT NOT NULL,
         created_at TIMESTAMP NOT NULL,
         updated_at TIMESTAMP NOT NULL
@@ -261,13 +261,6 @@ SQLITE_DDL_STATEMENTS = [
         skill_id TEXT NOT NULL,
         domain_id TEXT NOT NULL,
         PRIMARY KEY (skill_id, domain_id)
-    )
-    """,
-    """
-    CREATE TABLE ssks.role_domains (
-        role_id TEXT NOT NULL,
-        domain_id TEXT NOT NULL,
-        PRIMARY KEY (role_id, domain_id)
     )
     """,
     """
@@ -1292,6 +1285,7 @@ def test_ssks_active_verified_filtering_and_relationship_direction():
                             "role_id": "RL-FE",
                             "preferred_name": "Frontend Developer",
                             "description": "FE role",
+                            "domain_id": "DOM-IT",
                             "status": "ACTIVE",
                             "created_at": now,
                             "updated_at": now,
@@ -1300,6 +1294,7 @@ def test_ssks_active_verified_filtering_and_relationship_direction():
                             "role_id": "RL-OLD",
                             "preferred_name": "Legacy Role",
                             "description": "Retired role",
+                            "domain_id": "DOM-OLD",
                             "status": "RETIRED",
                             "created_at": now,
                             "updated_at": now,
@@ -1323,13 +1318,6 @@ def test_ssks_active_verified_filtering_and_relationship_direction():
                             "description": None,
                             "status": "RETIRED",
                         },
-                    ],
-                )
-                await seed_sess.execute(
-                    role_domains_table.insert(),
-                    [
-                        {"role_id": "RL-FE", "domain_id": "DOM-IT"},
-                        {"role_id": "RL-FE", "domain_id": "DOM-OLD"},
                     ],
                 )
                 await seed_sess.execute(

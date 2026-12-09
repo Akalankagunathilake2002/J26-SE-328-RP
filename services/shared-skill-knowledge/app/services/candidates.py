@@ -88,6 +88,19 @@ class CandidateService:
             name_map.update(await self.role_repo.get_preferred_names_by_ids(role_ids))
         return name_map
 
+    async def _resolve_role_domain_map(self, candidates: Sequence[CandidateEntity]) -> dict[str, str | None]:
+        role_ids = {
+            c.matched_entity_id
+            for c in candidates
+            if c.entity_type == "ROLE" and c.matched_entity_id is not None
+        }
+        domain_map: dict[str, str | None] = {}
+        for rid in role_ids:
+            role = await self.role_repo.get_by_id(rid)
+            if role is not None:
+                domain_map[rid] = role.domain_id
+        return domain_map
+
     async def _ensure_candidate_pipeline_schema_ready(self) -> None:
         # Fail closed with HTTP 503 if running against an incomplete or unmigrated schema.
         has_schema_fn = getattr(self.candidate_repo, "has_candidate_pipeline_schema", None)
@@ -107,6 +120,7 @@ class CandidateService:
         *,
         assigned_domain_ids: list[str] | None = None,
         created_alias_ids: list[uuid.UUID] | None = None,
+        role_domain_map: dict[str, str | None] | None = None,
     ) -> CandidateEntityOut:
         out = CandidateEntityOut.model_validate(candidate)
         updates: dict = {}
@@ -114,6 +128,17 @@ class CandidateService:
             updates["canonical_preferred_name"] = name_map.get(candidate.matched_entity_id)
         if assigned_domain_ids is not None:
             updates["assigned_domain_ids"] = assigned_domain_ids
+            if candidate.entity_type == "ROLE":
+                updates["assigned_domain_id"] = assigned_domain_ids[0] if assigned_domain_ids else None
+        elif (
+            candidate.entity_type == "ROLE"
+            and candidate.matched_entity_id
+            and role_domain_map is not None
+            and candidate.matched_entity_id in role_domain_map
+        ):
+            role_dom = role_domain_map[candidate.matched_entity_id]
+            updates["assigned_domain_id"] = role_dom
+            updates["assigned_domain_ids"] = [role_dom] if role_dom else []
         if created_alias_ids is not None:
             updates["created_alias_ids"] = created_alias_ids
         if updates:
@@ -157,7 +182,8 @@ class CandidateService:
         name_map = await self._resolve_canonical_name_map(candidates)
         if is_service:
             return [self._to_service_read_out(c, name_map) for c in candidates]
-        return [self._to_entity_out(c, name_map) for c in candidates]
+        role_domain_map = await self._resolve_role_domain_map(candidates)
+        return [self._to_entity_out(c, name_map, role_domain_map=role_domain_map) for c in candidates]
 
     async def get_candidate(
         self, candidate_entity_id: uuid.UUID, *, is_service: bool = False
@@ -171,7 +197,8 @@ class CandidateService:
         name_map = await self._resolve_canonical_name_map([candidate])
         if is_service:
             return self._to_service_read_out(candidate, name_map)
-        return self._to_entity_out(candidate, name_map)
+        role_domain_map = await self._resolve_role_domain_map([candidate])
+        return self._to_entity_out(candidate, name_map, role_domain_map=role_domain_map)
 
     async def _get_candidate_orm(self, candidate_entity_id: uuid.UUID) -> CandidateEntity:
         candidate = await self.candidate_repo.get_by_id(candidate_entity_id, include_submissions=True)
@@ -516,12 +543,55 @@ class CandidateService:
 
         return norm_alias
 
-    async def _stage_domains(self, entity_type: str, entity_id: str, domain_ids: list[str]) -> None:
+    async def _stage_skill_domains(self, skill_id: str, domain_ids: list[str]) -> None:
         for did in domain_ids:
-            if entity_type == "SKILL":
-                await self.domain_assoc_repo.stage_skill_domain(entity_id, did)
-            else:
-                await self.domain_assoc_repo.stage_role_domain(entity_id, did)
+            await self.domain_assoc_repo.stage_skill_domain(skill_id, did)
+
+    async def _resolve_review_domains(
+        self,
+        entity_type: str,
+        review_data: CandidateEntityReview,
+    ) -> tuple[list[str], bool]:
+        """Resolve and validate domain assignments for SKILL (0..N) or ROLE (0..1).
+
+        Returns ``(domain_ids, explicit_role_domain_update)``.
+        """
+        if entity_type == "SKILL":
+            if "domain_id" in review_data.model_fields_set and review_data.domain_id is not None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Use domain_ids for SKILL candidates",
+                )
+            return await self._validate_active_domains(review_data.domain_ids or []), False
+
+        if review_data.domain_ids is not None and len(review_data.domain_ids) > 1:
+            raise HTTPException(
+                status_code=422,
+                detail="ROLE candidates can be assigned at most one domain",
+            )
+        if (
+            review_data.domain_id is not None
+            and review_data.domain_ids
+            and review_data.domain_ids[0] != review_data.domain_id
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="domain_id and domain_ids conflict",
+            )
+
+        has_domain_id = "domain_id" in review_data.model_fields_set
+        has_domain_ids = "domain_ids" in review_data.model_fields_set
+        if has_domain_id:
+            chosen = review_data.domain_id
+        elif review_data.domain_ids:
+            chosen = review_data.domain_ids[0]
+        else:
+            chosen = None
+
+        if chosen is not None:
+            validated = await self._validate_active_domains([chosen])
+            return validated, True
+        return [], has_domain_id or (has_domain_ids and review_data.domain_ids == [])
 
     async def review_candidate(
         self,
@@ -633,7 +703,7 @@ class CandidateService:
 
             await self._check_active_alias_conflict(candidate.entity_type, norm_name, effective_name)
 
-            assigned_domains = await self._validate_active_domains(review_data.domain_ids or [])
+            assigned_domains, _ = await self._resolve_review_domains(candidate.entity_type, review_data)
             await self._validate_external_ids(ext_repo, review_data.external_ids)
 
             alias_plan: list[CandidateReviewAliasItem] = list(review_data.aliases)
@@ -688,14 +758,14 @@ class CandidateService:
                         skill_nature=effective_skill_nature,
                     )
                     canonical_id = created_entity.skill_id
+                    await self._stage_skill_domains(canonical_id, assigned_domains)
                 else:
                     created_entity = await self.role_repo.stage_create(
                         preferred_name=effective_name,
                         description=effective_desc,
+                        domain_id=assigned_domains[0] if assigned_domains else None,
                     )
                     canonical_id = created_entity.role_id
-
-                await self._stage_domains(candidate.entity_type, canonical_id, assigned_domains)
 
                 for ext in review_data.external_ids:
                     await ext_repo.stage_add(canonical_id, ext.source_id, ext.external_identifier)
@@ -763,7 +833,9 @@ class CandidateService:
                     detail=f"Target {label.lower()} '{target_id}' is not ACTIVE (status: {target.status})",
                 )
 
-            assigned_domains = await self._validate_active_domains(review_data.domain_ids or [])
+            assigned_domains, update_role_domain = await self._resolve_review_domains(
+                candidate.entity_type, review_data
+            )
             await self._validate_external_ids(ext_repo, review_data.external_ids)
 
             norm_alias: str | None = None
@@ -795,7 +867,15 @@ class CandidateService:
                     created_alias_id = alias_obj.alias_id
                     created_alias_ids.append(alias_obj.alias_id)
 
-                await self._stage_domains(candidate.entity_type, target_id, assigned_domains)
+                if candidate.entity_type == "SKILL":
+                    await self._stage_skill_domains(target_id, assigned_domains)
+                elif update_role_domain:
+                    target.domain_id = assigned_domains[0] if assigned_domains else None
+                    target.updated_at = now
+                    session.add(target)
+                    await session.flush()
+                else:
+                    assigned_domains = [target.domain_id] if target.domain_id else []
 
                 for ext in review_data.external_ids:
                     await ext_repo.stage_add(target_id, ext.source_id, ext.external_identifier)

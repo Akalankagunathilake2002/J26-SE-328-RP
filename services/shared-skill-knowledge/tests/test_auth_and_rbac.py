@@ -13,7 +13,7 @@ from app.core.security import clear_role_cache
 from app.main import app, lifespan
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.core import Domain, Role, Skill
-from app.models.relationships import RoleDomain, SkillRelationship
+from app.models.relationships import SkillRelationship
 from tests.conftest import (
     ADMIN_UUID,
     HR_UUID,
@@ -613,27 +613,26 @@ async def test_internal_service_key_permissions_and_fail_closed(
 
 
 @pytest.mark.anyio
-async def test_internal_service_key_reads_role_domains_only(client: AsyncClient, service_headers):
-    """C01 fills its role profiles' domain_id from a role's domains: services may read them, not change them."""
+async def test_internal_service_key_reads_roles_only(client: AsyncClient, service_headers):
+    """C01 fills its role profiles' domain_id from GET /ssks/roles/{id}: services may read, not mutate."""
     async with TestingSessionLocal() as session:
-        session.add(Role(role_id="RL-20", preferred_name="Payroll Specialist"))
         session.add(Domain(domain_id="DOM-HR", name="Human Resources", code="HR"))
         session.add(Domain(domain_id="DOM-IT", name="Information Technology", code="IT"))
         await session.commit()
-        session.add(RoleDomain(role_id="RL-20", domain_id="DOM-HR"))
+        session.add(Role(role_id="RL-20", preferred_name="Payroll Specialist", domain_id="DOM-HR"))
         await session.commit()
 
-    res = await client.get("/ssks/roles/RL-20/domains", headers=service_headers)
+    res = await client.get("/ssks/roles/RL-20", headers=service_headers)
     assert res.status_code == 200
-    assert [d["domain_id"] for d in res.json()] == ["DOM-HR"]
-    assert (await client.get("/ssks/roles/RL-404/domains", headers=service_headers)).status_code == 404
+    assert res.json()["domain_id"] == "DOM-HR"
+    assert (await client.get("/ssks/roles/RL-404", headers=service_headers)).status_code == 404
 
     # Still read-only for services, and closed without a credential
-    assert (await client.put("/ssks/roles/RL-20/domains/DOM-IT", headers=service_headers)).status_code == 403
-    assert (await client.delete("/ssks/roles/RL-20/domains/DOM-HR", headers=service_headers)).status_code == 403
-    assert (await client.get("/ssks/roles/RL-20/domains")).status_code == 401
+    assert (await client.patch("/ssks/roles/RL-20", headers=service_headers, json={"domain_id": "DOM-IT"})).status_code == 403
+    assert (await client.post("/ssks/roles/", headers=service_headers, json={"preferred_name": "Test Role"})).status_code == 403
+    assert (await client.get("/ssks/roles/RL-20")).status_code == 401
     assert (
-        await client.get("/ssks/roles/RL-20/domains", headers={"X-Internal-Service-Key": "wrong-key-that-does-not-match-configured-secret"})
+        await client.get("/ssks/roles/RL-20", headers={"X-Internal-Service-Key": "wrong-key-that-does-not-match-configured-secret"})
     ).status_code == 401
 
 

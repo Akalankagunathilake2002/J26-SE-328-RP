@@ -26,6 +26,7 @@ export interface RoleItem {
   role_id: string;
   preferred_name: string;
   description: string | null;
+  domain_id: string | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -119,6 +120,7 @@ export interface CandidateEntityItem {
   description: string | null;
   proposed_skill_type: string | null;
   proposed_skill_nature: string | null;
+  proposed_domain_id?: string | null;
   proposed_domain_ids: string[];
   source_component: string | null;
   source_reference: string | null;
@@ -131,6 +133,7 @@ export interface CandidateEntityItem {
   canonical_preferred_name: string | null;
   resolved_name: string | null;
   created_alias_id: string | null;
+  assigned_domain_id?: string | null;
   assigned_domain_ids?: string[];
   created_alias_ids?: string[];
   review_note: string | null;
@@ -171,6 +174,7 @@ export interface CandidateEntityApproveNewPayload {
   description?: string | null;
   skill_type?: string;
   skill_nature?: string | null;
+  domain_id?: string | null;
   domain_ids?: string[];
   aliases?: CandidateReviewAliasItem[];
   add_submitted_name_as_alias?: boolean;
@@ -187,6 +191,7 @@ export interface CandidateEntityMapExistingPayload {
   alias_name?: string;
   alias_text?: string;
   alias_verification_status?: "VERIFIED" | "UNVERIFIED";
+  domain_id?: string | null;
   domain_ids?: string[];
   external_ids?: CandidateReviewExternalIdItem[];
   source_id?: string | null;
@@ -387,23 +392,6 @@ export async function associateSkillDomain(
   return res.json();
 }
 
-// Associates a canonical role with a domain.
-export async function associateRoleDomain(
-  roleId: string,
-  domainId: string,
-): Promise<{ role_id: string; domain_id: string }> {
-  const url = resolveSsksUrl(
-    `/ssks/roles/${encodeURIComponent(roleId)}/domains/${encodeURIComponent(domainId)}`,
-  );
-  const res = await safeFetch(url, {
-    method: "PUT",
-  });
-  if (!res.ok) {
-    await handleApiError(res, `Failed to associate role with domain (${res.status})`);
-  }
-  return res.json();
-}
-
 // Fetches canonical roles with optional filtering, search, and pagination.
 export async function fetchSsksRoles(params?: {
   limit?: number;
@@ -455,10 +443,14 @@ export async function fetchSsksRolesAll(params?: {
   return allRoles;
 }
 
-// Creates a new canonical role, with optional automatic domain linking.
+// Creates a new canonical role with optional single-domain assignment.
 export async function createSsksRole(payload: CreateRolePayload): Promise<RoleItem> {
   const { domain_id, role_id, ...roleData } = payload;
-  const bodyData = role_id && role_id.trim() ? { ...roleData, role_id: role_id.trim() } : roleData;
+  const bodyData = {
+    ...roleData,
+    ...(role_id && role_id.trim() ? { role_id: role_id.trim() } : {}),
+    ...(domain_id && domain_id.trim() ? { domain_id: domain_id.trim() } : {}),
+  };
   const res = await safeFetch(resolveSsksUrl("/ssks/roles/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -467,17 +459,7 @@ export async function createSsksRole(payload: CreateRolePayload): Promise<RoleIt
   if (!res.ok) {
     await handleApiError(res, "Failed to create role");
   }
-  const createdRole: RoleItem = await res.json();
-
-  if (domain_id && createdRole.role_id) {
-    try {
-      await associateRoleDomain(createdRole.role_id, domain_id);
-    } catch (assocErr) {
-      console.warn("Failed to associate domain to role:", assocErr);
-    }
-  }
-
-  return createdRole;
+  return res.json();
 }
 
 // Fetches canonical skills with optional filtering, search, and pagination.

@@ -140,10 +140,3 @@ class SkillDomainAssociationOut(BaseModel):
     domain_id: str
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class RoleDomainAssociationOut(BaseModel):
-    role_id: str
-    domain_id: str
-
-    model_config = ConfigDict(from_attributes=True)

@@ -13,13 +13,6 @@ class SkillDomain(Base):
     domain_id: Mapped[str] = mapped_column(String(50), ForeignKey("domains.domain_id", ondelete="CASCADE"), primary_key=True)
 
 
-class RoleDomain(Base):
-    __tablename__ = "role_domains"
-
-    role_id: Mapped[str] = mapped_column(String(50), ForeignKey("roles.role_id", ondelete="CASCADE"), primary_key=True)
-    domain_id: Mapped[str] = mapped_column(String(50), ForeignKey("domains.domain_id", ondelete="CASCADE"), primary_key=True)
-
-
 class SkillRelationship(Base):
     __tablename__ = "skill_relationships"
 

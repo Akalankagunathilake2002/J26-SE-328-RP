@@ -136,9 +136,12 @@ export function CandidateEntityMapExistingForm({
 
   const toggleDomain = (domainId: string) => {
     setConfirming(false);
-    setSelectedDomains((prev) =>
-      prev.includes(domainId) ? prev.filter((id) => id !== domainId) : [...prev, domainId],
-    );
+    setSelectedDomains((prev) => {
+      if (candidate.entity_type === "ROLE") {
+        return prev.includes(domainId) ? [] : [domainId];
+      }
+      return prev.includes(domainId) ? prev.filter((id) => id !== domainId) : [...prev, domainId];
+    });
   };
 
   const handleReviewBeforeSubmit = () => {
@@ -417,35 +420,59 @@ export function CandidateEntityMapExistingForm({
         )}
       </div>
 
-      {/* Additive Domain Associations */}
+      {/* Domain Association Control */}
       {activeDomains.length > 0 && (
         <div>
           <label className="block text-xs font-black text-ink">
-            Additive Domain Associations (Optional)
+            {candidate.entity_type === "ROLE"
+              ? "Canonical Domain Update (Optional)"
+              : "Additive Domain Associations (Optional)"}
           </label>
           <p className="text-[11px] text-muted">
-            Selected domains are added to the target entity without removing its existing domain associations.
+            {candidate.entity_type === "ROLE"
+              ? "Optionally assign or replace the target role's single canonical domain."
+              : "Selected domains are added to the target entity without removing its existing domain associations."}
           </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {activeDomains.map((dom) => {
-              const isSelected = selectedDomains.includes(dom.domain_id);
-              return (
-                <button
-                  key={dom.domain_id}
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => toggleDomain(dom.domain_id)}
-                  className={`rounded-lg border-2 px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                    isSelected
-                      ? "border-ink bg-[#7df9ff] text-ink"
-                      : "border-ink/25 bg-white text-muted hover:border-ink hover:text-ink"
-                  }`}
-                >
+          {candidate.entity_type === "ROLE" ? (
+            <select
+              value={selectedDomains[0] || ""}
+              disabled={isSubmitting}
+              onChange={(e) => {
+                const val = e.target.value;
+                setConfirming(false);
+                setSelectedDomains(val ? [val] : []);
+              }}
+              className="mt-1.5 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-xs font-bold text-ink focus:outline-none cursor-pointer"
+            >
+              <option value="">Keep existing role domain</option>
+              {activeDomains.map((dom) => (
+                <option key={dom.domain_id} value={dom.domain_id}>
                   {dom.name} ({dom.domain_id})
-                </button>
-              );
-            })}
-          </div>
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {activeDomains.map((dom) => {
+                const isSelected = selectedDomains.includes(dom.domain_id);
+                return (
+                  <button
+                    key={dom.domain_id}
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => toggleDomain(dom.domain_id)}
+                    className={`rounded-lg border-2 px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                      isSelected
+                        ? "border-ink bg-[#7df9ff] text-ink"
+                        : "border-ink/25 bg-white text-muted hover:border-ink hover:text-ink"
+                    }`}
+                  >
+                    {dom.name} ({dom.domain_id})
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

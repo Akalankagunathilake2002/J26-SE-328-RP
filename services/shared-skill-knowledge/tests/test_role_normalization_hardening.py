@@ -11,7 +11,6 @@ from app.config.settings import get_settings
 from app.core.cache import TaxonomyCache, get_taxonomy_cache
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.core import Domain, Role, Skill
-from app.models.relationships import RoleDomain
 from app.models.sources import KnowledgeSource
 from app.schemas.normalization import BulkNormalizeRequest
 from app.services.normalization import NormalizationService
@@ -85,12 +84,14 @@ async def _seed_full_taxonomy(*, include_skills: bool = False) -> dict[str, int]
                 for s in sources
             ]
         )
+        role_domain_by_role = {rd["role_id"]: rd["domain_id"] for rd in role_domains}
         session.add_all(
             [
                 Role(
                     role_id=r["role_id"],
                     preferred_name=r["preferred_name"],
                     description=r["description"],
+                    domain_id=role_domain_by_role.get(r["role_id"]),
                     status=r["status"],
                 )
                 for r in roles
@@ -113,7 +114,6 @@ async def _seed_full_taxonomy(*, include_skills: bool = False) -> dict[str, int]
             )
         await session.flush()
 
-        session.add_all([RoleDomain(role_id=rd["role_id"], domain_id=rd["domain_id"]) for rd in role_domains])
         session.add_all(
             [
                 RoleAlias(

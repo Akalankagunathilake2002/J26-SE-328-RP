@@ -77,7 +77,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan.inserts["skill_aliases"][0]["skill_id"], "SK-000007")
         self.assertEqual(plan.inserts["role_aliases"][0]["role_id"], "RL-000042")
         self.assertEqual({r["domain_id"] for r in plan.inserts["skill_domains"]}, {"DOM-IT", "DOM-BUS"})
-        self.assertEqual(plan.inserts["role_domains"], [{"role_id": "RL-000042", "domain_id": "DOM-HR"}])
+        self.assertEqual(plan.inserts["roles"][0]["domain_id"], "DOM-HR")
         self.assertEqual(plan.inserts["skill_external_ids"][0]["skill_id"], "SK-000007")
         self.assertEqual(plan.inserts["role_external_ids"][0]["role_id"], "RL-000042")
 
@@ -191,7 +191,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                       entity("SK-000002", name="java", status="PENDING_REVIEW")],
             aliases=[alias("AL-000001", "SK-000001", "py"), alias("AL-000002", "SK-000001", "py2", "False"),
                      alias("AL-000003", "RL-000001", "data analyst")],
-            entity_domains=[{"entity_id": "SK-000001", "domains": "IT"}, {"entity_id": "RL-000001", "domains": "BUSINESS, HR"}],
+            entity_domains=[{"entity_id": "SK-000001", "domains": "IT"}, {"entity_id": "RL-000001", "domains": "BUSINESS"}],
             external_ids=[ext("EXT-000001", "SK-000001"), ext("EXT-000002", "RL-000001", "ONET", "15-1", "29.0")],
         )
 
@@ -215,7 +215,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(ok for _, ok, _ in first.checks))
         counts = {t: await self.count(t) for t in first.after}
         self.assertEqual((counts["skills"], counts["roles"], counts["skill_aliases"], counts["role_aliases"]), (1, 1, 1, 1))
-        self.assertEqual((counts["skill_domains"], counts["role_domains"], counts["knowledge_sources"]), (1, 2, 2))
+        self.assertEqual((counts["skill_domains"], counts["knowledge_sources"]), (1, 2))
         self.assertEqual(counts["domains"], 3)
 
         second = await self.run_apply()

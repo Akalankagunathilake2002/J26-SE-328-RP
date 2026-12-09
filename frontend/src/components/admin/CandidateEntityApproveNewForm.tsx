@@ -48,12 +48,16 @@ export function CandidateEntityApproveNewForm({
   const initialProposedDomains = (candidate.proposed_domain_ids || []).filter((id) =>
     activeDomainSet.has(id),
   );
+  const initialDomainsForType =
+    candidate.entity_type === "ROLE"
+      ? initialProposedDomains.slice(0, 1)
+      : initialProposedDomains;
 
   const [preferredName, setPreferredName] = useState(candidate.submitted_name);
   const [description, setDescription] = useState(candidate.description || "");
   const [skillType, setSkillType] = useState(candidate.proposed_skill_type || "");
   const [skillNature, setSkillNature] = useState(candidate.proposed_skill_nature || "");
-  const [selectedDomains, setSelectedDomains] = useState<string[]>(initialProposedDomains);
+  const [selectedDomains, setSelectedDomains] = useState<string[]>(initialDomainsForType);
   const [addSubmittedAsAlias, setAddSubmittedAsAlias] = useState(false);
   const [aliases, setAliases] = useState<CandidateReviewAliasItem[]>([]);
   const [externalIds, setExternalIds] = useState<CandidateReviewExternalIdItem[]>([]);
@@ -72,9 +76,12 @@ export function CandidateEntityApproveNewForm({
   const toggleDomain = (domainId: string) => {
     setErrorInfo(null);
     setConfirming(false);
-    setSelectedDomains((prev) =>
-      prev.includes(domainId) ? prev.filter((id) => id !== domainId) : [...prev, domainId],
-    );
+    setSelectedDomains((prev) => {
+      if (candidate.entity_type === "ROLE") {
+        return prev.includes(domainId) ? [] : [domainId];
+      }
+      return prev.includes(domainId) ? prev.filter((id) => id !== domainId) : [...prev, domainId];
+    });
   };
 
   const handleReviewBeforeSubmit = () => {
@@ -271,16 +278,39 @@ export function CandidateEntityApproveNewForm({
           </div>
         )}
 
-        {/* Active Domain Association Pills */}
+        {/* Active Domain Association Controls */}
         <div>
           <label className="block text-xs font-black text-ink">
-            Active Domains ({selectedDomains.length} selected)
+            {candidate.entity_type === "ROLE"
+              ? `Canonical Domain (${selectedDomains[0] ? selectedDomains[0] : "None"})`
+              : `Active Domains (${selectedDomains.length} selected)`}
           </label>
           <p className="text-[11px] text-muted">
-            Only existing ACTIVE taxonomy domains can be associated.
+            {candidate.entity_type === "ROLE"
+              ? "A canonical role may belong to at most one ACTIVE domain (optional)."
+              : "Only existing ACTIVE taxonomy domains can be associated."}
           </p>
           {activeDomains.length === 0 ? (
             <p className="mt-1 text-xs italic text-muted">No active domains loaded.</p>
+          ) : candidate.entity_type === "ROLE" ? (
+            <select
+              value={selectedDomains[0] || ""}
+              disabled={isSubmitting}
+              onChange={(e) => {
+                const val = e.target.value;
+                setErrorInfo(null);
+                setConfirming(false);
+                setSelectedDomains(val ? [val] : []);
+              }}
+              className="mt-1.5 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-xs font-bold text-ink focus:outline-none cursor-pointer"
+            >
+              <option value="">No domain (unassigned)</option>
+              {activeDomains.map((dom) => (
+                <option key={dom.domain_id} value={dom.domain_id}>
+                  {dom.name} ({dom.domain_id})
+                </option>
+              ))}
+            </select>
           ) : (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {activeDomains.map((dom) => {

@@ -7,7 +7,6 @@ import pytest
 from app.core.cache import get_taxonomy_cache
 from app.models.aliases import RoleAlias
 from app.models.core import Domain, Role
-from app.models.relationships import RoleDomain
 from app.models.sources import KnowledgeSource
 from tests.conftest import TestingSessionLocal
 
@@ -55,19 +54,18 @@ async def _seed_roles_from_csv() -> None:
                     source_version=s["source_version"],
                 )
             )
+        role_domain_by_role = {rd["role_id"]: rd["domain_id"] for rd in role_domains}
         for r in roles:
             session.add(
                 Role(
                     role_id=r["role_id"],
                     preferred_name=r["preferred_name"],
                     description=r["description"],
+                    domain_id=role_domain_by_role.get(r["role_id"]),
                     status=r["status"],
                 )
             )
         await session.flush()
-
-        for rd in role_domains:
-            session.add(RoleDomain(role_id=rd["role_id"], domain_id=rd["domain_id"]))
 
         for a in role_aliases:
             src_id = source_uuid_by_code.get(a["source_id"]) if a["source_id"] != "NULL" else None
@@ -90,9 +88,9 @@ async def test_remediated_role_aliases_and_domain_coverage(client, user_headers,
     await _seed_roles_from_csv()
 
     # Verify RL-000094 has DOM-IT domain association.
-    dom_res = await client.get("/ssks/roles/RL-000094/domains", headers=user_headers)
+    dom_res = await client.get("/ssks/roles/RL-000094", headers=user_headers)
     assert dom_res.status_code == 200
-    assert [d["domain_id"] for d in dom_res.json()] == ["DOM-IT"]
+    assert dom_res.json()["domain_id"] == "DOM-IT"
 
     # 1. All 32 reassigned aliases resolve to their approved canonical roles.
     reassigned_cases = [

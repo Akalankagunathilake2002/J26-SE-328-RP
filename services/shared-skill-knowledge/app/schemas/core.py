@@ -70,6 +70,7 @@ class SkillOut(SkillBase):
 class RoleBase(BaseModel):
     preferred_name: Name255
     description: str | None = None
+    domain_id: Id50 | None = None
     status: EntityStatus = "ACTIVE"
 
 
@@ -80,6 +81,7 @@ class RoleCreate(RoleBase):
 class RoleUpdate(BaseModel):
     preferred_name: Name255 | None = None
     description: str | None = None
+    domain_id: Id50 | None = None
     status: EntityStatus | None = None
 
 

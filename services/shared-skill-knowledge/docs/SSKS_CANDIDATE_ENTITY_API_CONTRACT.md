@@ -372,7 +372,7 @@ Response (`200 OK`):
 1. Verify `candidate.review_status == "PENDING"` (`409` otherwise).
 2. Resolve `effective_name = (review.preferred_name or candidate.submitted_name).strip()` and `norm_name = normalize_name(effective_name)`.
 3. Validate `skill_type` (required for `SKILL`) and `skill_nature` (`SKILL` only), and verify no `SKILL`/`ROLE` canonical or `VERIFIED` alias collides with `norm_name` (`409` on collision).
-4. Validate all `domain_ids` exist and have `status == "ACTIVE"` (`404` if missing, `422` if `RETIRED`/`INACTIVE`).
+4. Validate domain assignments: for `SKILL`, validate all `domain_ids` exist and have `status == "ACTIVE"` (`404` if missing, `422` if `RETIRED`/`INACTIVE`); for `ROLE`, allow at most one `ACTIVE` domain (`domain_id` or `domain_ids` of length ≤ 1).
 5. Validate all requested `aliases` (and `submitted_name` if `add_submitted_name_as_alias=True`) against alias collision rules (Section 9) and external IDs against `knowledge_sources`.
 6. Within one atomic transaction:
    - Generate canonical `SK-xxxxxx` or `RL-xxxxxx` via `generate_prefixed_sequence_id` with collision retry.
@@ -392,7 +392,7 @@ Response (`200 OK`):
 4. **Explicit Alias Creation Only:**
    - If `create_alias == False` (default): do **not** create any alias row; `created_alias_id = null`.
    - If `create_alias == True`: compute `alias_text = (review.alias_text or candidate.submitted_name).strip()` and run full alias validation & collision checks (Section 9). Insert `SkillAlias` or `RoleAlias` with `verification_status = review.alias_verification_status` (default `"VERIFIED"`).
-5. **Additive Domain Associations:** For any `domain_ids` provided, verify `ACTIVE` domains exist and add missing `SkillDomain` / `RoleDomain` links idempotently without removing existing domains on the target canonical entity.
+5. **Domain Associations:** For `SKILL`, verify `ACTIVE` domains exist and add missing `SkillDomain` links idempotently without removing existing domains. For `ROLE`, if a single `domain_id` (or single-item `domain_ids`) is provided, update `roles.domain_id` (`0..1` cardinality).
 6. Update `candidate_entities`: `review_status="APPROVED"`, `resolution_outcome="MAPPED_EXISTING"`, `matched_entity_id=target_entity_id`, `created_alias_id=<alias_id or null>`, `review_note`, `reviewed_at=now()`, `reviewed_by=principal.user_id`, `updated_at=now()`.
 7. Commit atomically and invalidate only the affected `TaxonomyCache` slot if an alias was added/verified.
 
@@ -423,14 +423,14 @@ Reuses and tightens `AliasService` (`app/services/aliases.py`) and `CandidateSer
 
 ## 10. Domain Association Rules
 
-Uses existing `domains`, `skill_domains`, and `role_domains` tables (`app/models/core.py`, `app/models/relationships.py`) without auto-creating domains.
+Uses `domains`, `skill_domains` (`Skill → 0..N domains`), and `roles.domain_id` (`Role → 0..1 domain`) (`app/models/core.py`, `app/models/relationships.py`) without auto-creating domains.
 
 | Scenario | Domain Validation & Persistence Rule |
 |---|---|
 | **New Canonical Skill (`APPROVE_NEW`)** | Admin selects 0 or more existing `ACTIVE` domains (`domain_ids`). SSKS verifies each domain exists (`404` if absent) and `status == "ACTIVE"` (`422` if inactive/retired), then inserts `(skill_id, domain_id)` rows in `skill_domains` atomically. |
-| **New Canonical Role (`APPROVE_NEW`)** | Same as above: verifies `ACTIVE` domains and inserts `(role_id, domain_id)` rows in `role_domains` atomically. (Note: `roles` in Neon Phase 2B each have domain coverage; UI should prompt/encourage at least 1 domain for roles.) |
+| **New Canonical Role (`APPROVE_NEW`)** | Admin selects 0 or 1 existing `ACTIVE` domain (`domain_id` or single-item `domain_ids`). SSKS verifies the domain is `ACTIVE` and persists `roles.domain_id` atomically (`NULL` if unassigned; > 1 domain rejected with `422`). |
 | **Existing Canonical Skill (`MAP_EXISTING`)** | Optional additive association: inserts any `domain_ids` not already in `skill_domains` idempotently; **never deletes** existing domain associations on the target skill. |
-| **Existing Canonical Role (`MAP_EXISTING`)** | Optional additive association: inserts any `domain_ids` not already in `role_domains` idempotently; **never deletes** existing domain associations on the target role. |
+| **Existing Canonical Role (`MAP_EXISTING`)** | Optional single-domain update: if `domain_id` (or single-item `domain_ids`) is provided, sets/updates `roles.domain_id`; if omitted, preserves the target role's existing `domain_id`. |
 | **Missing Domain Needed** | Admin must create the domain separately via `POST /ssks/domains/` (`require_admin`) outside the candidate approval transaction. |
 
 ---

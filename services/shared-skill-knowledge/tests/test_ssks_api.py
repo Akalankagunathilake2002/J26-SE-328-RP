@@ -2,7 +2,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 from app.models.core import Skill, Domain
-from app.models.relationships import SkillDomain, RoleDomain, SkillRelationship
+from app.models.relationships import SkillDomain, SkillRelationship
 from tests.conftest import TestingSessionLocal
 
 
@@ -182,16 +182,13 @@ async def test_skill_pagination_and_filters(client, admin_headers, user_headers)
 @pytest.mark.anyio
 async def test_role_crud_pagination_and_filters(client, admin_headers, user_headers):
     await _seed_domains()
-    for rid, status in [("RL-1", "ACTIVE"), ("RL-2", "ACTIVE"), ("RL-3", "INACTIVE")]:
+    for rid, status, dom in [("RL-1", "ACTIVE", None), ("RL-2", "ACTIVE", "DOM-HR"), ("RL-3", "INACTIVE", None)]:
         res = await client.post(
             "/ssks/roles/",
             headers=admin_headers,
-            json={"role_id": rid, "preferred_name": rid, "status": status},
+            json={"role_id": rid, "preferred_name": rid, "status": status, **({"domain_id": dom} if dom else {})},
         )
         assert res.status_code == 201
-    async with TestingSessionLocal() as session:
-        session.add(RoleDomain(role_id="RL-2", domain_id="DOM-HR"))
-        await session.commit()
 
     ids = lambda r: [x["role_id"] for x in r.json()]
     assert (await client.get("/ssks/roles/RL-1", headers=user_headers)).json()["role_id"] == "RL-1"

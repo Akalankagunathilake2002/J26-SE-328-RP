@@ -8,7 +8,6 @@ from app.models.relationships import (
     SkillRelationship,
     CandidateSkillRelationship,
     SkillDomain,
-    RoleDomain,
 )
 from app.repositories.base import ConflictError
 from app.repositories.core import DomainRepository, SkillRepository, RoleRepository
@@ -361,29 +360,3 @@ class DomainAssociationService:
                 detail=f"Association between skill '{skill_id}' and domain '{domain_id}' not found",
             )
         await self.assoc_repo.delete_skill_domain(assoc)
-
-    async def list_role_domains(self, role_id: str) -> Sequence[Domain]:
-        if not await self.role_repo.get_by_id(role_id):
-            raise HTTPException(status_code=404, detail=f"Role '{role_id}' not found")
-        return await self.assoc_repo.get_role_domains(role_id)
-
-    async def associate_role_domain(self, role_id: str, domain_id: str) -> RoleDomain:
-        if not await self.role_repo.get_by_id(role_id):
-            raise HTTPException(status_code=404, detail=f"Role '{role_id}' not found")
-        if not await self.domain_repo.get_by_id(domain_id):
-            raise HTTPException(status_code=404, detail=f"Domain '{domain_id}' not found")
-        try:
-            return await self.assoc_repo.add_role_domain(role_id, domain_id)
-        except ConflictError:
-            raise HTTPException(status_code=409, detail="Role-domain association conflict")
-
-    async def remove_role_domain(self, role_id: str, domain_id: str) -> None:
-        if not await self.role_repo.get_by_id(role_id):
-            raise HTTPException(status_code=404, detail=f"Role '{role_id}' not found")
-        assoc = await self.assoc_repo.get_role_domain(role_id, domain_id)
-        if not assoc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Association between role '{role_id}' and domain '{domain_id}' not found",
-            )
-        await self.assoc_repo.delete_role_domain(assoc)

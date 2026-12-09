@@ -72,6 +72,7 @@ class CandidateEntityCreate(BaseModel):
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
     proposed_skill_type: SkillType | None = None
     proposed_skill_nature: SkillNature | None = None
+    proposed_domain_id: Id50 | None = None
     proposed_domain_ids: list[Id50] = Field(default_factory=list, max_length=20)
     source_component: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)] | None = None
     source_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None = None
@@ -86,6 +87,13 @@ class CandidateEntityCreate(BaseModel):
     @classmethod
     def _validate_submitted_name(cls, value: object) -> str:
         return validate_candidate_submitted_name(value)
+
+    @field_validator("proposed_domain_id")
+    @classmethod
+    def _validate_domain_id(cls, value: str | None) -> str | None:
+        if value is not None and not _DOMAIN_ID_RE.match(value):
+            raise ValueError(f"Invalid domain ID format: '{value}' (expected DOM-*)")
+        return value
 
     @field_validator("proposed_domain_ids")
     @classmethod
@@ -113,6 +121,20 @@ class CandidateEntityCreate(BaseModel):
                 raise ValueError(
                     "Skill-specific fields (proposed_skill_type, proposed_skill_nature) cannot be set for ROLE candidates"
                 )
+            if len(self.proposed_domain_ids) > 1:
+                raise ValueError("ROLE candidates can propose at most one domain")
+            if (
+                self.proposed_domain_id is not None
+                and self.proposed_domain_ids
+                and self.proposed_domain_ids[0] != self.proposed_domain_id
+            ):
+                raise ValueError("proposed_domain_id and proposed_domain_ids conflict")
+            if self.proposed_domain_id is not None and not self.proposed_domain_ids:
+                self.proposed_domain_ids = [self.proposed_domain_id]
+            elif self.proposed_domain_ids and self.proposed_domain_id is None:
+                self.proposed_domain_id = self.proposed_domain_ids[0]
+        elif self.proposed_domain_id is not None:
+            raise ValueError("proposed_domain_id is only supported for ROLE candidates; use proposed_domain_ids for SKILL")
         return self
 
 
@@ -143,6 +165,7 @@ class CandidateEntityReview(BaseModel):
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
     skill_type: SkillType | None = None
     skill_nature: SkillNature | None = None
+    domain_id: Id50 | None = None
     domain_ids: list[Id50] | None = Field(default=None, max_length=20)
     aliases: list[CandidateReviewAliasItem] = Field(default_factory=list, max_length=20)
     add_submitted_name_as_alias: bool = False
@@ -169,6 +192,13 @@ class CandidateEntityReview(BaseModel):
         if value is None:
             return None
         return _ensure_no_control_chars(value, info.field_name)
+
+    @field_validator("domain_id")
+    @classmethod
+    def _validate_domain_id(cls, value: str | None) -> str | None:
+        if value is not None and not _DOMAIN_ID_RE.match(value):
+            raise ValueError(f"Invalid domain ID format: '{value}' (expected DOM-*)")
+        return value
 
     @field_validator("domain_ids")
     @classmethod
@@ -242,6 +272,7 @@ class CandidateEntityReview(BaseModel):
                 or ("description" in self.model_fields_set and self.description is not None)
                 or self.skill_type is not None
                 or self.skill_nature is not None
+                or self.domain_id is not None
                 or self.domain_ids is not None
                 or self.aliases
                 or self.add_submitted_name_as_alias
@@ -281,6 +312,7 @@ class CandidateEntityOut(BaseModel):
     description: str | None = None
     proposed_skill_type: str | None = None
     proposed_skill_nature: str | None = None
+    proposed_domain_id: str | None = None
     proposed_domain_ids: list[str] = Field(default_factory=list)
     source_component: str | None = None
     source_reference: str | None = None
@@ -293,6 +325,7 @@ class CandidateEntityOut(BaseModel):
     canonical_preferred_name: str | None = None
     resolved_name: str | None = None
     created_alias_id: uuid.UUID | None = None
+    assigned_domain_id: str | None = None
     assigned_domain_ids: list[str] = Field(default_factory=list)
     created_alias_ids: list[uuid.UUID] = Field(default_factory=list)
     review_note: str | None = None
@@ -317,6 +350,11 @@ class CandidateEntityOut(BaseModel):
     def _sync_canonical_id(self):
         if self.canonical_id is None and self.matched_entity_id is not None:
             self.canonical_id = self.matched_entity_id
+        if self.entity_type == "ROLE":
+            if self.proposed_domain_id is None and self.proposed_domain_ids:
+                self.proposed_domain_id = self.proposed_domain_ids[0]
+            if self.assigned_domain_id is None and self.assigned_domain_ids:
+                self.assigned_domain_id = self.assigned_domain_ids[0]
         return self
 
 
@@ -342,6 +380,11 @@ class CandidateServiceReadOut(BaseModel):
     def _sync_canonical_id(self):
         if self.canonical_id is None and self.matched_entity_id is not None:
             self.canonical_id = self.matched_entity_id
+        if self.entity_type == "ROLE":
+            if self.proposed_domain_id is None and self.proposed_domain_ids:
+                self.proposed_domain_id = self.proposed_domain_ids[0]
+            if self.assigned_domain_id is None and self.assigned_domain_ids:
+                self.assigned_domain_id = self.assigned_domain_ids[0]
         return self
 
 

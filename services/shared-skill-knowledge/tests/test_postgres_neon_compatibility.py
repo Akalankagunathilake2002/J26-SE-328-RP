@@ -11,14 +11,21 @@ from app.db.base import Base
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.embeddings import SkillEmbedding
 from app.models.relationships import SkillRelationship
-from scripts.migration.common import EXPECTED_NEON_V2_SCHEMA, TABLE_PRIMARY_KEYS
+from scripts.migration.common import ColumnContract, EXPECTED_NEON_V2_SCHEMA, TABLE_PRIMARY_KEYS
 
 
 def test_orm_models_match_neon_v2_schema_contract():
-    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql."""
-    assert set(EXPECTED_NEON_V2_SCHEMA.keys()) == set(Base.metadata.tables.keys())
+    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql (post-006)."""
+    expected_schema = {
+        k: v for k, v in EXPECTED_NEON_V2_SCHEMA.items() if k != "role_domains"
+    }
+    roles_cols = list(expected_schema["roles"])
+    roles_cols.insert(3, ColumnContract("domain_id", "varchar", 50, True))
+    expected_schema["roles"] = roles_cols
 
-    for table_name, expected_cols in EXPECTED_NEON_V2_SCHEMA.items():
+    assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())
+
+    for table_name, expected_cols in expected_schema.items():
         table = Base.metadata.tables[table_name]
         actual_cols = {col.name: col for col in table.columns}
         expected_names = [c.name for c in expected_cols]
