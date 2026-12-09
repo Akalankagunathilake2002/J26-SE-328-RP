@@ -26,11 +26,6 @@ def level(text, skill, other=()):
      ("ADVANCED", "Strong")),
     ("Excellent communication skills in both English and Sinhala.", "Sinhala", ("ADVANCED", "Excellent")),
     ("Good knowledge of React, Node.js and MongoDB", "MongoDB", ("INTERMEDIATE", "Good")),
-    ("3+ years of experience in Java and Spring Boot", "Spring Boot",
-     ("INTERMEDIATE", "3+ years of experience in")),
-    ("5 years of hands-on experience with Python", "Python",
-     ("ADVANCED", "5 years of hands-on experience with")),
-    ("1 year of experience in Excel", "Excel", ("BEGINNER", "1 year of experience in")),
     ("Advanced Excel skills", "Advanced Excel", ("ADVANCED", "Advanced")),
 ])
 def test_a_level_word_before_the_skill(text, skill, expected):
@@ -44,6 +39,8 @@ def test_a_level_word_before_the_skill(text, skill, expected):
     ("Passed G.C.E. Advanced Level with Mathematics", "Mathematics"),
     ("Python. Excellent", "Python"),  # after the skill doesn't count
     ("Communication skills", "Communication"),
+    ("3+ years in Java and Spring Boot", "Spring Boot"),  # a bare year count states no level on its own
+    ("Minimum 5 years for this senior Python role", "Python"),  # (years-based inference removed, 9 Dec 2026)
 ])
 def test_no_level(text, skill):
     assert level(text, skill) is None
@@ -80,35 +77,65 @@ def obs(job_id, level, company):
     return Observation("topjobs", job_id, source_of("topjobs", job_id, company), level, "cue", f"ad {job_id}")
 
 
-def test_two_independent_ads_must_state_the_same_level():
-    # Salma's example: two INTERMEDIATE and one ADVANCED → INTERMEDIATE, from the two INTERMEDIATE ads.
-    result = required_level([obs("1", "INTERMEDIATE", "A"), obs("2", "ADVANCED", "B"), obs("3", "INTERMEDIATE", "C")],
-                            CUES)
-    assert (result.level, result.score, result.contested) == ("INTERMEDIATE", 0.6667, False)
-    assert [o.job_id for o in result.supporting] == ["1", "3"]
+# --- required_level: aggregation agreed with C03, corrected 9 Dec 2026 (mean of qualifying detections,
+# nearest level, a tie going to the lower one; at least 2 detections in total, any mix of levels) --------
+
+
+def test_fewer_than_the_minimum_detections_leaves_it_null():
+    empty = required_level([], CUES)
+    assert (empty.level, empty.score, empty.supporting, empty.support) == (None, None, (), {})
+    one = required_level([obs("1", "ADVANCED", "A")], CUES)
+    assert (one.level, one.score, one.supporting) == (None, None, ())
+    assert one.support == {"ADVANCED": 1}  # still reported, even though there's no level
+    two = required_level([obs("1", "ADVANCED", "A"), obs("2", "ADVANCED", "B")], CUES)
+    assert two.level == "ADVANCED"  # 2 is enough
+    assert CUES.min_detections == 2
+
+
+def test_ads_of_one_company_count_as_one_detection():
+    # Same company, same level: one detection, below the minimum, so still NULL.
+    one_source = required_level([obs("1", "BEGINNER", "ABC Ltd"), obs("2", "BEGINNER", " abc  ltd ")], CUES)
+    assert one_source.level is None
+    assert one_source.support == {"BEGINNER": 1}
+    # No company name: each ad is its own source.
+    two = required_level([obs("1", "BEGINNER", None), obs("2", "BEGINNER", None)], CUES)
+    assert (two.level, two.score) == ("BEGINNER", 0.3333)
+
+
+def test_mixed_levels_are_averaged_to_the_nearest_level():
+    # Two INTERMEDIATE and one ADVANCED: the mean (0.7778) is nearest INTERMEDIATE, not a plain
+    # majority vote returning the untouched INTERMEDIATE score (0.6667) — the mean itself is kept.
+    result = required_level(
+        [obs("1", "INTERMEDIATE", "A"), obs("2", "ADVANCED", "B"), obs("3", "INTERMEDIATE", "C")], CUES)
+    assert (result.level, result.score, result.contested) == ("INTERMEDIATE", 0.7778, False)
+    assert {o.job_id for o in result.supporting} == {"1", "2", "3"}  # every detection, not just INTERMEDIATE's
     assert result.support == {"INTERMEDIATE": 2, "ADVANCED": 1}
 
 
-def test_conflicting_levels_are_not_averaged():
-    assert required_level([obs("1", "INTERMEDIATE", "A"), obs("2", "ADVANCED", "B")], CUES).level is None
-    tie = required_level([obs(str(i), lvl, c) for i, (lvl, c) in enumerate(
-        [("INTERMEDIATE", "A"), ("INTERMEDIATE", "B"), ("ADVANCED", "C"), ("ADVANCED", "D")])], CUES)
-    assert (tie.level, tie.score, tie.contested, tie.supporting) == (None, None, True, ())
-    most = required_level([obs(str(i), lvl, c) for i, (lvl, c) in enumerate(
-        [("ADVANCED", "A"), ("ADVANCED", "B"), ("ADVANCED", "E"), ("INTERMEDIATE", "C"), ("INTERMEDIATE", "D")])], CUES)
-    assert (most.level, most.score, most.contested, len(most.supporting)) == ("ADVANCED", 1.0, True, 3)
+def test_averaging_is_not_a_majority_vote():
+    # Two BEGINNER and one ADVANCED: BEGINNER has more detections, but the mean (0.5555) is nearest
+    # INTERMEDIATE, which none of the ads stated on its own.
+    result = required_level(
+        [obs("1", "BEGINNER", "A"), obs("2", "BEGINNER", "B"), obs("3", "ADVANCED", "C")], CUES)
+    assert (result.level, result.score) == ("INTERMEDIATE", 0.5555)
+    assert result.support == {"BEGINNER": 2, "ADVANCED": 1}
 
 
-def test_ads_of_one_company_count_once():
-    assert required_level([obs("1", "BEGINNER", "ABC Ltd"), obs("2", "BEGINNER", " abc  ltd ")], CUES).level is None
-    two = required_level([obs("1", "BEGINNER", None), obs("2", "BEGINNER", None)], CUES)  # no company: each counts
-    assert (two.level, two.score) == ("BEGINNER", 0.3333)
+def test_an_exact_tie_goes_to_the_lower_level():
+    # One BEGINNER (0.3333) and one INTERMEDIATE (0.6667): the mean is exactly 0.5, equidistant
+    # (0.1667) from both, so BEGINNER (the lower one) is chosen, and it's reported as contested.
+    result = required_level([obs("1", "BEGINNER", "A"), obs("2", "INTERMEDIATE", "B")], CUES)
+    assert (result.level, result.score, result.contested) == ("BEGINNER", 0.5, True)
+    assert result.support == {"BEGINNER": 1, "INTERMEDIATE": 1}
+    # A clear majority is not contested.
+    clear = required_level([obs("1", "ADVANCED", "A"), obs("2", "ADVANCED", "B"), obs("3", "BEGINNER", "C")], CUES)
+    assert clear.contested is False
 
 
 def test_the_scale_must_have_three_levels_above_zero():
     with pytest.raises(ValueError):
-        ProficiencyCues({"BEGINNER": 0.0, "INTERMEDIATE": 0.5, "ADVANCED": 1.0}, {}, {})
+        ProficiencyCues({"BEGINNER": 0.0, "INTERMEDIATE": 0.5, "ADVANCED": 1.0}, {})
     with pytest.raises(ValueError):
-        ProficiencyCues({"BEGINNER": 0.3, "ADVANCED": 1.0}, {}, {})
+        ProficiencyCues({"BEGINNER": 0.3, "ADVANCED": 1.0}, {})
     assert CUES.scale == {"BEGINNER": 0.3333, "INTERMEDIATE": 0.6667, "ADVANCED": 1.0}
-    assert CUES.min_supporting_ads == 2
+    assert CUES.min_detections == 2
