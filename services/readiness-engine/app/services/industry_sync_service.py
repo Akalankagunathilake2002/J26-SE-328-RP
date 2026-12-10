@@ -63,8 +63,6 @@ class IndustryProfileSyncService:
         triggered_by: str | None = None,
     ) -> IndustryProfileSyncSummary:
         """Synchronize eligible C01 published profiles into C03 without mutating historical snapshots."""
-        sync_time = datetime.now(UTC)
-
         existing_snapshots = await self.readiness_repo.list_all_industry_snapshots(session)
         existing_by_source = {snap.source_profile_id: snap for snap in existing_snapshots}
 
@@ -195,13 +193,16 @@ class IndustryProfileSyncService:
             session, status_filter="PUBLISHED", latest_only=True
         )
 
+        # Capture completion time rather than start time once catalogue evaluation finishes.
+        completed_at = datetime.now(UTC)
+
         # A sync run is successful only when zero item failures and zero conflicts occurred.
         sync_succeeded = failed_count == 0 and conflict_count == 0
         sync_status_updated = False
         if sync_succeeded:
             sync_status_updated = await self.readiness_repo.record_successful_sync(
                 session,
-                synchronized_at=sync_time,
+                synchronized_at=completed_at,
                 triggered_by=triggered_by,
                 active_catalogue_count=len(active_catalogue),
             )
@@ -209,7 +210,7 @@ class IndustryProfileSyncService:
                 await session.commit()
 
         return IndustryProfileSyncSummary(
-            synchronized_at=sync_time,
+            synchronized_at=completed_at,
             triggered_by=triggered_by,
             newly_discovered_count=newly_discovered_count,
             created_snapshots_count=created_snapshots_count,

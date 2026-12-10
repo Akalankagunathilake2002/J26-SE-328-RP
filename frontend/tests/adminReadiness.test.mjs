@@ -563,6 +563,22 @@ test("ReadinessOverviewView renders business-friendly control dashboard without 
   assert.match(unavailableHtml, /Unavailable/);
   assert.match(unavailableHtml, /Gateway timeout/);
   assert.match(unavailableHtml, /Not recorded yet/);
+
+  const syncErrorHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessOverviewView, {
+      health: { status: "healthy", service: "readiness-engine" },
+      eligibleRoleCount: 4,
+      eligibleVacancyCount: 2,
+      totalAnalysesCount: 10,
+      syncStatus: null,
+      syncStatusError: "Synchronisation checkpoint storage is not initialized (migration 005 pending).",
+      recentAnalyses: [],
+      recentDiscoveryRuns: [],
+    }),
+  );
+  assert.match(syncErrorHtml, /Unavailable/);
+  assert.match(syncErrorHtml, /migration 005 pending/);
+  assert.doesNotMatch(syncErrorHtml, /Not recorded yet/);
 });
 
 test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Level in column 2, and Drawer preserves NULLs and ownership", () => {
@@ -585,8 +601,9 @@ test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Lev
   assert.match(rolesHtml, /Role Profile <em class="text-\[#5b3df5\]">Catalogue<\/em>/);
   assert.match(
     rolesHtml,
-    /<th[^>]*>Role Profile<\/th><th[^>]*>Career Level<\/th><th[^>]*>Type<\/th>/,
+    /<th[^>]*>Role Profile<\/th><th[^>]*>Career Level<\/th><th[^>]*>Domain<\/th>/,
   );
+  assert.doesNotMatch(rolesHtml, /<th[^>]*>Type<\/th>/);
   assert.match(rolesHtml, /JUNIOR/);
   assert.match(rolesHtml, /Software Engineer/);
   assert.match(rolesHtml, /Eligible/);
@@ -596,15 +613,18 @@ test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Lev
   const vacanciesHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReadinessProfilesView, {
       profileType: "VACANCY",
-      initialProfiles: [SAMPLE_VACANCY_PROFILE],
+      initialProfiles: [{ ...SAMPLE_VACANCY_PROFILE, profile_version: "v1" }],
       initialDomains: [{ domain_id: "DOM-IT", name: "Information Technology", code: "IT", status: "ACTIVE" }],
     }),
   );
   assert.match(vacanciesHtml, /Vacancy Profile <em class="text-\[#5b3df5\]">Catalogue<\/em>/);
   assert.match(
     vacanciesHtml,
-    /<th[^>]*>Vacancy Profile<\/th><th[^>]*>Career Level<\/th><th[^>]*>Type<\/th>/,
+    /<th[^>]*>Vacancy Profile<\/th><th[^>]*>Career Level<\/th><th[^>]*>Domain<\/th>/,
   );
+  assert.doesNotMatch(vacanciesHtml, /<th[^>]*>Type<\/th>/);
+  assert.match(vacanciesHtml, />v1</);
+  assert.doesNotMatch(vacanciesHtml, />vv1</);
   assert.match(vacanciesHtml, /MID LEVEL/);
   assert.match(vacanciesHtml, /Showing 1.*of 1 vacancy profile/);
 
@@ -697,6 +717,17 @@ test("ReadinessSyncView renders persisted sync timestamp cleanly without exposin
   assert.match(html, /Last Successful Synchronisation:/);
   assert.match(html, /admin@skillaro\.test/);
   assert.doesNotMatch(html, /POST \/readiness\/industry-profiles\/sync/);
+
+  const syncErrorHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessSyncView, {
+      health: { status: "healthy", service: "readiness-engine" },
+      initialEligibleCount: 9,
+      syncStatus: null,
+      syncStatusError: "Synchronisation checkpoint storage is not initialized (migration 005 pending).",
+    }),
+  );
+  assert.match(syncErrorHtml, /Unavailable \(Synchronisation checkpoint storage is not initialized/);
+  assert.doesNotMatch(syncErrorHtml, /No clean synchronisation recorded yet/);
 });
 
 test("ReadinessSettingsView renders grouped settings, types, bounds, and immutable safeguard", () => {

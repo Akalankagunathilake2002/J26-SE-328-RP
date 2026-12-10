@@ -21,6 +21,10 @@ class SnapshotConflictError(ValueError):
     """Raised when an existing immutable snapshot conflicts with a different source_profile_id."""
 
 
+class SyncStorageUnavailableError(RuntimeError):
+    """Raised when the persistent synchronisation state table has not been migrated yet."""
+
+
 class IngestionStatus(str, Enum):
     CREATED = "CREATED"
     EXISTING = "EXISTING"

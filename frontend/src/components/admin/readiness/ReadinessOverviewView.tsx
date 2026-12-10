@@ -244,11 +244,19 @@ export function ReadinessOverviewView({
                   Last Successful Synchronisation
                 </h2>
                 <StatusBadge
-                  tone={lastSyncedAt ? "success" : "neutral"}
+                  tone={
+                    syncStatusError
+                      ? "warning"
+                      : lastSyncedAt
+                        ? "success"
+                        : "neutral"
+                  }
                   label={
-                    lastSyncedAt
-                      ? formatFriendlyDateTime(lastSyncedAt)
-                      : "Not recorded yet"
+                    syncStatusError
+                      ? "Unavailable"
+                      : lastSyncedAt
+                        ? formatFriendlyDateTime(lastSyncedAt)
+                        : "Not recorded yet"
                   }
                 />
               </div>

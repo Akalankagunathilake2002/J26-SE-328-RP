@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import AdminPrincipal, get_db_session, require_admin_user
 from app.models.profiles import IndustryProfile
+from app.repositories.common import SyncStorageUnavailableError
 from app.repositories.readiness_repo import (
     ReadinessSnapshotRepository,
     SynchronizedCatalogueEntry,
@@ -127,7 +128,13 @@ async def get_sync_status(
     _admin: Annotated[AdminPrincipal, Depends(require_admin_user)],
 ) -> Any:
     """Return the persisted timestamp of the last fully successful C01->C03 sync."""
-    record = await _readiness_repo.get_sync_status(session)
+    try:
+        record = await _readiness_repo.get_sync_status(session)
+    except SyncStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     if record is None:
         return IndustryProfileSyncStatusOut(
             last_successful_sync_at=None,

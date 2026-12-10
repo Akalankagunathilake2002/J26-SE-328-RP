@@ -68,9 +68,9 @@ function formatCareerLevel(value: string | null | undefined): string {
   return value.replace(/_/g, " ");
 }
 
-function formatProfileTypeBadge(value: string | null | undefined, fallback: ProfileCatalogueKind) {
-  const normalized = (value || fallback).toUpperCase();
-  return normalized === "VACANCY" ? "Vacancy" : "Role";
+function formatProfileVersion(version: string | null | undefined): string {
+  if (!version) return "—";
+  return /^v/i.test(version) ? version : `v${version}`;
 }
 
 export function ReadinessProfilesView({
@@ -235,13 +235,13 @@ export function ReadinessProfilesView({
     {
       key: "profile",
       header: isVacancy ? "Vacancy Profile" : "Role Profile",
-      widthClassName: "w-[210px]",
-      cellClassName: "max-w-[210px]",
+      widthClassName: "w-[235px]",
+      cellClassName: "max-w-[235px]",
       render: (item) => {
         const displayName =
           item.role_name || item.primary_observed_title || "Untitled Profile";
         return (
-          <div className="min-w-0 max-w-[195px]">
+          <div className="min-w-0 max-w-[220px]">
             <p className="truncate font-semibold text-[#141413]" title={displayName}>
               {displayName}
             </p>
@@ -260,8 +260,8 @@ export function ReadinessProfilesView({
     {
       key: "career_level",
       header: "Career Level",
-      widthClassName: "w-[120px]",
-      cellClassName: "max-w-[120px]",
+      widthClassName: "w-[125px]",
+      cellClassName: "max-w-[125px]",
       render: (item) => (
         <span
           className="block truncate text-xs font-medium text-[#141413]"
@@ -272,21 +272,10 @@ export function ReadinessProfilesView({
       ),
     },
     {
-      key: "profile_type",
-      header: "Type",
-      widthClassName: "w-[85px]",
-      cellClassName: "whitespace-nowrap",
-      render: (item) => (
-        <span className="inline-flex rounded border border-[#ddd2ff] bg-[#f7f5ff] px-2 py-0.5 text-[11px] font-semibold text-[#4a2fd0]">
-          {formatProfileTypeBadge(item.profile_type, profileType)}
-        </span>
-      ),
-    },
-    {
       key: "domain",
       header: "Domain",
-      widthClassName: "w-[140px]",
-      cellClassName: "max-w-[140px]",
+      widthClassName: "w-[160px]",
+      cellClassName: "max-w-[160px]",
       render: (item) => {
         const domainLabel =
           item.domain_name ||
@@ -304,11 +293,11 @@ export function ReadinessProfilesView({
     {
       key: "latest_version",
       header: "Version",
-      widthClassName: "w-[85px]",
+      widthClassName: "w-[100px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
         <span className="font-mono text-xs font-semibold text-[#141413]">
-          {item.profile_version ? `v${item.profile_version}` : "—"}
+          {formatProfileVersion(item.profile_version)}
         </span>
       ),
     },

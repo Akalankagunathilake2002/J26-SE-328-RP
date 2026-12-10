@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
 from app import main as app_main
 from app.api.dependencies import clear_admin_cache, get_db_session, require_admin_user
@@ -1315,3 +1315,78 @@ def test_16_admin_token_cache_ttl_and_affected_admin_routes(monkeypatch, sync_se
         assert discovery_resp.json() == []
     finally:
         app_main.app.dependency_overrides.pop(get_db_session, None)
+
+
+def test_17_sync_status_unmigrated_returns_503_and_completion_timestamp(monkeypatch, sync_session):
+    """Verify completion timestamp semantics and explicit 503 when migration 005 is absent."""
+    clear_admin_cache()
+    _patch_auth_me(
+        monkeypatch,
+        role_by_token={
+            "admin-token": (
+                200,
+                {
+                    "id": str(uuid.uuid4()),
+                    "email": "admin@skillaro.test",
+                    "full_name": "Platform Admin",
+                    "role": "admin",
+                },
+            )
+        },
+    )
+    async_session = SyncSqliteAsyncSession(sync_session)
+    app = _create_phase4c_app(async_session)
+
+    # First verify completion timestamp is >= start time and matches persisted sync status
+    _insert_c01_profile(sync_session, role_id="RL-880040", title="Security Engineer")
+    started_at = datetime.now(UTC)
+    sync_resp = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert sync_resp.status_code == 200
+    body = sync_resp.json()
+    assert body["sync_succeeded"] is True
+    assert body["sync_status_updated"] is True
+    completed_dt = datetime.fromisoformat(body["synchronized_at"])
+    if completed_dt.tzinfo is None:
+        completed_dt = completed_dt.replace(tzinfo=UTC)
+    assert completed_dt >= started_at
+
+    status_ok = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert status_ok.status_code == 200
+    persisted_dt = datetime.fromisoformat(status_ok.json()["last_successful_sync_at"])
+    if persisted_dt.tzinfo is None:
+        persisted_dt = persisted_dt.replace(tzinfo=UTC)
+    assert persisted_dt == completed_dt
+
+    # Simulate pre-migration-005 database where readiness.sync_status table is missing
+    sync_session.execute(text("DROP TABLE readiness.sync_status"))
+    sync_session.commit()
+
+    unmigrated_status = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert unmigrated_status.status_code == 503
+    assert "migration 005 pending" in unmigrated_status.json()["detail"].lower()
+
+    # Manual sync itself still succeeds at snapshot level while accurately reporting sync_status_updated=False
+    unmigrated_sync = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert unmigrated_sync.status_code == 200
+    assert unmigrated_sync.json()["sync_succeeded"] is True
+    assert unmigrated_sync.json()["sync_status_updated"] is False
