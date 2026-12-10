@@ -484,3 +484,47 @@ def test_without_ssks_a_job_gets_its_sectors_domain(client, db):
     vacancy_id = company_with_job(client, title="Senior Software Engineer")  # SKILLBRIDGE_SSKS_URL is empty
     profile, _, _ = current_profile(db, vacancy_id)
     assert (profile.role_id, profile.domain_id) == ("RL-000030", "DOM-IT")  # hand-set role id, sector's domain
+
+
+def test_admin_can_publish_and_unpublish_industry_profiles(client, db):
+    vacancy_id = company_with_job(client)
+    # Create a second version so v1 is ARCHIVED and v2 is PUBLISHED
+    client.put(f"/jobs/company/vacancies/{vacancy_id}", json=job(title="Senior Software Engineer"), headers=as_("hr"))
+    v2, _, _ = current_profile(db, vacancy_id)
+    with db.connect() as conn:
+        rows = conn.execute(select(role_profiles).where(role_profiles.c.vacancy_id == uuid.UUID(vacancy_id))).all()
+    v1 = next(r for r in rows if r.profile_version == "v1")
+    assert (v1.profile_status, v2.profile_status) == ("ARCHIVED", "PUBLISHED")
+
+    # Auth and RBAC enforced
+    assert client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/unpublish").status_code == 401
+    assert client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/unpublish", headers=as_("hr")).status_code == 403
+    assert client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/unpublish", headers=as_("student")).status_code == 403
+    assert client.post(f"/jobs/admin/role-profiles/{uuid.uuid4()}/unpublish", headers=as_("admin")).status_code == 404
+
+    # Admin unpublishes active v2 -> DRAFT while preserving version and published_at
+    unpub = client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/unpublish", headers=as_("admin"))
+    assert unpub.status_code == 200, unpub.text
+    assert unpub.json()["profile_status"] == "DRAFT"
+    assert unpub.json()["previous_status"] == "PUBLISHED"
+    assert unpub.json()["profile_version"] == "v2"
+    assert client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/unpublish", headers=as_("admin")).status_code == 409
+
+    # Admin re-publishes v2 -> PUBLISHED cleanly
+    repub = client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/publish", headers=as_("admin"))
+    assert repub.status_code == 200, repub.text
+    assert repub.json()["profile_status"] == "PUBLISHED"
+    assert repub.json()["previous_status"] == "DRAFT"
+    assert client.post(f"/jobs/admin/role-profiles/{v2.profile_id}/publish", headers=as_("admin")).status_code == 409
+
+    # Publishing earlier archived v1 promotes v1 and archives sibling v2 without deleting history
+    recover = client.post(f"/jobs/admin/role-profiles/{v1.profile_id}/publish", headers=as_("admin"))
+    assert recover.status_code == 200, recover.text
+    assert recover.json()["profile_status"] == "PUBLISHED"
+    assert recover.json()["archived_sibling_count"] == 1
+    with db.connect() as conn:
+        after = {
+            r.profile_version: r.profile_status
+            for r in conn.execute(select(role_profiles).where(role_profiles.c.vacancy_id == uuid.UUID(vacancy_id))).all()
+        }
+    assert after == {"v1": "PUBLISHED", "v2": "ARCHIVED"}

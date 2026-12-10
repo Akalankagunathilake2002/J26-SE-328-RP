@@ -33,6 +33,7 @@ from app.repositories.common import (
     SkippedRecord,
     SnapshotConflictError,
     SnapshotIntegrityError,
+    SyncStorageUnavailableError,
 )
 from app.repositories.upstream_c01_repo import (
     C01IndustryProfileBundle,
@@ -695,7 +696,7 @@ class ReadinessSnapshotRepository:
         return list((await session.execute(stmt)).scalars().all())
 
     async def get_sync_status(self, session: AsyncSession) -> SyncStatus | None:
-        """Return persisted last successful synchronisation state, or None if absent/unmigrated."""
+        """Return persisted last successful synchronisation state, or raise if storage is unmigrated."""
         try:
             return (
                 await session.execute(
@@ -707,7 +708,9 @@ class ReadinessSnapshotRepository:
             if "no such table" in msg or "undefinedtable" in msg or (
                 "relation" in msg and "does not exist" in msg
             ):
-                return None
+                raise SyncStorageUnavailableError(
+                    "Synchronisation checkpoint storage is not initialized (migration 005 pending)."
+                ) from exc
             raise
 
     async def record_successful_sync(

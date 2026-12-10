@@ -1,4 +1,4 @@
-"""Phase 4C tests for manual admin industry-profile synchronization and versioned catalogue."""
+"""Tests for manual admin industry-profile synchronization, catalogue separation, sync status, and persistent settings."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
 from app import main as app_main
 from app.api.dependencies import clear_admin_cache, get_db_session, require_admin_user
@@ -872,7 +872,8 @@ def test_13_role_vacancy_separation_latest_version_and_detail_payload(sync_sessi
     assert detail["experience_requirements"][0]["relevant_experience_required"] is None
     assert [v["profile_version"] for v in detail["version_history"]] == ["2026-12-08", "2026-11-01"]
     assert detail["governance_capabilities"]["owner_component"] == "Job Market Intelligence (C01)"
-    assert detail["governance_capabilities"]["can_publish"] is False
+    assert detail["governance_capabilities"]["can_publish"] is True
+    assert detail["governance_capabilities"]["can_unpublish_or_archive"] is True
     assert detail["governance_capabilities"]["can_inspect_history"] is True
 
 
@@ -1168,3 +1169,225 @@ def test_15_persistent_settings_crud_validation_and_historical_analysis_isolatio
         headers={"Authorization": "Bearer admin-token"},
     )
     assert corrupt_list.status_code == 500
+
+
+def test_16_admin_token_cache_ttl_and_affected_admin_routes(monkeypatch, sync_session):
+    from fastapi import HTTPException
+
+    from app.api import dependencies as deps
+    from app.api.dependencies import AdminPrincipal, verify_admin_token
+
+    clear_admin_cache()
+    admin_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    calls: list[str] = []
+    clock = {"now": 100.0}
+
+    class _CountingAuthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def get(self, url, headers=None):
+            calls.append(url)
+            token = (headers or {}).get("Authorization", "").removeprefix("Bearer ").strip()
+            if token == "admin-token":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": admin_id,
+                        "email": "admin@skillaro.test",
+                        "full_name": "Platform Admin",
+                        "role": "admin",
+                    },
+                )
+            if token == "student-token":
+                return httpx.Response(
+                    200,
+                    json={"id": user_id, "email": "stu@skillaro.test", "role": "user"},
+                )
+            return httpx.Response(401, json={"detail": "Invalid"})
+
+    monkeypatch.setattr("app.api.dependencies.httpx.AsyncClient", _CountingAuthClient)
+    monkeypatch.setattr("app.api.dependencies.time.monotonic", lambda: clock["now"])
+
+    # Cache miss -> populates AdminPrincipal; second call within 30s TTL hits cache
+    p1 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    p2 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    assert isinstance(p1, AdminPrincipal)
+    assert p1 == p2
+    assert len(calls) == 1
+
+    # Expired TTL re-validates via /auth/me
+    clock["now"] += deps._ADMIN_CACHE_TTL_SECONDS + 1.0
+    p3 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    assert p3.user_id == uuid.UUID(admin_id)
+    assert len(calls) == 2
+
+    # Non-admin and invalid tokens are rejected and not cached
+    with pytest.raises(HTTPException) as exc_403:
+        run_coro(verify_admin_token("student-token", "http://auth.test/auth"))
+    assert exc_403.value.status_code == 403
+    with pytest.raises(HTTPException) as exc_401:
+        run_coro(verify_admin_token("bad-token", "http://auth.test/auth"))
+    assert exc_401.value.status_code == 401
+    assert len(calls) == 4
+
+    # Real app.main.app registers affected routes and enforces admin auth guards
+    async_session = SyncSqliteAsyncSession(sync_session)
+
+    async def _override_db():
+        yield async_session
+
+    app_main.app.dependency_overrides[get_db_session] = _override_db
+    try:
+        openapi_paths = set(app_main.app.openapi()["paths"].keys())
+        for expected in (
+            "/health",
+            "/readiness/health",
+            "/readiness/settings",
+            "/readiness/industry-profiles",
+            "/readiness/industry-profiles/sync",
+            "/readiness/industry-profiles/sync/status",
+            "/readiness/analyses",
+            "/readiness/analyses/{analysis_id}/candidate-discovery",
+        ):
+            assert expected in openapi_paths
+
+        assert _api_request(app_main.app, "GET", "/readiness/health").status_code == 200
+        assert _api_request(app_main.app, "GET", "/readiness/settings").status_code == 401
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/settings",
+                headers={"Authorization": "Bearer student-token"},
+            ).status_code
+            == 403
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/settings",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles?profile_type=ROLE",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles?profile_type=VACANCY",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles/sync/status",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert _api_request(app_main.app, "GET", "/readiness/analyses").status_code == 200
+        discovery_resp = _api_request(
+            app_main.app,
+            "GET",
+            f"/readiness/analyses/{uuid.uuid4()}/candidate-discovery",
+        )
+        assert discovery_resp.status_code == 200
+        assert discovery_resp.json() == []
+    finally:
+        app_main.app.dependency_overrides.pop(get_db_session, None)
+
+
+def test_17_sync_status_unmigrated_returns_503_and_completion_timestamp(monkeypatch, sync_session):
+    """Verify completion timestamp semantics and explicit 503 when migration 005 is absent."""
+    clear_admin_cache()
+    _patch_auth_me(
+        monkeypatch,
+        role_by_token={
+            "admin-token": (
+                200,
+                {
+                    "id": str(uuid.uuid4()),
+                    "email": "admin@skillaro.test",
+                    "full_name": "Platform Admin",
+                    "role": "admin",
+                },
+            )
+        },
+    )
+    async_session = SyncSqliteAsyncSession(sync_session)
+    app = _create_phase4c_app(async_session)
+
+    # First verify completion timestamp is >= start time and matches persisted sync status
+    _insert_c01_profile(sync_session, role_id="RL-880040", title="Security Engineer")
+    started_at = datetime.now(UTC)
+    sync_resp = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert sync_resp.status_code == 200
+    body = sync_resp.json()
+    assert body["sync_succeeded"] is True
+    assert body["sync_status_updated"] is True
+    completed_dt = datetime.fromisoformat(body["synchronized_at"])
+    if completed_dt.tzinfo is None:
+        completed_dt = completed_dt.replace(tzinfo=UTC)
+    assert completed_dt >= started_at
+
+    status_ok = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert status_ok.status_code == 200
+    persisted_dt = datetime.fromisoformat(status_ok.json()["last_successful_sync_at"])
+    if persisted_dt.tzinfo is None:
+        persisted_dt = persisted_dt.replace(tzinfo=UTC)
+    assert persisted_dt == completed_dt
+
+    # Simulate pre-migration-005 database where readiness.sync_status table is missing
+    sync_session.execute(text("DROP TABLE readiness.sync_status"))
+    sync_session.commit()
+
+    unmigrated_status = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert unmigrated_status.status_code == 503
+    assert "migration 005 pending" in unmigrated_status.json()["detail"].lower()
+
+    # Manual sync itself still succeeds at snapshot level while accurately reporting sync_status_updated=False
+    unmigrated_sync = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert unmigrated_sync.status_code == 200
+    assert unmigrated_sync.json()["sync_succeeded"] is True
+    assert unmigrated_sync.json()["sync_status_updated"] is False

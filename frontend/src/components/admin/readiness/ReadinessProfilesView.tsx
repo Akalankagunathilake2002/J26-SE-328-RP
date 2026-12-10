@@ -2,16 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowRightLeft, Eye, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRightLeft,
+  CheckCircle2,
+  Eye,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
 
 import type { IndustryProfileItem, IndustryProfileStatus } from "@/lib/readinessApi";
 import {
   fetchAdminIndustryProfiles,
   formatReadinessAdminError,
+  updateAdminIndustryProfilePublication,
 } from "@/lib/readinessAdminApi";
 import type { DomainItem } from "@/lib/ssksApi";
 import {
   Button,
+  ConfirmationModal,
   DEFAULT_ADMIN_PAGE_SIZE,
   DataTable,
   FilterBar,
@@ -36,8 +45,8 @@ export interface ReadinessProfilesViewProps {
 
 const STATUS_OPTIONS = [
   { value: "PUBLISHED", label: "Published (Eligible)" },
+  { value: "DRAFT", label: "Unpublished (Ineligible)" },
   { value: "ARCHIVED", label: "Archived (Ineligible)" },
-  { value: "DRAFT", label: "Draft (Ineligible)" },
 ];
 
 const CAREER_LEVEL_OPTIONS = [
@@ -68,9 +77,9 @@ function formatCareerLevel(value: string | null | undefined): string {
   return value.replace(/_/g, " ");
 }
 
-function formatProfileTypeBadge(value: string | null | undefined, fallback: ProfileCatalogueKind) {
-  const normalized = (value || fallback).toUpperCase();
-  return normalized === "VACANCY" ? "Vacancy" : "Role";
+function formatProfileVersion(version: string | null | undefined): string {
+  if (!version) return "—";
+  return /^v/i.test(version) ? version : `v${version}`;
 }
 
 export function ReadinessProfilesView({
@@ -109,6 +118,16 @@ export function ReadinessProfilesView({
       : null,
   );
   const [selectedProfile, setSelectedProfile] = useState<IndustryProfileItem | null>(null);
+  const [pendingPublication, setPendingPublication] = useState<{
+    profile: IndustryProfileItem;
+    action: "publish" | "unpublish";
+  } | null>(null);
+  const [updatingPublication, setUpdatingPublication] = useState(false);
+  const [publicationFeedback, setPublicationFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [drawerRefreshToken, setDrawerRefreshToken] = useState(0);
 
   const skipInitialFetchRef = useRef<boolean>(hasSeed && !initialError);
   const requestSeqRef = useRef(0);
@@ -230,18 +249,60 @@ export function ReadinessProfilesView({
     setPage(1);
   };
 
+  const handleConfirmPublication = async () => {
+    if (!pendingPublication || updatingPublication) return;
+    const { profile, action } = pendingPublication;
+    if (!profile.source_profile_id) return;
+
+    setUpdatingPublication(true);
+    setPublicationFeedback(null);
+    const label = profile.role_name || profile.primary_observed_title || "Selected profile";
+    try {
+      const updated = await updateAdminIndustryProfilePublication(
+        profile.source_profile_id,
+        action,
+      );
+      setPendingPublication(null);
+      setPublicationFeedback({
+        type: "success",
+        message:
+          action === "unpublish"
+            ? `${label} was unpublished in Job Market Intelligence (C01) and excluded from readiness eligibility.`
+            : `${label} (${updated.profile_version}) was published in Job Market Intelligence (C01) and is now eligible for synchronisation.`,
+      });
+      await loadProfiles();
+      if (selectedProfile?.industry_profile_id === profile.industry_profile_id) {
+        setSelectedProfile(null);
+      } else {
+        setDrawerRefreshToken((n) => n + 1);
+      }
+    } catch (err) {
+      const formatted = formatReadinessAdminError(
+        err,
+        `Failed to ${action} profile status in Job Market Intelligence (C01).`,
+      );
+      setPendingPublication(null);
+      setPublicationFeedback({
+        type: "error",
+        message: `${formatted.title}: ${formatted.message}`,
+      });
+    } finally {
+      setUpdatingPublication(false);
+    }
+  };
+
   // Career Level is kept strictly as column 2 rather than merged with profile type
   const columns: DataTableColumn<IndustryProfileItem>[] = [
     {
       key: "profile",
       header: isVacancy ? "Vacancy Profile" : "Role Profile",
-      widthClassName: "w-[210px]",
-      cellClassName: "max-w-[210px]",
+      widthClassName: "w-[215px]",
+      cellClassName: "max-w-[215px]",
       render: (item) => {
         const displayName =
           item.role_name || item.primary_observed_title || "Untitled Profile";
         return (
-          <div className="min-w-0 max-w-[195px]">
+          <div className="min-w-0 max-w-[200px]">
             <p className="truncate font-semibold text-[#141413]" title={displayName}>
               {displayName}
             </p>
@@ -260,8 +321,8 @@ export function ReadinessProfilesView({
     {
       key: "career_level",
       header: "Career Level",
-      widthClassName: "w-[120px]",
-      cellClassName: "max-w-[120px]",
+      widthClassName: "w-[115px]",
+      cellClassName: "max-w-[115px]",
       render: (item) => (
         <span
           className="block truncate text-xs font-medium text-[#141413]"
@@ -272,21 +333,10 @@ export function ReadinessProfilesView({
       ),
     },
     {
-      key: "profile_type",
-      header: "Type",
-      widthClassName: "w-[85px]",
-      cellClassName: "whitespace-nowrap",
-      render: (item) => (
-        <span className="inline-flex rounded border border-[#ddd2ff] bg-[#f7f5ff] px-2 py-0.5 text-[11px] font-semibold text-[#4a2fd0]">
-          {formatProfileTypeBadge(item.profile_type, profileType)}
-        </span>
-      ),
-    },
-    {
       key: "domain",
       header: "Domain",
-      widthClassName: "w-[140px]",
-      cellClassName: "max-w-[140px]",
+      widthClassName: "w-[145px]",
+      cellClassName: "max-w-[145px]",
       render: (item) => {
         const domainLabel =
           item.domain_name ||
@@ -304,11 +354,11 @@ export function ReadinessProfilesView({
     {
       key: "latest_version",
       header: "Version",
-      widthClassName: "w-[85px]",
+      widthClassName: "w-[95px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
         <span className="font-mono text-xs font-semibold text-[#141413]">
-          {item.profile_version ? `v${item.profile_version}` : "—"}
+          {formatProfileVersion(item.profile_version)}
         </span>
       ),
     },
@@ -317,12 +367,18 @@ export function ReadinessProfilesView({
       header: "Status",
       widthClassName: "w-[115px]",
       cellClassName: "whitespace-nowrap",
-      render: (item) => <StatusBadge status={item.profile_status || "UNKNOWN"} dot />,
+      render: (item) => (
+        <StatusBadge
+          status={item.profile_status || "UNKNOWN"}
+          label={item.profile_status === "DRAFT" ? "UNPUBLISHED" : undefined}
+          dot
+        />
+      ),
     },
     {
       key: "eligibility",
       header: "Eligibility",
-      widthClassName: "w-[105px]",
+      widthClassName: "w-[100px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => {
         const eligible =
@@ -340,7 +396,7 @@ export function ReadinessProfilesView({
     {
       key: "published_date",
       header: "Updated",
-      widthClassName: "w-[105px]",
+      widthClassName: "w-[100px]",
       cellClassName: "whitespace-nowrap text-xs text-[#6b6979]",
       render: (item) => formatDate(item.published_at ?? item.source_created_at ?? item.received_at),
     },
@@ -348,22 +404,40 @@ export function ReadinessProfilesView({
       key: "actions",
       header: "Actions",
       align: "right",
-      widthClassName: "w-[96px]",
+      widthClassName: "w-[185px]",
       cellClassName: "whitespace-nowrap",
-      render: (item) => (
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedProfile(item);
-          }}
-        >
-          Inspect
-        </Button>
-      ),
+      render: (item) => {
+        const isPublished = (item.profile_status ?? "").toUpperCase() === "PUBLISHED";
+        const action: "publish" | "unpublish" = isPublished ? "unpublish" : "publish";
+        return (
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!item.source_profile_id || updatingPublication}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPendingPublication({ profile: item, action });
+              }}
+            >
+              {isPublished ? "Unpublish" : "Publish"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedProfile(item);
+              }}
+            >
+              Inspect
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -426,6 +500,32 @@ export function ReadinessProfilesView({
           </>
         }
       />
+
+      {publicationFeedback && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs ${
+            publicationFeedback.type === "success"
+              ? "border-[#cce4d8] bg-[#f4fbf7] text-[#1f6246]"
+              : "border-[#f3c5ca] bg-[#fff5f6] text-[#8f2631]"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {publicationFeedback.type === "success" ? (
+              <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{publicationFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPublicationFeedback(null)}
+            className="text-[11px] font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {errorInfo?.requiresRelogin && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f3c5ca] bg-[#fff5f6] px-4 py-3 text-xs text-[#8f2631]">
@@ -518,6 +618,34 @@ export function ReadinessProfilesView({
         profile={selectedProfile}
         domainMap={domainMap}
         onClose={() => setSelectedProfile(null)}
+        onRequestPublicationChange={(profile, action) =>
+          setPendingPublication({ profile, action })
+        }
+        isUpdatingPublication={updatingPublication}
+        refreshToken={drawerRefreshToken}
+      />
+
+      <ConfirmationModal
+        open={pendingPublication !== null}
+        title={
+          pendingPublication?.action === "unpublish"
+            ? "Unpublish Industry Profile"
+            : "Publish Industry Profile"
+        }
+        description={
+          pendingPublication?.action === "unpublish"
+            ? `Unpublishing "${pendingPublication.profile.role_name || pendingPublication.profile.primary_observed_title}" moves this version in Job Market Intelligence (C01) to Unpublished (Draft). It will immediately be excluded from Career Readiness Engine (C03) eligibility and synchronisation without deleting historical snapshots.`
+            : `Publishing "${pendingPublication?.profile.role_name || pendingPublication?.profile.primary_observed_title}" (${formatProfileVersion(pendingPublication?.profile.profile_version)}) marks this version as Published in Job Market Intelligence (C01) so it becomes eligible for Career Readiness Engine (C03) synchronisation.`
+        }
+        confirmLabel={
+          pendingPublication?.action === "unpublish" ? "Confirm Unpublish" : "Confirm Publish"
+        }
+        variant={pendingPublication?.action === "unpublish" ? "destructive" : "default"}
+        isLoading={updatingPublication}
+        onConfirm={() => void handleConfirmPublication()}
+        onCancel={() => {
+          if (!updatingPublication) setPendingPublication(null);
+        }}
       />
     </div>
   );

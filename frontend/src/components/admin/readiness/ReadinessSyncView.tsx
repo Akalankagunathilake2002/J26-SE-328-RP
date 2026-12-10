@@ -78,6 +78,7 @@ export function ReadinessSyncView({
   const [lastSyncBy, setLastSyncBy] = useState<string | null>(
     syncStatus?.last_successful_sync_by ?? null,
   );
+  const [syncStatusWarning, setSyncStatusWarning] = useState<string | null>(null);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -164,6 +165,13 @@ export function ReadinessSyncView({
       if (cleanSuccess && result.sync_status_updated !== false) {
         setLastSyncAt(result.synchronized_at);
         setLastSyncBy(result.triggered_by);
+        setSyncStatusWarning(null);
+      } else if (cleanSuccess && result.sync_status_updated === false) {
+        setSyncStatusWarning(
+          "Synchronisation completed cleanly, but the last successful synchronisation timestamp could not be saved because checkpoint storage is not initialized (migration 005 pending).",
+        );
+      } else {
+        setSyncStatusWarning(null);
       }
     } catch (err) {
       const classified = await classifySyncFailure(err);
@@ -232,7 +240,9 @@ export function ReadinessSyncView({
       render: (item) => (
         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <StatusBadge tone="violet" label={item.profile_type} />
-          <span className="font-mono text-xs text-[#4a4752]">v{item.profile_version}</span>
+          <span className="font-mono text-xs text-[#4a4752]">
+            {/^v/i.test(item.profile_version) ? item.profile_version : `v${item.profile_version}`}
+          </span>
         </div>
       ),
     },
@@ -377,7 +387,9 @@ export function ReadinessSyncView({
               </strong>{" "}
               {lastSyncAt
                 ? `${formatAnalysisDate(lastSyncAt)}${lastSyncBy ? ` (triggered by ${lastSyncBy})` : ""}`
-                : "No clean synchronisation recorded yet"}
+                : syncStatusError
+                  ? `Unavailable (${syncStatusError})`
+                  : "No clean synchronisation recorded yet"}
             </span>
           </div>
           <span className="text-[11px] text-[#6b6979]">
@@ -469,21 +481,29 @@ export function ReadinessSyncView({
             )}
 
             {summaryOutcomeState === "SUCCESS" && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cce4d8] bg-[#f4fbf7] px-4 py-3">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#1f6246]">
-                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    <strong>Synchronisation Completed Successfully:</strong> Finished at{" "}
-                    <strong className="font-semibold">
-                      {formatAnalysisDate(summary.synchronized_at)}
-                    </strong>
-                    {summary.triggered_by ? ` by ${summary.triggered_by}` : ""}.
-                  </span>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cce4d8] bg-[#f4fbf7] px-4 py-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#1f6246]">
+                    <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong>Synchronisation Completed Successfully:</strong> Finished at{" "}
+                      <strong className="font-semibold">
+                        {formatAnalysisDate(summary.synchronized_at)}
+                      </strong>
+                      {summary.triggered_by ? ` by ${summary.triggered_by}` : ""}.
+                    </span>
+                  </div>
+                  <StatusBadge
+                    tone="success"
+                    label={`Active Catalogue: ${summary.active_catalogue_count}`}
+                  />
                 </div>
-                <StatusBadge
-                  tone="success"
-                  label={`Active Catalogue: ${summary.active_catalogue_count}`}
-                />
+                {syncStatusWarning && (
+                  <div className="flex items-center gap-2 rounded-xl border border-[#f0d8a8] bg-[#fffaf0] px-4 py-2.5 text-xs font-medium text-[#7c510a]">
+                    <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                    <span>{syncStatusWarning}</span>
+                  </div>
+                )}
               </div>
             )}
 

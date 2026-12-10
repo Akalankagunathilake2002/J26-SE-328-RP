@@ -20,6 +20,7 @@ Company (role hr)
 Admin (role admin)
     GET  /jobs/admin/companies                         every company and its status
     POST /jobs/admin/companies/{id}/verify | reject | reopen
+    POST /jobs/admin/role-profiles/{id}/publish | unpublish   publish or unpublish a C01 profile version
 Students (any logged-in user; applying needs role user)
     GET  /jobs/vacancies, /jobs/vacancies/{id}         live jobs from verified companies
     POST /jobs/vacancies/{id}/applications             apply (multipart: phone, education, note, consent, cv)
@@ -413,6 +414,16 @@ class MyApplications(BaseModel):
     last_education: str | None
 
 
+class ProfilePublicationOut(BaseModel):
+    profile_id: uuid.UUID
+    profile_type: Literal["ROLE", "VACANCY"]
+    profile_version: str
+    profile_status: Literal["DRAFT", "PUBLISHED", "ARCHIVED"]
+    previous_status: Literal["DRAFT", "PUBLISHED", "ARCHIVED"]
+    archived_sibling_count: int
+    published_at: datetime | None = None
+
+
 # --- company -------------------------------------------------------------------------------------------
 
 
@@ -751,6 +762,17 @@ def review_company(company_id: uuid.UUID, action: Literal["verify", "reject", "r
     if action == "verify" and vacancy_ids:
         background.add_task(store.after_vacancy_change, engine(), vacancy_ids)
     return answer
+
+
+@router.post("/admin/role-profiles/{profile_id}/{action}", response_model=ProfilePublicationOut)
+def set_role_profile_publication(
+    profile_id: uuid.UUID,
+    action: Literal["publish", "unpublish"],
+    caller: Caller = Depends(current_caller),
+) -> dict:
+    require_role(caller, ADMIN)
+    with transaction() as conn:
+        return store.set_role_profile_publication(conn, profile_id, action == "publish", store.utc_now())
 
 
 # --- students ----------------------------------------------------------------------------------------------

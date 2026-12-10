@@ -16,7 +16,6 @@ from app.db.session import get_session
 _bearer_scheme = HTTPBearer(auto_error=False)
 _ADMIN_CACHE_TTL_SECONDS = 30.0
 _MAX_ADMIN_CACHE_SIZE = 256
-_admin_principal_cache: dict[str, tuple[float, AdminPrincipal]] = {}
 
 
 @dataclass(frozen=True)
@@ -27,6 +26,9 @@ class AdminPrincipal:
     email: str | None
     full_name: str | None
     role: str = "admin"
+
+
+_admin_principal_cache: dict[str, tuple[float, AdminPrincipal]] = {}
 
 
 def clear_admin_cache() -> None:
