@@ -22,9 +22,11 @@ export type AdminIconName =
   | "candidateRelationships"
   | "readinessOverview"
   | "roleProfiles"
+  | "vacancyProfiles"
   | "sync"
   | "analysisHistory"
   | "discovery"
+  | "settings"
   | "users"
   | "companies";
 
@@ -118,25 +120,31 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   {
     id: "readiness-engine",
     label: "Readiness Engine",
-    description: "Industry profiles, sync, analyses, and discovery",
+    description: "Industry profiles, synchronisation, analyses, discovery, and settings",
     items: [
       {
         href: "/admin/readiness",
         label: "Overview",
-        description: "Readiness service health, configuration, and status",
+        description: "Career Readiness Engine (C03) service status and catalogue summary",
         icon: "readinessOverview",
         exact: true,
       },
       {
-        href: "/admin/readiness/profiles",
+        href: "/admin/readiness/profiles/roles",
         label: "Role Profiles",
-        description: "Published industry profile catalogue and versions",
+        description: "Industry role assessment profiles imported from Job Market Intelligence (C01)",
         icon: "roleProfiles",
+      },
+      {
+        href: "/admin/readiness/profiles/vacancies",
+        label: "Vacancy Profiles",
+        description: "Employer vacancy assessment profiles imported from Job Market Intelligence (C01)",
+        icon: "vacancyProfiles",
       },
       {
         href: "/admin/readiness/sync",
         label: "Synchronisation",
-        description: "Manual profile ingestion and sync history",
+        description: "Import eligible published profiles into the Career Readiness Engine (C03)",
         icon: "sync",
       },
       {
@@ -148,8 +156,14 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
       {
         href: "/admin/readiness/discovery",
         label: "Discovery",
-        description: "Candidate discovery runs and threshold audits",
+        description: "Candidate discovery activity associated with readiness assessments",
         icon: "discovery",
+      },
+      {
+        href: "/admin/readiness/settings",
+        label: "Settings",
+        description: "Persistent scoring and candidate discovery configuration",
+        icon: "settings",
       },
     ],
   },
@@ -224,6 +238,15 @@ export function resolveAdminRouteContext(pathname: string): AdminRouteContext {
         };
       }
     }
+  }
+
+  if (normalizePath(pathname) === "/admin/readiness/profiles") {
+    return {
+      sectionLabel: "Readiness Engine",
+      pageLabel: "Profile Catalogues",
+      description: "Choose between Role Profiles and Vacancy Profiles imported into the Career Readiness Engine (C03).",
+      groupId: "readiness-engine",
+    };
   }
 
   return {

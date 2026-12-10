@@ -647,7 +647,7 @@ def test_upstream_metadata_isolated_from_readiness_base():
     assert ssks_metadata.schema == "ssks"
 
     readiness_tables = set(Base.metadata.tables.keys())
-    assert len(readiness_tables) == 18
+    assert len(readiness_tables) == 21
     assert all(t.startswith("readiness.") for t in readiness_tables)
 
     upstream_tables = (

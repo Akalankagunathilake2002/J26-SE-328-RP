@@ -50,8 +50,8 @@ export function IndustryProfileSyncCard() {
             <RefreshCw className="size-4.5" aria-hidden="true" />
           </div>
           <SectionHeader
-            title="Readiness Industry Profile Catalogue"
-            description="Manually ingest newly published C01 role and vacancy profiles into C03 immutable readiness snapshots and refresh selectable catalogue eligibility."
+            title="Industry Profile Synchronisation"
+            description="Import newly published, eligible role and vacancy profiles from Job Market Intelligence (C01) into the Career Readiness Engine (C03) assessment catalogue."
           />
         </div>
 

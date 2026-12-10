@@ -48,16 +48,109 @@ export interface IndustryProfileItem {
   id?: string | null;
   source_profile_id?: string | null;
   profile_type?: "ROLE" | "VACANCY" | (string & {}) | null;
+  vacancy_id?: string | null;
   role_id: string | null;
+  candidate_role_id?: string | null;
   role_name: string;
   career_level: string | null;
   domain_id: string | null;
   domain_name: string | null;
   domain: string | null;
   primary_observed_title: string | null;
+  mapping_status?: string | null;
   profile_version: string | null;
   profile_status: IndustryProfileStatus | null;
+  is_eligible_for_readiness?: boolean;
+  job_posting_count?: number | null;
+  ads_with_text?: number | null;
+  observation_period_from?: string | null;
+  observation_period_to?: string | null;
   published_at?: string | null;
+  source_created_at?: string | null;
+  received_at?: string | null;
+}
+
+export interface IndustrySkillEvidenceItem {
+  id: string;
+  site: string;
+  job_id: string;
+  company?: string | null;
+  job_title?: string | null;
+  source_date?: string | null;
+  text_excerpt: string;
+}
+
+export interface IndustryProfileRequirementItem {
+  id: string;
+  source_requirement_id: string;
+  skill_id: string | null;
+  candidate_skill_id: string | null;
+  standard_name: string;
+  primary_observed_term: string | null;
+  observed_terms: string[];
+  mapping_status: string;
+  skill_type: string;
+  importance: "REQUIRED" | "PREFERRED" | string | null;
+  demand_weight: number;
+  demand_frequency: number | null;
+  job_ads_containing_skill: number | null;
+  required_proficiency_level: string | null;
+  required_proficiency_score: number | null;
+  sample_evidence: IndustrySkillEvidenceItem[];
+}
+
+export interface IndustryProfileEducationItem {
+  id: string;
+  source_education_req_id: string;
+  qualification_level: string;
+  accepted_fields: string[];
+  completion_requirement: string;
+  is_mandatory: boolean | null;
+  job_ads_count: number | null;
+}
+
+export interface IndustryProfileExperienceItem {
+  id: string;
+  source_experience_req_id: string;
+  minimum_years: number | null;
+  relevant_experience_required: boolean | null;
+  accepted_experience_types: string[];
+  job_ads_count: number | null;
+}
+
+export interface IndustryProfileVersionItem {
+  industry_profile_id: string;
+  source_profile_id: string;
+  profile_version: string;
+  profile_status: IndustryProfileStatus;
+  is_eligible_for_readiness: boolean;
+  published_at: string | null;
+  source_created_at: string | null;
+  received_at: string;
+  is_current: boolean;
+}
+
+export interface ProfileGovernanceCapabilities {
+  owner_component: string;
+  snapshot_immutable: boolean;
+  can_publish: boolean;
+  can_unpublish_or_archive: boolean;
+  can_edit_metadata: boolean;
+  can_recover_version: boolean;
+  can_inspect_history: boolean;
+  missing_upstream_contracts: string[];
+}
+
+export interface IndustryProfileDetailResponse extends IndustryProfileItem {
+  description?: string | null;
+  observed_titles?: string[];
+  snapshot_profile_status?: string | null;
+  eligibility_reason?: string | null;
+  requirements?: IndustryProfileRequirementItem[];
+  education_requirements?: IndustryProfileEducationItem[];
+  experience_requirements?: IndustryProfileExperienceItem[];
+  version_history?: IndustryProfileVersionItem[];
+  governance_capabilities?: ProfileGovernanceCapabilities;
 }
 
 export interface IndustryProfileSyncItem {
@@ -85,12 +178,49 @@ export interface IndustryProfileSyncSummary {
   conflict_count: number;
   failed_count: number;
   active_catalogue_count: number;
+  sync_succeeded?: boolean;
+  sync_status_updated?: boolean;
   items: IndustryProfileSyncItem[];
+}
+
+export interface IndustryProfileSyncStatusResponse {
+  last_successful_sync_at: string | null;
+  last_successful_sync_by: string | null;
+  last_active_catalogue_count: number | null;
+  history_persisted: boolean;
+}
+
+export type EngineSettingValueType = "STRING" | "INTEGER" | "DECIMAL" | "BOOLEAN";
+export type EngineSettingCategory = "SCORING" | "DISCOVERY";
+
+export interface EngineSettingItem {
+  setting_key: string;
+  display_name: string;
+  description: string;
+  category: EngineSettingCategory;
+  value: string | number | boolean;
+  value_type: EngineSettingValueType;
+  default_value: string | number | boolean;
+  min_value: number | null;
+  max_value: number | null;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+export interface EngineSettingsListResponse {
+  active_config_version: string;
+  settings: EngineSettingItem[];
+}
+
+export interface EngineSettingUpdateResponse {
+  active_config_version: string;
+  setting: EngineSettingItem;
 }
 
 export interface IndustryProfileQueryParams {
   domain_id?: string;
   career_level?: string;
+  profile_type?: "ROLE" | "VACANCY";
   status?: IndustryProfileStatus;
   latest_only?: boolean;
 }
@@ -467,6 +597,7 @@ export const readinessApi = {
     const query = new URLSearchParams();
     if (params?.domain_id) query.set("domain_id", params.domain_id);
     if (params?.career_level) query.set("career_level", params.career_level);
+    if (params?.profile_type) query.set("profile_type", params.profile_type);
     if (params?.status) query.set("status", params.status);
     if (params?.latest_only !== undefined) query.set("latest_only", String(params.latest_only));
 
@@ -476,8 +607,8 @@ export const readinessApi = {
   },
 
   // Retrieve a single industry profile by ID
-  async getIndustryProfile(industryProfileId: string): Promise<IndustryProfileItem> {
-    return fetchReadinessJson<IndustryProfileItem>(
+  async getIndustryProfile(industryProfileId: string): Promise<IndustryProfileDetailResponse> {
+    return fetchReadinessJson<IndustryProfileDetailResponse>(
       `${API_BASE}/readiness/industry-profiles/${encodeURIComponent(industryProfileId)}`,
       `Failed to retrieve industry profile ${industryProfileId}`,
     );

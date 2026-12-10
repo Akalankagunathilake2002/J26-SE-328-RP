@@ -1,10 +1,15 @@
 export { ReadinessOverviewView, type ReadinessOverviewViewProps } from "./ReadinessOverviewView";
-export { ReadinessProfilesView, type ReadinessProfilesViewProps } from "./ReadinessProfilesView";
+export {
+  ReadinessProfilesView,
+  type ProfileCatalogueKind,
+  type ReadinessProfilesViewProps,
+} from "./ReadinessProfilesView";
 export {
   ReadinessProfileDetailDrawer,
   type ReadinessProfileDetailDrawerProps,
 } from "./ReadinessProfileDetailDrawer";
 export { ReadinessSyncView, type ReadinessSyncViewProps } from "./ReadinessSyncView";
+export { ReadinessSettingsView, type ReadinessSettingsViewProps } from "./ReadinessSettingsView";
 export { ReadinessAnalysesView, type ReadinessAnalysesViewProps } from "./ReadinessAnalysesView";
 export {
   ReadinessAnalysisDetailDrawer,

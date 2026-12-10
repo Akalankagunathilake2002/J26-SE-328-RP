@@ -195,6 +195,19 @@ class IndustryProfileSyncService:
             session, status_filter="PUBLISHED", latest_only=True
         )
 
+        # A sync run is successful only when zero item failures and zero conflicts occurred.
+        sync_succeeded = failed_count == 0 and conflict_count == 0
+        sync_status_updated = False
+        if sync_succeeded:
+            sync_status_updated = await self.readiness_repo.record_successful_sync(
+                session,
+                synchronized_at=sync_time,
+                triggered_by=triggered_by,
+                active_catalogue_count=len(active_catalogue),
+            )
+            if sync_status_updated:
+                await session.commit()
+
         return IndustryProfileSyncSummary(
             synchronized_at=sync_time,
             triggered_by=triggered_by,
@@ -206,5 +219,7 @@ class IndustryProfileSyncService:
             conflict_count=conflict_count,
             failed_count=failed_count,
             active_catalogue_count=len(active_catalogue),
+            sync_succeeded=sync_succeeded,
+            sync_status_updated=sync_status_updated,
             items=items,
         )

@@ -1,14 +1,19 @@
 import { requireAdmin } from "@/lib/auth";
-import type { ReadinessHealthResponse } from "@/lib/readinessApi";
+import type {
+  IndustryProfileSyncStatusResponse,
+  ReadinessHealthResponse,
+} from "@/lib/readinessApi";
 import {
   fetchServerReadinessHealth,
   fetchServerReadinessIndustryProfiles,
+  fetchServerReadinessSyncStatus,
 } from "@/lib/readinessServer";
 import { ReadinessSyncView } from "@/components/admin/readiness";
 
 export const metadata = {
   title: "Synchronisation — Readiness Engine — Skillaro Admin",
-  description: "Manual C01-to-C03 profile synchronisation and operational visibility.",
+  description:
+    "Controlled profile synchronisation from Job Market Intelligence (C01) into the Career Readiness Engine (C03).",
 };
 
 export default async function AdminReadinessSyncPage() {
@@ -18,11 +23,14 @@ export default async function AdminReadinessSyncPage() {
   let healthError: string | null = null;
   let initialEligibleCount: number | null = null;
   let profilesError: string | null = null;
+  let syncStatus: IndustryProfileSyncStatusResponse | null = null;
+  let syncStatusError: string | null = null;
 
   // Read-only context fetches only; manual synchronisation must never run on page load.
-  const [healthRes, profRes] = await Promise.allSettled([
+  const [healthRes, profRes, statusRes] = await Promise.allSettled([
     fetchServerReadinessHealth(),
     fetchServerReadinessIndustryProfiles({ status: "PUBLISHED", latest_only: true }),
+    fetchServerReadinessSyncStatus(),
   ]);
 
   if (healthRes.status === "fulfilled") {
@@ -31,7 +39,7 @@ export default async function AdminReadinessSyncPage() {
     healthError =
       healthRes.reason instanceof Error
         ? healthRes.reason.message
-        : "Failed to check C03 Readiness Engine health.";
+        : "Unable to verify Career Readiness Engine (C03) status.";
   }
 
   if (profRes.status === "fulfilled") {
@@ -40,7 +48,16 @@ export default async function AdminReadinessSyncPage() {
     profilesError =
       profRes.reason instanceof Error
         ? profRes.reason.message
-        : "Failed to load current C03 eligible profile count.";
+        : "Unable to load eligible profile count.";
+  }
+
+  if (statusRes.status === "fulfilled") {
+    syncStatus = statusRes.value;
+  } else {
+    syncStatusError =
+      statusRes.reason instanceof Error
+        ? statusRes.reason.message
+        : "Unable to load last synchronisation timestamp.";
   }
 
   return (
@@ -49,6 +66,8 @@ export default async function AdminReadinessSyncPage() {
       healthError={healthError}
       initialEligibleCount={initialEligibleCount}
       profilesError={profilesError}
+      syncStatus={syncStatus}
+      syncStatusError={syncStatusError}
     />
   );
 }

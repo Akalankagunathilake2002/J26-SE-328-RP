@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, Eye, RefreshCw, RotateCcw } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, Eye, RefreshCw, RotateCcw } from "lucide-react";
 
 import type { IndustryProfileItem, IndustryProfileStatus } from "@/lib/readinessApi";
 import {
@@ -25,7 +25,10 @@ import {
 } from "@/components/admin/ui";
 import { ReadinessProfileDetailDrawer } from "./ReadinessProfileDetailDrawer";
 
+export type ProfileCatalogueKind = "ROLE" | "VACANCY";
+
 export interface ReadinessProfilesViewProps {
+  profileType?: ProfileCatalogueKind;
   initialProfiles?: IndustryProfileItem[];
   initialDomains?: DomainItem[];
   initialError?: string | null;
@@ -39,19 +42,14 @@ const STATUS_OPTIONS = [
 
 const CAREER_LEVEL_OPTIONS = [
   { value: "", label: "All Career Levels" },
-  { value: "INTERN", label: "INTERN" },
-  { value: "TRAINEE", label: "TRAINEE" },
-  { value: "JUNIOR", label: "JUNIOR" },
-  { value: "MID_LEVEL", label: "MID_LEVEL" },
-  { value: "SENIOR", label: "SENIOR" },
-  { value: "LEAD", label: "LEAD" },
-  { value: "PRINCIPAL", label: "PRINCIPAL" },
-  { value: "EXECUTIVE", label: "EXECUTIVE" },
-];
-
-const VERSION_MODE_OPTIONS = [
-  { value: "true", label: "Latest Version Only" },
-  { value: "false", label: "All Stored Versions" },
+  { value: "INTERN", label: "Intern" },
+  { value: "TRAINEE", label: "Trainee" },
+  { value: "JUNIOR", label: "Junior" },
+  { value: "MID_LEVEL", label: "Mid Level" },
+  { value: "SENIOR", label: "Senior" },
+  { value: "LEAD", label: "Lead" },
+  { value: "PRINCIPAL", label: "Principal" },
+  { value: "EXECUTIVE", label: "Executive" },
 ];
 
 function formatDate(raw: string | null | undefined): string {
@@ -65,18 +63,38 @@ function formatDate(raw: string | null | undefined): string {
   });
 }
 
+function formatCareerLevel(value: string | null | undefined): string {
+  if (!value) return "Not specified";
+  return value.replace(/_/g, " ");
+}
+
+function formatProfileTypeBadge(value: string | null | undefined, fallback: ProfileCatalogueKind) {
+  const normalized = (value || fallback).toUpperCase();
+  return normalized === "VACANCY" ? "Vacancy" : "Role";
+}
+
 export function ReadinessProfilesView({
+  profileType = "ROLE",
   initialProfiles,
   initialDomains = [],
   initialError = null,
 }: ReadinessProfilesViewProps) {
+  const isVacancy = profileType === "VACANCY";
+  const catalogueLabel = isVacancy ? "Vacancy Profiles" : "Role Profiles";
+  const siblingHref = isVacancy
+    ? "/admin/readiness/profiles/roles"
+    : "/admin/readiness/profiles/vacancies";
+  const siblingLabel = isVacancy ? "Role Profiles" : "Vacancy Profiles";
+  const currentPath = isVacancy
+    ? "/admin/readiness/profiles/vacancies"
+    : "/admin/readiness/profiles/roles";
+
   const hasSeed = initialProfiles !== undefined;
 
   const [profiles, setProfiles] = useState<IndustryProfileItem[]>(initialProfiles ?? []);
   const [statusFilter, setStatusFilter] = useState<IndustryProfileStatus>("PUBLISHED");
   const [domainFilter, setDomainFilter] = useState("");
   const [careerLevelFilter, setCareerLevelFilter] = useState("");
-  const [latestOnly, setLatestOnly] = useState("true");
   const [searchInput, setSearchInput] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_ADMIN_PAGE_SIZE);
@@ -87,7 +105,7 @@ export function ReadinessProfilesView({
     requiresRelogin?: boolean;
   } | null>(() =>
     initialError
-      ? { title: "Failed to Load Role Profiles", message: initialError }
+      ? { title: `Failed to Load ${catalogueLabel}`, message: initialError }
       : null,
   );
   const [selectedProfile, setSelectedProfile] = useState<IndustryProfileItem | null>(null);
@@ -114,10 +132,11 @@ export function ReadinessProfilesView({
     setErrorInfo(null);
     try {
       const rows = await fetchAdminIndustryProfiles({
+        profile_type: profileType,
         status: statusFilter,
         domain_id: domainFilter || undefined,
         career_level: careerLevelFilter || undefined,
-        latest_only: latestOnly === "true",
+        latest_only: true,
       });
       if (seq !== requestSeqRef.current) return;
       setProfiles(rows);
@@ -125,11 +144,16 @@ export function ReadinessProfilesView({
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setProfiles([]);
-      setErrorInfo(formatReadinessAdminError(err, "Failed to load C03 industry profiles."));
+      setErrorInfo(
+        formatReadinessAdminError(
+          err,
+          `Failed to load ${isVacancy ? "vacancy" : "role"} profiles.`,
+        ),
+      );
     } finally {
       if (seq === requestSeqRef.current) setIsLoading(false);
     }
-  }, [statusFilter, domainFilter, careerLevelFilter, latestOnly]);
+  }, [profileType, statusFilter, domainFilter, careerLevelFilter, isVacancy]);
 
   useEffect(() => {
     if (skipInitialFetchRef.current) {
@@ -145,10 +169,11 @@ export function ReadinessProfilesView({
       setErrorInfo(null);
       try {
         const rows = await fetchAdminIndustryProfiles({
+          profile_type: profileType,
           status: statusFilter,
           domain_id: domainFilter || undefined,
           career_level: careerLevelFilter || undefined,
-          latest_only: latestOnly === "true",
+          latest_only: true,
         });
         if (!active || seq !== requestSeqRef.current) return;
         setProfiles(rows);
@@ -156,7 +181,12 @@ export function ReadinessProfilesView({
       } catch (err) {
         if (!active || seq !== requestSeqRef.current) return;
         setProfiles([]);
-        setErrorInfo(formatReadinessAdminError(err, "Failed to load C03 industry profiles."));
+        setErrorInfo(
+          formatReadinessAdminError(
+            err,
+            `Failed to load ${isVacancy ? "vacancy" : "role"} profiles.`,
+          ),
+        );
       } finally {
         if (active && seq === requestSeqRef.current) setIsLoading(false);
       }
@@ -165,13 +195,20 @@ export function ReadinessProfilesView({
     return () => {
       active = false;
     };
-  }, [statusFilter, domainFilter, careerLevelFilter, latestOnly]);
+  }, [profileType, statusFilter, domainFilter, careerLevelFilter, isVacancy]);
 
   const filteredProfiles = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
     if (!q) return profiles;
     return profiles.filter((p) =>
-      [p.role_name, p.primary_observed_title, p.role_id, p.industry_profile_id, p.career_level]
+      [
+        p.role_name,
+        p.primary_observed_title,
+        p.role_id,
+        p.vacancy_id,
+        p.industry_profile_id,
+        p.career_level,
+      ]
         .filter(Boolean)
         .some((field) => String(field).toLowerCase().includes(q)),
     );
@@ -182,54 +219,74 @@ export function ReadinessProfilesView({
   const hasNextPage = startIdx + pageSize < filteredProfiles.length;
 
   const hasActiveFilters = Boolean(
-    statusFilter !== "PUBLISHED" ||
-      domainFilter ||
-      careerLevelFilter ||
-      latestOnly !== "true" ||
-      searchInput,
+    statusFilter !== "PUBLISHED" || domainFilter || careerLevelFilter || searchInput,
   );
 
   const handleResetFilters = () => {
     setStatusFilter("PUBLISHED");
     setDomainFilter("");
     setCareerLevelFilter("");
-    setLatestOnly("true");
     setSearchInput("");
     setPage(1);
   };
 
+  // Career Level is kept strictly as column 2 rather than merged with profile type
   const columns: DataTableColumn<IndustryProfileItem>[] = [
     {
-      key: "role",
-      header: "Role Profile",
-      widthClassName: "w-[230px]",
-      cellClassName: "max-w-[230px]",
+      key: "profile",
+      header: isVacancy ? "Vacancy Profile" : "Role Profile",
+      widthClassName: "w-[210px]",
+      cellClassName: "max-w-[210px]",
       render: (item) => {
-        const refId = item.role_id || item.source_profile_id || item.industry_profile_id;
+        const displayName =
+          item.role_name || item.primary_observed_title || "Untitled Profile";
         return (
-          <div className="min-w-0 max-w-[220px]">
-            <p className="truncate font-semibold text-[#141413]" title={item.role_name}>
-              {item.role_name}
+          <div className="min-w-0 max-w-[195px]">
+            <p className="truncate font-semibold text-[#141413]" title={displayName}>
+              {displayName}
             </p>
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <span
-                className="truncate font-mono text-[11px] text-[#6b6979]"
-                title={refId}
+            {item.primary_observed_title && item.primary_observed_title !== displayName && (
+              <p
+                className="mt-0.5 truncate text-[11px] text-[#6b6979]"
+                title={item.primary_observed_title}
               >
-                {refId}
-              </span>
-              <span className="inline-flex shrink-0 rounded border border-[#ddd2ff] bg-[#f7f5ff] px-1.5 py-0.2 text-[10px] font-semibold uppercase text-[#4a2fd0]">
-                {item.profile_type || "ROLE"}
-              </span>
-            </div>
+                {item.primary_observed_title}
+              </p>
+            )}
           </div>
         );
       },
     },
     {
-      key: "domain_level",
-      header: "Domain & Level",
-      cellClassName: "max-w-[180px]",
+      key: "career_level",
+      header: "Career Level",
+      widthClassName: "w-[120px]",
+      cellClassName: "max-w-[120px]",
+      render: (item) => (
+        <span
+          className="block truncate text-xs font-medium text-[#141413]"
+          title={formatCareerLevel(item.career_level)}
+        >
+          {formatCareerLevel(item.career_level)}
+        </span>
+      ),
+    },
+    {
+      key: "profile_type",
+      header: "Type",
+      widthClassName: "w-[85px]",
+      cellClassName: "whitespace-nowrap",
+      render: (item) => (
+        <span className="inline-flex rounded border border-[#ddd2ff] bg-[#f7f5ff] px-2 py-0.5 text-[11px] font-semibold text-[#4a2fd0]">
+          {formatProfileTypeBadge(item.profile_type, profileType)}
+        </span>
+      ),
+    },
+    {
+      key: "domain",
+      header: "Domain",
+      widthClassName: "w-[140px]",
+      cellClassName: "max-w-[140px]",
       render: (item) => {
         const domainLabel =
           item.domain_name ||
@@ -238,51 +295,60 @@ export function ReadinessProfilesView({
           item.domain_id ||
           "—";
         return (
-          <div className="min-w-0 max-w-[170px] text-xs">
-            <p className="truncate font-medium text-[#141413]" title={domainLabel}>
-              {domainLabel}
-            </p>
-            <p className="mt-0.5 truncate text-[11px] text-[#6b6979]">
-              {item.career_level || "Level unspecified"}
-            </p>
-          </div>
+          <span className="block truncate text-xs text-[#6b6979]" title={domainLabel}>
+            {domainLabel}
+          </span>
         );
       },
     },
     {
-      key: "version",
-      header: "Version & Published",
+      key: "latest_version",
+      header: "Version",
+      widthClassName: "w-[85px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
-        <div className="text-xs">
-          <p className="font-mono font-semibold text-[#141413]">
-            {item.profile_version ? `v${item.profile_version}` : "—"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#6b6979]">{formatDate(item.published_at)}</p>
-        </div>
+        <span className="font-mono text-xs font-semibold text-[#141413]">
+          {item.profile_version ? `v${item.profile_version}` : "—"}
+        </span>
       ),
     },
     {
+      key: "publication_status",
+      header: "Status",
+      widthClassName: "w-[115px]",
+      cellClassName: "whitespace-nowrap",
+      render: (item) => <StatusBadge status={item.profile_status || "UNKNOWN"} dot />,
+    },
+    {
       key: "eligibility",
-      header: "Status & Eligibility",
+      header: "Eligibility",
+      widthClassName: "w-[105px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => {
-        const eligible = (item.profile_status ?? "").toUpperCase() === "PUBLISHED";
+        const eligible =
+          item.is_eligible_for_readiness !== undefined
+            ? item.is_eligible_for_readiness
+            : (item.profile_status ?? "").toUpperCase() === "PUBLISHED";
         return (
-          <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <StatusBadge status={item.profile_status || "UNKNOWN"} dot />
-            <StatusBadge
-              tone={eligible ? "success" : "warning"}
-              label={eligible ? "Eligible" : "Ineligible"}
-            />
-          </div>
+          <StatusBadge
+            tone={eligible ? "success" : "warning"}
+            label={eligible ? "Eligible" : "Ineligible"}
+          />
         );
       },
     },
     {
+      key: "published_date",
+      header: "Updated",
+      widthClassName: "w-[105px]",
+      cellClassName: "whitespace-nowrap text-xs text-[#6b6979]",
+      render: (item) => formatDate(item.published_at ?? item.source_created_at ?? item.received_at),
+    },
+    {
       key: "actions",
-      header: "Action",
+      header: "Actions",
       align: "right",
+      widthClassName: "w-[96px]",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
         <Button
@@ -308,16 +374,33 @@ export function ReadinessProfilesView({
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine", href: "/admin/readiness" },
-          { label: "Role Profiles" },
+          { label: catalogueLabel },
         ]}
         title={
-          <>
-            Industry Role Profile <em className="text-[#5b3df5]">Catalogue</em>
-          </>
+          isVacancy ? (
+            <>
+              Vacancy Profile <em className="text-[#5b3df5]">Catalogue</em>
+            </>
+          ) : (
+            <>
+              Role Profile <em className="text-[#5b3df5]">Catalogue</em>
+            </>
+          )
         }
-        description="Read-only catalogue of C03-synchronised industry role and vacancy snapshots filtered against live C01 publication eligibility."
+        description={
+          isVacancy
+            ? "Latest assessment snapshots for published company vacancies managed by Job Market Intelligence (C01) and imported into Career Readiness Engine (C03)."
+            : "Latest assessment snapshots for published industry role profiles managed by Job Market Intelligence (C01) and imported into Career Readiness Engine (C03)."
+        }
         actions={
           <>
+            <Link
+              href={siblingHref}
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+              <span>{siblingLabel}</span>
+            </Link>
             <Link
               href="/admin/readiness/sync"
               className={buttonClasses({ variant: "secondary", size: "sm" })}
@@ -352,7 +435,7 @@ export function ReadinessProfilesView({
               <strong className="font-semibold">{errorInfo.title}:</strong> {errorInfo.message}
             </span>
           </div>
-          <Link href="/login?next=/admin/readiness/profiles" className="font-semibold underline">
+          <Link href={`/login?next=${currentPath}`} className="font-semibold underline">
             Sign in again
           </Link>
         </div>
@@ -363,12 +446,12 @@ export function ReadinessProfilesView({
         rows={pageRows}
         getRowKey={(item) => item.industry_profile_id}
         isLoading={isLoading}
-        loadingMessage="Loading C03 industry profiles..."
+        loadingMessage={`Loading ${isVacancy ? "vacancy" : "role"} profiles...`}
         error={errorInfo ? `${errorInfo.title}: ${errorInfo.message}` : null}
-        errorTitle="Failed to Load Role Profiles"
+        errorTitle={`Failed to Load ${catalogueLabel}`}
         onRetry={() => void loadProfiles()}
-        emptyTitle={`No ${statusFilter.toLowerCase()} role profiles synchronized in C03`}
-        emptyDescription="Only C01 profiles that have been synchronised into C03 snapshots appear here. Run manual synchronisation or adjust status filters."
+        emptyTitle={`No ${statusFilter.toLowerCase()} ${isVacancy ? "vacancy" : "role"} profiles available`}
+        emptyDescription="Only latest versions of synchronised profiles matching these filters are displayed. Run profile synchronisation or adjust status filters."
         emptyAction={
           hasActiveFilters ? (
             <Button type="button" variant="secondary" size="sm" onClick={handleResetFilters}>
@@ -390,8 +473,8 @@ export function ReadinessProfilesView({
                 setSearchInput(val);
                 setPage(1);
               }}
-              placeholder="Filter loaded snapshots by title or ID..."
-              ariaLabel="Filter loaded role profiles"
+              placeholder={`Filter ${isVacancy ? "vacancy" : "role"} profiles by title or ID...`}
+              ariaLabel={`Filter loaded ${isVacancy ? "vacancy" : "role"} profiles`}
             />
             <SelectFilter
               value={statusFilter}
@@ -411,12 +494,6 @@ export function ReadinessProfilesView({
               options={CAREER_LEVEL_OPTIONS}
               ariaLabel="Filter by career level"
             />
-            <SelectFilter
-              value={latestOnly}
-              onChange={(val) => setLatestOnly(val)}
-              options={VERSION_MODE_OPTIONS}
-              ariaLabel="Version mode"
-            />
           </FilterBar>
         }
         footer={
@@ -427,7 +504,7 @@ export function ReadinessProfilesView({
             itemCount={pageRows.length}
             hasNextPage={hasNextPage}
             isLoading={isLoading}
-            itemLabel="role profiles"
+            itemLabel={isVacancy ? "vacancy profiles" : "role profiles"}
             onPageChange={setPage}
             onPageSizeChange={(nextSize) => {
               setPageSize(nextSize);

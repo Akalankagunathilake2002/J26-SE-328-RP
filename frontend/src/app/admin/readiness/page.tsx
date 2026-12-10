@@ -2,6 +2,7 @@ import { requireAdmin } from "@/lib/auth";
 import type {
   AnalysisHistoryItem,
   CandidateDiscoveryRun,
+  IndustryProfileSyncStatusResponse,
   ReadinessHealthResponse,
 } from "@/lib/readinessApi";
 import {
@@ -9,12 +10,13 @@ import {
   fetchServerReadinessAnalyses,
   fetchServerReadinessHealth,
   fetchServerReadinessIndustryProfiles,
+  fetchServerReadinessSyncStatus,
 } from "@/lib/readinessServer";
 import { ReadinessOverviewView } from "@/components/admin/readiness";
 
 export const metadata = {
   title: "Overview — Readiness Engine — Skillaro Admin",
-  description: "Readiness Engine health, scoring configuration, and operational overview.",
+  description: "Career Readiness Engine (C03) service status, assessment catalogue counts, and recent activity.",
 };
 
 function toErrorMessage(reason: unknown, fallback: string): string {
@@ -26,36 +28,68 @@ export default async function AdminReadinessOverviewPage() {
 
   let health: ReadinessHealthResponse | null = null;
   let healthError: string | null = null;
-  let eligibleLatestCount: number | null = null;
-  let publishedVersionsCount: number | null = null;
+  let eligibleRoleCount: number | null = null;
+  let eligibleVacancyCount: number | null = null;
   let profilesError: string | null = null;
   let totalAnalysesCount: number | null = null;
   let recentAnalyses: AnalysisHistoryItem[] = [];
   let analysesError: string | null = null;
   const recentDiscoveryRuns: CandidateDiscoveryRun[] = [];
   let discoveryError: string | null = null;
+  let syncStatus: IndustryProfileSyncStatusResponse | null = null;
+  let syncStatusError: string | null = null;
 
-  const [healthRes, latestProfRes, allPublishedRes, analysesRes] = await Promise.allSettled([
-    fetchServerReadinessHealth(),
-    fetchServerReadinessIndustryProfiles({ status: "PUBLISHED", latest_only: true }),
-    fetchServerReadinessIndustryProfiles({ status: "PUBLISHED", latest_only: false }),
-    fetchServerReadinessAnalyses({ limit: 5, offset: 0 }),
-  ]);
+  const [healthRes, roleProfRes, vacancyProfRes, analysesRes, syncStatusRes] =
+    await Promise.allSettled([
+      fetchServerReadinessHealth(),
+      fetchServerReadinessIndustryProfiles({
+        profile_type: "ROLE",
+        status: "PUBLISHED",
+        latest_only: true,
+      }),
+      fetchServerReadinessIndustryProfiles({
+        profile_type: "VACANCY",
+        status: "PUBLISHED",
+        latest_only: true,
+      }),
+      fetchServerReadinessAnalyses({ limit: 5, offset: 0 }),
+      fetchServerReadinessSyncStatus(),
+    ]);
 
   if (healthRes.status === "fulfilled") {
     health = healthRes.value;
   } else {
-    healthError = toErrorMessage(healthRes.reason, "Failed to check C03 service health.");
+    healthError = toErrorMessage(
+      healthRes.reason,
+      "Unable to reach the Career Readiness Engine (C03).",
+    );
   }
 
-  if (latestProfRes.status === "fulfilled") {
-    eligibleLatestCount = latestProfRes.value.length;
+  if (roleProfRes.status === "fulfilled") {
+    eligibleRoleCount = roleProfRes.value.length;
   } else {
-    profilesError = toErrorMessage(latestProfRes.reason, "Failed to load C03 role profiles.");
+    profilesError = toErrorMessage(
+      roleProfRes.reason,
+      "Unable to load eligible role profiles.",
+    );
   }
 
-  if (allPublishedRes.status === "fulfilled") {
-    publishedVersionsCount = allPublishedRes.value.length;
+  if (vacancyProfRes.status === "fulfilled") {
+    eligibleVacancyCount = vacancyProfRes.value.length;
+  } else if (!profilesError) {
+    profilesError = toErrorMessage(
+      vacancyProfRes.reason,
+      "Unable to load eligible vacancy profiles.",
+    );
+  }
+
+  if (syncStatusRes.status === "fulfilled") {
+    syncStatus = syncStatusRes.value;
+  } else {
+    syncStatusError = toErrorMessage(
+      syncStatusRes.reason,
+      "Last synchronisation status is currently unavailable.",
+    );
   }
 
   if (analysesRes.status === "fulfilled") {
@@ -72,27 +106,32 @@ export default async function AdminReadinessOverviewPage() {
         } else if (!discoveryError) {
           discoveryError = toErrorMessage(
             res.reason,
-            "Failed to inspect candidate discovery runs.",
+            "Unable to load recent candidate discovery activity.",
           );
         }
       });
     }
   } else {
-    analysesError = toErrorMessage(analysesRes.reason, "Failed to load C03 analysis history.");
+    analysesError = toErrorMessage(
+      analysesRes.reason,
+      "Unable to load recent readiness assessments.",
+    );
   }
 
   return (
     <ReadinessOverviewView
       health={health}
       healthError={healthError}
-      eligibleLatestCount={eligibleLatestCount}
-      publishedVersionsCount={publishedVersionsCount}
+      eligibleRoleCount={eligibleRoleCount}
+      eligibleVacancyCount={eligibleVacancyCount}
       profilesError={profilesError}
       totalAnalysesCount={totalAnalysesCount}
       recentAnalyses={recentAnalyses}
       analysesError={analysesError}
       recentDiscoveryRuns={recentDiscoveryRuns}
       discoveryError={recentDiscoveryRuns.length > 0 ? null : discoveryError}
+      syncStatus={syncStatus}
+      syncStatusError={syncStatusError}
     />
   );
 }

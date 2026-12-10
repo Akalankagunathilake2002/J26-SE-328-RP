@@ -164,12 +164,22 @@ EXCLUDED_NON_COVERAGE_RELATIONSHIP_TYPES: frozenset[str] = frozenset(
 class MatchingPolicy:
     method: MatchingMethod = MatchingMethod.RELATIONSHIP_AWARE
     version: str = "1.0"
+    exact_credit: float = 1.0
+    equivalent_credit: float = 1.0
     # Stores the approved partial coverage credit for each relationship type and direction.
     partial_coefficients: dict[tuple[str, str], float] = field(
         default_factory=lambda: dict(DEFAULT_PARTIAL_COEFFICIENTS)
     )
 
     def __post_init__(self) -> None:
+        if not isinstance(self.exact_credit, (int, float)) or isinstance(self.exact_credit, bool) or not (0.0 < float(self.exact_credit) <= 1.0):
+            raise ValueError(
+                f"Exact match credit must be in (0, 1], got {self.exact_credit}"
+            )
+        if not isinstance(self.equivalent_credit, (int, float)) or isinstance(self.equivalent_credit, bool) or not (0.0 < float(self.equivalent_credit) <= 1.0):
+            raise ValueError(
+                f"Equivalent relationship credit must be in (0, 1], got {self.equivalent_credit}"
+            )
         # Partial relationship coefficients must be explicitly validated policy parameters
         for (rel_type, direction), coeff in self.partial_coefficients.items():
             if rel_type in EXCLUDED_NON_COVERAGE_RELATIONSHIP_TYPES:
@@ -177,7 +187,7 @@ class MatchingPolicy:
                     f"Relationship type '{rel_type}' cannot award direct readiness coverage by definition"
                 )
 
-            if not isinstance(coeff, (int, float)) or not (0.0 < float(coeff) < 1.0):
+            if not isinstance(coeff, (int, float)) or isinstance(coeff, bool) or not (0.0 < float(coeff) < 1.0):
                 raise ValueError(
                     f"Partial coverage coefficient for ({rel_type}, {direction}) must be strictly between 0 and 1, got {coeff}"
                 )
@@ -361,7 +371,7 @@ def evaluate_relationship_eligibility(
             and rel.target_skill_id == student_canonical_id
         )
         if is_match:
-            return True, 1.0, "EQUIVALENT", "Verified equivalent skill relationship"
+            return True, float(policy.equivalent_credit), "EQUIVALENT", "Verified equivalent skill relationship"
         return False, 0.0, "", "Relationship does not connect candidate and requirement"
 
     # Determine relationship direction relative to student and industry requirement
@@ -527,7 +537,7 @@ def match_single_requirement(
                         priority=1,
                         student_skill=student_skill,
                         match_type=MatchType.EXACT,
-                        coverage_credit=1.0,
+                        coverage_credit=float(policy.exact_credit),
                         relationship=None,
                         explanation=f"Exact canonical skill match ({required_canonical_id})",
                         matched_via_alias=False,
@@ -544,7 +554,7 @@ def match_single_requirement(
                         priority=2,
                         student_skill=student_skill,
                         match_type=MatchType.EXACT,
-                        coverage_credit=1.0,
+                        coverage_credit=float(policy.exact_credit),
                         relationship=None,
                         explanation=f"Verified alias normalized to required canonical skill ({required_canonical_id})",
                         matched_via_alias=True,
