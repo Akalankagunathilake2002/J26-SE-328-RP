@@ -1168,3 +1168,150 @@ def test_15_persistent_settings_crud_validation_and_historical_analysis_isolatio
         headers={"Authorization": "Bearer admin-token"},
     )
     assert corrupt_list.status_code == 500
+
+
+def test_16_admin_token_cache_ttl_and_affected_admin_routes(monkeypatch, sync_session):
+    from fastapi import HTTPException
+
+    from app.api import dependencies as deps
+    from app.api.dependencies import AdminPrincipal, verify_admin_token
+
+    clear_admin_cache()
+    admin_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    calls: list[str] = []
+    clock = {"now": 100.0}
+
+    class _CountingAuthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def get(self, url, headers=None):
+            calls.append(url)
+            token = (headers or {}).get("Authorization", "").removeprefix("Bearer ").strip()
+            if token == "admin-token":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": admin_id,
+                        "email": "admin@skillaro.test",
+                        "full_name": "Platform Admin",
+                        "role": "admin",
+                    },
+                )
+            if token == "student-token":
+                return httpx.Response(
+                    200,
+                    json={"id": user_id, "email": "stu@skillaro.test", "role": "user"},
+                )
+            return httpx.Response(401, json={"detail": "Invalid"})
+
+    monkeypatch.setattr("app.api.dependencies.httpx.AsyncClient", _CountingAuthClient)
+    monkeypatch.setattr("app.api.dependencies.time.monotonic", lambda: clock["now"])
+
+    # Cache miss -> populates AdminPrincipal; second call within 30s TTL hits cache
+    p1 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    p2 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    assert isinstance(p1, AdminPrincipal)
+    assert p1 == p2
+    assert len(calls) == 1
+
+    # Expired TTL re-validates via /auth/me
+    clock["now"] += deps._ADMIN_CACHE_TTL_SECONDS + 1.0
+    p3 = run_coro(verify_admin_token("admin-token", "http://auth.test/auth"))
+    assert p3.user_id == uuid.UUID(admin_id)
+    assert len(calls) == 2
+
+    # Non-admin and invalid tokens are rejected and not cached
+    with pytest.raises(HTTPException) as exc_403:
+        run_coro(verify_admin_token("student-token", "http://auth.test/auth"))
+    assert exc_403.value.status_code == 403
+    with pytest.raises(HTTPException) as exc_401:
+        run_coro(verify_admin_token("bad-token", "http://auth.test/auth"))
+    assert exc_401.value.status_code == 401
+    assert len(calls) == 4
+
+    # Real app.main.app registers affected routes and enforces admin auth guards
+    async_session = SyncSqliteAsyncSession(sync_session)
+
+    async def _override_db():
+        yield async_session
+
+    app_main.app.dependency_overrides[get_db_session] = _override_db
+    try:
+        openapi_paths = set(app_main.app.openapi()["paths"].keys())
+        for expected in (
+            "/health",
+            "/readiness/health",
+            "/readiness/settings",
+            "/readiness/industry-profiles",
+            "/readiness/industry-profiles/sync",
+            "/readiness/industry-profiles/sync/status",
+            "/readiness/analyses",
+            "/readiness/analyses/{analysis_id}/candidate-discovery",
+        ):
+            assert expected in openapi_paths
+
+        assert _api_request(app_main.app, "GET", "/readiness/health").status_code == 200
+        assert _api_request(app_main.app, "GET", "/readiness/settings").status_code == 401
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/settings",
+                headers={"Authorization": "Bearer student-token"},
+            ).status_code
+            == 403
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/settings",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles?profile_type=ROLE",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles?profile_type=VACANCY",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert (
+            _api_request(
+                app_main.app,
+                "GET",
+                "/readiness/industry-profiles/sync/status",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code
+            == 200
+        )
+        assert _api_request(app_main.app, "GET", "/readiness/analyses").status_code == 200
+        discovery_resp = _api_request(
+            app_main.app,
+            "GET",
+            f"/readiness/analyses/{uuid.uuid4()}/candidate-discovery",
+        )
+        assert discovery_resp.status_code == 200
+        assert discovery_resp.json() == []
+    finally:
+        app_main.app.dependency_overrides.pop(get_db_session, None)
