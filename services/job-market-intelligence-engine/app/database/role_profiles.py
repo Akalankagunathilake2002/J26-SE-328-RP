@@ -594,10 +594,13 @@ def read_inputs(engine: Engine, sites: Sequence[str], client: SSKSClient | None,
 
 
 def ad_proposals(inputs: Inputs, taxonomy: RoleTaxonomy, lexicon: SkillLexicon, known: Known, min_ads: int) -> list:
-    """The skills and roles of the ads to propose to SSKS (app/processing/ssks_candidates.py)."""
+    """The skills and roles of the ads to propose to SSKS (app/processing/ssks_candidates.py), each with a
+    suggested SSKS domain from its ads' sector (same fallback table as a published profile's domain_id)."""
     mappings = role_mappings(inputs.groups, taxonomy, inputs.role_matches, known)
-    return (skill_proposals(inputs.analysed, lexicon, inputs.lexicon_ids, inputs.lexicon_matches, min_ads)
-            + role_proposals(inputs.groups, mappings, inputs.role_matches, min_ads))
+    sector_domains = load_sector_domains()
+    return (skill_proposals(inputs.analysed, lexicon, inputs.lexicon_ids, inputs.lexicon_matches, min_ads,
+                            sector_domains)
+            + role_proposals(inputs.groups, mappings, inputs.role_matches, min_ads, sector_domains))
 
 
 def publish_role_profiles(

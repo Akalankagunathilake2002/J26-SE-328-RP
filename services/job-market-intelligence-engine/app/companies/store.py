@@ -705,11 +705,15 @@ def vacancy_proposals(conn: Connection, known: Known, client: SSKSClient | None,
     for r in rows:
         reference = f"job_market.company_vacancies:{r.vacancy_id}"
         where = f"a job post by a verified company on Skillaro ({r.company_name}, {r.sector or 'no sector'})"
+        # The job's sector, suggested as the candidate's domain (a suggestion for the reviewer, not a fact;
+        # none for "Other", same as a published vacancy profile's own domain fallback).
+        domain = sector_domain(r.sector)
+        domain_ids = (domain,) if domain else ()
         role = job_role(r.job_title, r.sector, r.role_name)
         mapping, match = role_mapping(role, known, client)
         if mapping.status == "UNMAPPED" and match.match_type != NOT_LOOKED_UP.match_type and not is_vague(role):
             proposals.append(Proposal(ROLE, role, reference, f"Job role of {where}; title: {r.job_title}.",
-                                      [str(r.vacancy_id)], match))
+                                      [str(r.vacancy_id)], match, domain_ids=domain_ids))
         skills = reqs[r.vacancy_id]["skills"]
         mappings = skill_mappings([s["name"] for s in skills], known, client)
         for skill in skills:
@@ -720,7 +724,7 @@ def vacancy_proposals(conn: Connection, known: Known, client: SSKSClient | None,
             skill_type, nature = LEXICON_TYPES.get(categories.get(skill["name"], ""), ("OTHER_SKILL", nature))
             context = f"{skill['importance'].capitalize()} skill of {where}; job: {r.job_title}."
             proposals.append(Proposal(SKILL, skill["name"], reference, context, [str(r.vacancy_id)], match,
-                                      skill_type, nature))
+                                      skill_type, nature, domain_ids))
     return proposals
 
 

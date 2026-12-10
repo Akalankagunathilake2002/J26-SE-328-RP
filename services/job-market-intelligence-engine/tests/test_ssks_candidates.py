@@ -3,6 +3,7 @@
 Runs on a temporary SQLite database with a fake SSKS (tests/fake_ssks.py). No network.
 """
 
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -14,14 +15,15 @@ from app.collectors.models import EXPIRED, JobAd, ListingEntry
 from app.collectors.storage import Storage
 from app.collectors.text_utils import clean_ad
 from app.database import companies  # noqa: F401  (registers the company tables for create_all)
-from app.database.candidates import Known, ssks_candidates
+from app.database.candidates import UNMAPPED, Known, ssks_candidates
 from app.database.contract import metadata, role_profile_requirements, role_profiles
 from app.database.loader import load
 from app.database.role_profiles import publish_role_profiles
-from app.integrations.ssks import SSKSClient
-from app.processing.roles import base_role, is_vague
-from app.processing.ssks_candidates import acceptable_name, reconcile, sync
-from app.processing.skills import write_profile
+from app.integrations.ssks import SSKSClient, SSKSMatch
+from app.processing.roles import RoleMatch, base_role, is_vague
+from app.processing.ssks_candidates import acceptable_name, reconcile, role_proposals, skill_proposals, sync
+from app.processing.ssks_candidates import _domains  # noqa: PLC2701 (testing the helper directly)
+from app.processing.skills import AnalysedAd, DemandSkill, Skill, SkillLexicon, write_profile
 from fake_ssks import FakeSSKS
 
 TEXT = ("Requirements:\nBachelor's degree in Human Resource Management\nExcellent communication skills in English\n"
@@ -132,11 +134,13 @@ def test_a_proposal_says_where_it_comes_from(engine, client, ssks):
         "OTHER_SKILL", "BEHAVIOURAL")
     assert communication["normalization_context"]["status"] == "SUGGESTED"  # SSKS's guess, for the reviewer
     assert communication["normalization_context"]["suggestions"][0]["preferred_name"] == "Telecommunications"
+    assert communication["proposed_domain_ids"] == ["DOM-HR"]  # suggested from the ads' sector (all HR)
 
     role = by_name["Office Assistant"]
     assert "proposed_skill_type" not in role  # skill fields are refused for roles
     assert role["normalization_context"] == {"status": "UNMATCHED", "matching_method": None, "suggestions": []}
     assert "Office Assistant - Colombo" in role["submission_context"] and "topjobs:7" in role["evidence_reference"]
+    assert role["proposed_domain_id"] == "DOM-HR"  # a role gets one domain, a skill a list
 
 
 def test_candidate_ids_go_into_the_profiles(engine, client, ssks):
@@ -358,6 +362,58 @@ def test_acceptable_names_follow_ssks_rules():
 
 def test_candidate_settings():
     assert load_settings({}).ssks_submit_candidates is True and load_settings({}).ssks_candidate_min_ads == 2
+
+
+# --- suggested domain (agreed with Salma, 10 Dec 2026: a suggestion for the reviewer, not a fact) -------------
+
+
+def _item(sectors, job_id="1"):
+    ad = JobAd(site="topjobs", job_id=job_id, url="https://www.topjobs.lk", sectors=sectors)
+    return AnalysedAd(ad, RoleMatch("", False, ""), [], [])
+
+
+def test_domains_are_ranked_most_common_sector_first_and_deduplicated():
+    sector_domains = {"IT": "DOM-IT", "HR": "DOM-HR", "Management": "DOM-BUS"}
+    assert _domains(["IT", "HR", "IT"], sector_domains) == ("DOM-IT", "DOM-HR")  # IT (2) before HR (1)
+    assert _domains(["IT", "IT"], sector_domains) == ("DOM-IT",)  # no duplicate
+    assert _domains([], sector_domains) == ()
+
+
+def test_a_sector_with_no_confirmed_domain_is_skipped():
+    # Agriculture has no confirmed SSKS domain (checked with Salma, 9 Dec 2026): skipped, not invented.
+    sector_domains = {"IT": "DOM-IT"}
+    assert _domains(["Agriculture"], sector_domains) == ()
+    assert _domains(["Agriculture", "IT"], sector_domains) == ("DOM-IT",)  # the other sector still suggests one
+
+
+def test_a_role_proposal_gets_one_domain_a_skill_proposal_can_get_more():
+    sector_domains = {"IT": "DOM-IT", "Management": "DOM-BUS"}
+    items = [_item(["IT", "Management"], "1"), _item(["IT"], "2"), _item(["IT"], "3")]  # IT (3), Management (1)
+    groups = {"Data Analyst": items}
+    mappings = {"Data Analyst": UNMAPPED}
+    matches = {"Data Analyst": SSKSMatch("unmatched")}
+
+    [role] = role_proposals(groups, mappings, matches, min_ads=2, sector_domains=sector_domains)
+    assert role.domain_ids == ("DOM-IT", "DOM-BUS")
+    assert role.payload()["proposed_domain_id"] == "DOM-IT"  # the most common only
+    assert "proposed_domain_ids" not in role.payload()
+
+    lexicon = SkillLexicon([Skill(name="Looker Studio", category="Tool", pattern=re.compile("looker studio", re.I))])
+    for item in items:
+        item.skills.append(DemandSkill("Looker Studio", "Tool"))
+    [skill] = skill_proposals(items, lexicon, {}, {"Looker Studio": SSKSMatch("unmatched")}, 2, sector_domains)
+    assert skill.domain_ids == ("DOM-IT", "DOM-BUS")
+    assert skill.payload()["proposed_domain_ids"] == ["DOM-IT", "DOM-BUS"]  # a skill may sit in more than one
+    assert "proposed_domain_id" not in skill.payload()
+
+
+def test_no_sector_with_a_confirmed_domain_means_no_suggestion():
+    items = [_item(["Agriculture"], "1"), _item(["Agriculture"], "2")]
+    groups = {"Farm Supervisor": items}
+    [role] = role_proposals(groups, {"Farm Supervisor": UNMAPPED}, {"Farm Supervisor": SSKSMatch("unmatched")},
+                            min_ads=2, sector_domains={"IT": "DOM-IT"})
+    assert role.domain_ids == ()
+    assert "proposed_domain_id" not in role.payload()
     env = {"SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES": "false", "SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS": "3"}
     assert (load_settings(env).ssks_submit_candidates, load_settings(env).ssks_candidate_min_ads) == (False, 3)
     with pytest.raises(ValueError, match="SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS"):

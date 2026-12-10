@@ -180,6 +180,13 @@ admins decide. The code is `app/processing/ssks_candidates.py` (the rules are at
   (`job_market.job_ads` or `job_market.company_vacancies:<id>`), the ads (`topjobs:123, …`) or the job as
   `evidence_reference`, a one-line `submission_context` (how many ads, sectors, roles or titles) and SSKS's own
   answer as `normalization_context` (a fuzzy suggestion is sent along, never used by C01 as a match).
+- **Suggested domain (agreed with Salma, 10 Dec 2026):** a `proposed_domain_id` (role) or `proposed_domain_ids`
+  (skill, which can sit in more than one domain) from the sector of the ads or job the candidate came from, so
+  the reviewer doesn't have to work it out by hand — the same confirmed sector→domain table as a published
+  profile's own `domain_id` (`ssks_domains` in `config/sector_mapping.yaml`: today IT, HR and Management only;
+  Agriculture has no confirmed domain, so gets no suggestion). It's a suggestion only: SSKS keeps it as
+  `proposed_…`, not a fact, and the reviewer can change or ignore it. Code: `_domains` in
+  `app/processing/ssks_candidates.py`, used by both ad-based and company-job proposals.
 - **SSKS's answers:** a new candidate or one already waiting (409 `PENDING_CANDIDATE_EXISTS`): C01 keeps its
   candidate id, and profiles use it (mapping `CANDIDATE`). Already approved, or a name SSKS already knows (409
   `APPROVED_CANDIDATE_EXISTS`, `CANONICAL_ENTITY_EXISTS`, `VERIFIED_ALIAS_EXISTS`): C01 uses the canonical id
