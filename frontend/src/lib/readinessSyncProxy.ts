@@ -8,14 +8,19 @@ export interface ReadinessSyncProxyOptions {
 
 const DEFAULT_GATEWAY_URL = "http://localhost:8080";
 
-/** Forwards an explicit admin sync POST to the Readiness Engine using the httpOnly session JWT. */
+/** Forwards an explicit admin sync POST to the Career Readiness Engine using the httpOnly session JWT. */
 export async function forwardReadinessSyncRequest(
   options: ReadinessSyncProxyOptions,
 ): Promise<Response> {
   const token = options.token?.trim();
   if (!token) {
     return Response.json(
-      { detail: "Your session has ended. Log in again." },
+      {
+        detail: {
+          error_code: "SESSION_EXPIRED",
+          message: "Your session has ended. Please sign in again.",
+        },
+      },
       { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
@@ -49,7 +54,12 @@ export async function forwardReadinessSyncRequest(
     });
   } catch {
     return Response.json(
-      { detail: "Unable to reach the Readiness Engine synchronization endpoint." },
+      {
+        detail: {
+          error_code: "SYNC_GATEWAY_UNREACHABLE",
+          message: "Unable to reach the Career Readiness Engine synchronisation service.",
+        },
+      },
       { status: 502, headers: { "Cache-Control": "no-store" } },
     );
   }

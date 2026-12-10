@@ -44,6 +44,12 @@ EXPECTED_18_TABLES = {
     "readiness.analysis_experience_evidence",
 }
 
+EXPECTED_GOVERNANCE_TABLES = {
+    "readiness.engine_settings",
+    "readiness.scoring_config_snapshots",
+    "readiness.sync_status",
+}
+
 PROHIBITED_CACHE_TABLES = {
     "knowledge_snapshots",
     "cached_skills",
@@ -151,8 +157,9 @@ def _parse_migration_001() -> dict[str, dict]:
 def test_exactly_18_v1_2_tables_in_readiness_schema():
     configure_mappers()
     registered = set(Base.metadata.tables.keys())
-    assert registered == EXPECTED_18_TABLES
-    assert len(registered) == 18
+    expected_all = EXPECTED_18_TABLES | EXPECTED_GOVERNANCE_TABLES
+    assert registered == expected_all
+    assert len(registered) == 21
 
     for table in Base.metadata.tables.values():
         assert table.schema == "readiness"

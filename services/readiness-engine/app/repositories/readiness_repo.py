@@ -11,9 +11,11 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import desc, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.models.governance import SyncStatus
 from app.models.profiles import (
     IndustryProfile,
     IndustryProfileEducation,
@@ -34,6 +36,9 @@ from app.repositories.common import (
 )
 from app.repositories.upstream_c01_repo import (
     C01IndustryProfileBundle,
+    C01IndustryProfileHeader,
+    evaluate_c01_profile_eligibility,
+    is_c01_profile_eligible,
     live_eligible_c01_clause,
     role_profiles_table,
 )
@@ -86,6 +91,26 @@ class IndustrySnapshotIngestionResult:
     requirement_id_map: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
     skipped_records: tuple[SkippedRecord, ...] = ()
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SynchronizedCatalogueEntry:
+    snapshot: IndustryProfile
+    live_profile_status: str
+    live_published_at: datetime | None
+    is_eligible_for_readiness: bool
+
+
+def logical_profile_identity(profile: IndustryProfile) -> tuple[str, str, str]:
+    """Return the stable logical profile identity tuple for ROLE or VACANCY deduplication."""
+    if profile.profile_type == "VACANCY":
+        vac_ident = str(profile.vacancy_id or profile.id).strip().lower()
+        return ("VACANCY", vac_ident, "")
+    role_ident = str(
+        profile.role_id or profile.candidate_role_id or profile.id
+    ).strip().lower()
+    level_ident = (profile.career_level or "").strip().lower()
+    return ("ROLE", role_ident, level_ident)
 
 
 @asynccontextmanager
@@ -507,25 +532,43 @@ class ReadinessSnapshotRepository:
         )
         return list((await session.execute(stmt)).scalars().all())
 
-    async def list_synchronized_industry_catalogue(
+    async def list_synchronized_catalogue_entries(
         self,
         session: AsyncSession,
         *,
         domain_id: str | None = None,
         career_level: str | None = None,
+        profile_type: str | None = None,
         status_filter: str | None = "PUBLISHED",
         latest_only: bool = True,
-    ) -> list[IndustryProfile]:
-        """Query synchronized C03 snapshots intersecting C01's current live status and eligibility."""
+    ) -> list[SynchronizedCatalogueEntry]:
+        """Query synchronized C03 snapshots intersecting C01's live status and eligibility."""
         c01 = role_profiles_table.c
         stmt = (
-            select(IndustryProfile)
+            select(
+                IndustryProfile,
+                c01.profile_status.label("live_profile_status"),
+                c01.published_at.label("live_published_at"),
+                c01.profile_type.label("live_profile_type"),
+                c01.mapping_status.label("live_mapping_status"),
+                c01.role_id.label("live_role_id"),
+                c01.candidate_role_id.label("live_candidate_role_id"),
+                c01.vacancy_id.label("live_vacancy_id"),
+                c01.career_level.label("live_career_level"),
+                c01.primary_observed_title.label("live_primary_title"),
+                c01.profile_version.label("live_profile_version"),
+                c01.created_at.label("live_created_at"),
+            )
             .join(
                 role_profiles_table,
                 IndustryProfile.source_profile_id == c01.profile_id,
             )
             .options(selectinload(IndustryProfile.requirements))
         )
+
+        normalized_type = profile_type.strip().upper() if profile_type else None
+        if normalized_type in ("ROLE", "VACANCY"):
+            stmt = stmt.where(IndustryProfile.profile_type == normalized_type)
 
         normalized_status = status_filter.strip().upper() if status_filter else None
         if normalized_status == "PUBLISHED":
@@ -540,38 +583,172 @@ class ReadinessSnapshotRepository:
                 IndustryProfile.career_level == career_level.strip().upper()
             )
 
+        # Sort newest version first BEFORE deduplicating so title changes cannot select an older version.
         stmt = stmt.order_by(
-            IndustryProfile.primary_observed_title.asc(),
-            IndustryProfile.career_level.asc(),
             desc(c01.published_at),
             desc(c01.created_at),
-            IndustryProfile.received_at.desc(),
+            desc(IndustryProfile.received_at),
             IndustryProfile.id.asc(),
         )
-        records = list((await session.execute(stmt)).scalars().all())
+        rows = (await session.execute(stmt)).all()
 
-        if not latest_only:
-            return records
+        entries: list[SynchronizedCatalogueEntry] = []
+        for row in rows:
+            snap: IndustryProfile = row[0]
+            hdr = C01IndustryProfileHeader(
+                profile_id=snap.source_profile_id,
+                profile_type=row.live_profile_type,
+                vacancy_id=row.live_vacancy_id,
+                role_id=row.live_role_id,
+                candidate_role_id=row.live_candidate_role_id,
+                primary_observed_title=row.live_primary_title,
+                observed_titles=tuple(snap.observed_titles or ()),
+                mapping_status=row.live_mapping_status,
+                profile_status=row.live_profile_status,
+                profile_version=row.live_profile_version,
+                career_level=row.live_career_level,
+                domain_id=snap.domain_id,
+                sector=snap.sector,
+                job_posting_count=snap.job_posting_count,
+                ads_with_text=snap.ads_with_text,
+                observation_period_from=snap.observation_period_from,
+                observation_period_to=snap.observation_period_to,
+                published_at=row.live_published_at,
+                created_at=row.live_created_at,
+            )
+            eligible = is_c01_profile_eligible(hdr)
+            entries.append(
+                SynchronizedCatalogueEntry(
+                    snapshot=snap,
+                    live_profile_status=row.live_profile_status,
+                    live_published_at=row.live_published_at,
+                    is_eligible_for_readiness=eligible,
+                )
+            )
 
-        seen: set[tuple[str, str, str]] = set()
-        deduped: list[IndustryProfile] = []
-        for r in records:
-            if r.profile_type == "VACANCY" and r.vacancy_id is not None:
-                target_key = ("VACANCY", str(r.vacancy_id).lower(), "")
+        if latest_only:
+            seen: set[tuple[str, str, str]] = set()
+            deduped: list[SynchronizedCatalogueEntry] = []
+            for entry in entries:
+                key = logical_profile_identity(entry.snapshot)
+                if key not in seen:
+                    seen.add(key)
+                    deduped.append(entry)
+            entries = deduped
+
+        entries.sort(
+            key=lambda e: (
+                (e.snapshot.primary_observed_title or "").strip().lower(),
+                (e.snapshot.career_level or "").strip().lower(),
+                str(e.snapshot.id),
+            )
+        )
+        return entries
+
+    async def list_synchronized_industry_catalogue(
+        self,
+        session: AsyncSession,
+        *,
+        domain_id: str | None = None,
+        career_level: str | None = None,
+        profile_type: str | None = None,
+        status_filter: str | None = "PUBLISHED",
+        latest_only: bool = True,
+    ) -> list[IndustryProfile]:
+        """Query synchronized C03 snapshots intersecting C01's current live status and eligibility."""
+        entries = await self.list_synchronized_catalogue_entries(
+            session,
+            domain_id=domain_id,
+            career_level=career_level,
+            profile_type=profile_type,
+            status_filter=status_filter,
+            latest_only=latest_only,
+        )
+        return [entry.snapshot for entry in entries]
+
+    async def list_profile_version_history(
+        self,
+        session: AsyncSession,
+        snapshot: IndustryProfile,
+    ) -> list[IndustryProfile]:
+        """Return all C03 snapshot versions belonging to the same logical role or vacancy profile."""
+        stmt = select(IndustryProfile).where(
+            IndustryProfile.profile_type == snapshot.profile_type
+        )
+        if snapshot.profile_type == "VACANCY":
+            stmt = stmt.where(IndustryProfile.vacancy_id == snapshot.vacancy_id)
+        else:
+            stmt = stmt.where(IndustryProfile.career_level == snapshot.career_level)
+            if snapshot.role_id is not None:
+                stmt = stmt.where(IndustryProfile.role_id == snapshot.role_id)
             else:
-                role_ident = str(
-                    r.role_id
-                    or r.candidate_role_id
-                    or r.primary_observed_title
-                    or r.id
-                ).strip().lower()
-                level_ident = (r.career_level or "").strip().lower()
-                target_key = ("ROLE", role_ident, level_ident)
-            if target_key not in seen:
-                seen.add(target_key)
-                deduped.append(r)
+                stmt = stmt.where(
+                    IndustryProfile.candidate_role_id == snapshot.candidate_role_id
+                )
 
-        return deduped
+        stmt = stmt.order_by(
+            desc(IndustryProfile.published_at),
+            desc(IndustryProfile.source_created_at),
+            desc(IndustryProfile.received_at),
+            IndustryProfile.id.asc(),
+        )
+        return list((await session.execute(stmt)).scalars().all())
+
+    async def get_sync_status(self, session: AsyncSession) -> SyncStatus | None:
+        """Return persisted last successful synchronisation state, or None if absent/unmigrated."""
+        try:
+            return (
+                await session.execute(
+                    select(SyncStatus).where(SyncStatus.sync_key == "industry_profiles")
+                )
+            ).scalar_one_or_none()
+        except SQLAlchemyError as exc:
+            msg = str(exc).lower()
+            if "no such table" in msg or "undefinedtable" in msg or (
+                "relation" in msg and "does not exist" in msg
+            ):
+                return None
+            raise
+
+    async def record_successful_sync(
+        self,
+        session: AsyncSession,
+        *,
+        synchronized_at: datetime,
+        triggered_by: str | None,
+        active_catalogue_count: int,
+    ) -> bool:
+        """Persist the timestamp of a fully successful synchronisation run."""
+        try:
+            row = (
+                await session.execute(
+                    select(SyncStatus).where(SyncStatus.sync_key == "industry_profiles")
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                session.add(
+                    SyncStatus(
+                        sync_key="industry_profiles",
+                        last_successful_sync_at=synchronized_at,
+                        last_successful_sync_by=triggered_by,
+                        last_active_catalogue_count=active_catalogue_count,
+                        updated_at=synchronized_at,
+                    )
+                )
+            else:
+                row.last_successful_sync_at = synchronized_at
+                row.last_successful_sync_by = triggered_by
+                row.last_active_catalogue_count = active_catalogue_count
+                row.updated_at = synchronized_at
+            await session.flush()
+            return True
+        except SQLAlchemyError as exc:
+            msg = str(exc).lower()
+            if "no such table" in msg or "undefinedtable" in msg or (
+                "relation" in msg and "does not exist" in msg
+            ):
+                return False
+            raise
 
     async def ingest_student_profile_snapshot(
         self,

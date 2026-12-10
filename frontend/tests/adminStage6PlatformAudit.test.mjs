@@ -189,7 +189,7 @@ test("All Admin navigation routes map cleanly to existing page files and resolve
     ...mods.navigation.ADMIN_TOP_ITEMS,
     ...mods.navigation.ADMIN_NAV_GROUPS.flatMap((g) => g.items),
   ];
-  assert.equal(allNavItems.length, 15);
+  assert.equal(allNavItems.length, 17);
 
   for (const item of allNavItems) {
     const relPage = item.href === "/admin"

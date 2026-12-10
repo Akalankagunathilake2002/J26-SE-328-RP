@@ -57,6 +57,7 @@ from app.schemas.report import AnalysisReportResponse
 from app.services.candidate_discovery_service import CandidateDiscoveryService
 from app.services.explanation_service import build_analysis_explanation_report
 from app.services.profile_loader import ProfileNotFoundError
+from app.services.settings_service import ReadinessSettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,7 @@ class AnalysisService:
         c02_repo: UpstreamC02Repository | None = None,
         ssks_repo: SSKSRepository | None = None,
         readiness_repo: ReadinessSnapshotRepository | None = None,
+        settings_service: ReadinessSettingsService | None = None,
     ) -> None:
         self.candidate_discovery_service = (
             candidate_discovery_service or CandidateDiscoveryService()
@@ -145,6 +147,7 @@ class AnalysisService:
         self.c02_repo = c02_repo or UpstreamC02Repository()
         self.ssks_repo = ssks_repo or SSKSRepository()
         self.readiness_repo = readiness_repo or ReadinessSnapshotRepository()
+        self.settings_service = settings_service or ReadinessSettingsService()
 
     # Resolve student profile from immutable snapshot or ingest from structured C02 tables
     async def _resolve_student_snapshot(
@@ -361,18 +364,26 @@ class AnalysisService:
     ) -> tuple[Analysis, dict[str, Any]]:
         primary_method = _normalize_matching_method(request.matching_method)
 
-        # 1. Resolve or create immutable student and industry snapshots
+        # 1. Load and validate persisted scoring & discovery configuration
+        runtime_config = await self.settings_service.load_runtime_config(session)
+        effective_scoring_version = (
+            runtime_config.config_version
+            if request.scoring_config_version == "1.0"
+            else request.scoring_config_version
+        )
+
+        # 2. Resolve or create immutable student and industry snapshots
         user_profile = await self._resolve_student_snapshot(session, request)
         industry_profile = await self._resolve_industry_snapshot(session, request)
 
-        # 2. Load verified aliases and relationships directly from SSKS
+        # 3. Load verified aliases and relationships directly from SSKS
         aliases, relationships, ssks_knowledge_version = await self._load_ssks_knowledge(
             session=session,
             industry_profile=industry_profile,
             user_profile=user_profile,
         )
 
-        # 3. Create persistent analysis record in PENDING status
+        # 4. Create persistent analysis record in PENDING status
         analysis_id = uuid.uuid4()
         start_time = datetime.now(UTC)
         analysis = Analysis(
@@ -382,7 +393,7 @@ class AnalysisService:
             industry_profile_id=industry_profile.id,
             ssks_knowledge_version=ssks_knowledge_version,
             matching_method=primary_method,
-            scoring_config_version=request.scoring_config_version,
+            scoring_config_version=effective_scoring_version,
             status=AnalysisStatus.PENDING.value,
             readiness_percentage=None,
             total_demand_weight=None,
@@ -497,7 +508,10 @@ class AnalysisService:
             # Step 1: Dual matching & Phase 3A scoring
             baseline_policy = MatchingPolicy(
                 method=MatchingMethod.EXACT_BASELINE,
-                version=request.scoring_config_version,
+                version=effective_scoring_version,
+                exact_credit=runtime_config.exact_credit,
+                equivalent_credit=runtime_config.equivalent_credit,
+                partial_coefficients=runtime_config.to_partial_coefficients(),
             )
             baseline_matching_results = match_skills(
                 req_inputs,
@@ -511,12 +525,15 @@ class AnalysisService:
                 matching_results=baseline_matching_results,
                 student_skills=stu_scoring_data,
                 matching_method=MatchingMethod.EXACT_BASELINE.value,
-                scoring_version=request.scoring_config_version,
+                scoring_version=effective_scoring_version,
             )
 
             rel_policy = MatchingPolicy(
                 method=MatchingMethod.RELATIONSHIP_AWARE,
-                version=request.scoring_config_version,
+                version=effective_scoring_version,
+                exact_credit=runtime_config.exact_credit,
+                equivalent_credit=runtime_config.equivalent_credit,
+                partial_coefficients=runtime_config.to_partial_coefficients(),
             )
             rel_matching_results = match_skills(
                 req_inputs,
@@ -536,7 +553,7 @@ class AnalysisService:
                     matching_results=matching_results,
                     student_skills=stu_scoring_data,
                     matching_method=MatchingMethod.RELATIONSHIP_AWARE.value,
-                    scoring_version=request.scoring_config_version,
+                    scoring_version=effective_scoring_version,
                 )
 
             matching_by_req_id = {
@@ -1041,6 +1058,7 @@ class AnalysisService:
                 ),
                 selectinload(Analysis.priority_skills),
                 selectinload(Analysis.reports),
+                selectinload(Analysis.user_skill_profile),
                 selectinload(Analysis.industry_profile),
                 selectinload(Analysis.education_results).selectinload(
                     AnalysisEducationResult.education_requirement

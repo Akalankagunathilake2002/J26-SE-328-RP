@@ -52,17 +52,17 @@ const WORKSPACES = [
   {
     title: "Readiness Engine",
     description:
-      "Monitor published role profiles, synchronise C01 snapshots, and inspect analysis and discovery runs.",
+      "Oversee Career Readiness Engine (C03) profile catalogues, run synchronisations, and manage persistent configuration.",
     href: "/admin/readiness",
     actionLabel: "Open Readiness Console",
     icon: Activity,
     badge: "C03",
     tone: "blue" as const,
     secondaryLinks: [
-      { label: "Role Profiles", href: "/admin/readiness/profiles" },
+      { label: "Role Profiles", href: "/admin/readiness/profiles/roles" },
+      { label: "Vacancy Profiles", href: "/admin/readiness/profiles/vacancies" },
       { label: "Synchronisation", href: "/admin/readiness/sync" },
-      { label: "Analysis History", href: "/admin/readiness/analyses" },
-      { label: "Discovery", href: "/admin/readiness/discovery" },
+      { label: "Settings", href: "/admin/readiness/settings" },
     ],
   },
 ];

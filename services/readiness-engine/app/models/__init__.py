@@ -12,6 +12,11 @@ from app.models.analysis import (
     AnalysisStatus,
     CandidateDiscoveryRun,
 )
+from app.models.governance import (
+    EngineSetting,
+    ScoringConfigSnapshot,
+    SyncStatus,
+)
 from app.models.profiles import (
     IndustryProfile,
     IndustryProfileEducation,
@@ -36,12 +41,15 @@ __all__ = [
     "AnalysisStatus",
     "Base",
     "CandidateDiscoveryRun",
+    "EngineSetting",
     "IndustryProfile",
     "IndustryProfileEducation",
     "IndustryProfileExperience",
     "IndustryProfileRequirement",
     "IndustrySkillEvidence",
+    "ScoringConfigSnapshot",
     "SkillEvidence",
+    "SyncStatus",
     "UserProfileEducation",
     "UserProfileExperience",
     "UserSkillProfile",

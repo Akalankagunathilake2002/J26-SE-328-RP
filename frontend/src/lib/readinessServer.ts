@@ -9,17 +9,21 @@ import type {
   AnalysisHistoryResponse,
   AnalysisReportResponse,
   CandidateDiscoveryRun,
+  EngineSettingsListResponse,
+  IndustryProfileDetailResponse,
   IndustryProfileItem,
   IndustryProfileQueryParams,
+  IndustryProfileSyncStatusResponse,
   ReadinessHealthResponse,
+  ScoringConfigSnapshotItem,
 } from "@/lib/readinessApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
 
-async function readinessServerGet<T>(readinessPath: string): Promise<T> {
+async function readinessServerGet<T>(readinessPath: string, friendlyLabel: string): Promise<T> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) {
-    throw new Error(`Readiness SSR request failed (401): missing session token for ${readinessPath}`);
+    throw new Error(`${friendlyLabel} failed (401): missing session token.`);
   }
 
   const res = await fetch(`${API_GATEWAY_URL}${readinessPath}`, {
@@ -31,19 +35,26 @@ async function readinessServerGet<T>(readinessPath: string): Promise<T> {
     let detail = "";
     try {
       const body = await res.json();
-      if (typeof body?.detail === "string") detail = `: ${body.detail}`;
+      if (typeof body?.detail === "string") {
+        detail = `: ${body.detail}`;
+      } else if (body?.detail && typeof body.detail === "object" && typeof body.detail.message === "string") {
+        detail = `: ${body.detail.message}`;
+      }
     } catch {
       // Ignore parse failures on non-JSON error responses
     }
-    throw new Error(`Readiness SSR request failed (${res.status}) for ${readinessPath}${detail}`);
+    throw new Error(`${friendlyLabel} failed (HTTP ${res.status})${detail}`);
   }
 
   return res.json() as Promise<T>;
 }
 
-/** Fetches C03 readiness-engine health status during SSR. */
+/** Fetches Career Readiness Engine (C03) health status during SSR. */
 export async function fetchServerReadinessHealth(): Promise<ReadinessHealthResponse> {
-  return readinessServerGet<ReadinessHealthResponse>("/readiness/health");
+  return readinessServerGet<ReadinessHealthResponse>(
+    "/readiness/health",
+    "Checking Career Readiness Engine (C03) service status",
+  );
 }
 
 /** Fetches synchronized C03 industry profiles intersecting live C01 eligibility during SSR. */
@@ -53,19 +64,98 @@ export async function fetchServerReadinessIndustryProfiles(
   const query = new URLSearchParams();
   if (params?.domain_id) query.set("domain_id", params.domain_id);
   if (params?.career_level) query.set("career_level", params.career_level);
+  if (params?.profile_type) query.set("profile_type", params.profile_type);
   if (params?.status) query.set("status", params.status);
   if (params?.latest_only !== undefined) query.set("latest_only", String(params.latest_only));
 
   const qs = query.toString();
-  return readinessServerGet<IndustryProfileItem[]>(`/readiness/industry-profiles${qs ? `?${qs}` : ""}`);
+  return readinessServerGet<IndustryProfileItem[]>(
+    `/readiness/industry-profiles${qs ? `?${qs}` : ""}`,
+    "Loading assessment catalogue profiles",
+  );
 }
 
-/** Fetches one C03 industry snapshot header by ID during SSR. */
+/** Fetches one C03 industry snapshot detail record by ID during SSR. */
 export async function fetchServerReadinessIndustryProfileById(
   industryProfileId: string,
-): Promise<IndustryProfileItem> {
+): Promise<IndustryProfileDetailResponse> {
   const cleanId = encodeURIComponent(industryProfileId.trim());
-  return readinessServerGet<IndustryProfileItem>(`/readiness/industry-profiles/${cleanId}`);
+  return readinessServerGet<IndustryProfileDetailResponse>(
+    `/readiness/industry-profiles/${cleanId}`,
+    "Loading profile details",
+  );
+}
+
+/** Fetches persisted last successful synchronisation status during SSR. */
+export async function fetchServerReadinessSyncStatus(): Promise<IndustryProfileSyncStatusResponse> {
+  return readinessServerGet<IndustryProfileSyncStatusResponse>(
+    "/readiness/industry-profiles/sync/status",
+    "Loading synchronisation checkpoint",
+  );
+}
+
+/** Fetches persistent Career Readiness Engine (C03) configuration settings during SSR. */
+export async function fetchServerReadinessSettings(): Promise<EngineSettingsListResponse> {
+  return readinessServerGet<EngineSettingsListResponse>(
+    "/readiness/settings",
+    "Loading Career Readiness Engine (C03) configuration",
+  );
+}
+
+export interface StudentDirectoryEntry {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+/** Best-effort SSR lookup of student names from the auth service; never throws if unavailable. */
+export async function fetchServerAdminStudentDirectory(): Promise<
+  Record<string, StudentDirectoryEntry>
+> {
+  try {
+    const token = (await cookies()).get(SESSION_COOKIE)?.value;
+    if (!token) return {};
+
+    const res = await fetch(`${API_GATEWAY_URL}/auth/admin/users?role=user&limit=100&offset=0`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return {};
+    const body = (await res.json()) as {
+      users?: Array<{ id?: string; full_name?: string; email?: string }>;
+    };
+    const directory: Record<string, StudentDirectoryEntry> = {};
+    for (const user of body.users ?? []) {
+      if (user.id && user.full_name) {
+        directory[user.id] = {
+          id: user.id,
+          full_name: user.full_name,
+          email: user.email ?? "",
+        };
+      }
+    }
+    return directory;
+  } catch {
+    return {};
+  }
+}
+
+/** Fetches one immutable configuration snapshot version during SSR, returning null if absent. */
+export async function fetchServerReadinessConfigSnapshot(
+  configVersion: string,
+): Promise<ScoringConfigSnapshotItem | null> {
+  const cleanVersion = encodeURIComponent(configVersion.trim());
+  try {
+    return await readinessServerGet<ScoringConfigSnapshotItem>(
+      `/readiness/settings/snapshots/${cleanVersion}`,
+      "Loading scoring configuration snapshot",
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("(HTTP 404)")) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /** Fetches paginated C03 analysis history records during SSR. */
@@ -80,7 +170,10 @@ export async function fetchServerReadinessAnalyses(
   if (params?.offset !== undefined) query.set("offset", String(params.offset));
 
   const qs = query.toString();
-  return readinessServerGet<AnalysisHistoryResponse>(`/readiness/analyses${qs ? `?${qs}` : ""}`);
+  return readinessServerGet<AnalysisHistoryResponse>(
+    `/readiness/analyses${qs ? `?${qs}` : ""}`,
+    "Loading readiness analysis history",
+  );
 }
 
 /** Fetches one detailed readiness analysis execution record during SSR. */
@@ -88,7 +181,10 @@ export async function fetchServerReadinessAnalysisById(
   analysisId: string,
 ): Promise<AnalysisDetailResponse> {
   const cleanId = encodeURIComponent(analysisId.trim());
-  return readinessServerGet<AnalysisDetailResponse>(`/readiness/analyses/${cleanId}`);
+  return readinessServerGet<AnalysisDetailResponse>(
+    `/readiness/analyses/${cleanId}`,
+    "Loading analysis details",
+  );
 }
 
 /** Fetches deterministic explanation report for a completed analysis during SSR. */
@@ -96,7 +192,10 @@ export async function fetchServerReadinessAnalysisReport(
   analysisId: string,
 ): Promise<AnalysisReportResponse> {
   const cleanId = encodeURIComponent(analysisId.trim());
-  return readinessServerGet<AnalysisReportResponse>(`/readiness/analyses/${cleanId}/report`);
+  return readinessServerGet<AnalysisReportResponse>(
+    `/readiness/analyses/${cleanId}/report`,
+    "Loading analysis explanation report",
+  );
 }
 
 /** Fetches candidate discovery execution audit runs scoped to one analysis ID during SSR. */
@@ -106,5 +205,6 @@ export async function fetchServerCandidateDiscoveryRuns(
   const cleanId = encodeURIComponent(analysisId.trim());
   return readinessServerGet<CandidateDiscoveryRun[]>(
     `/readiness/analyses/${cleanId}/candidate-discovery`,
+    "Loading candidate discovery activity",
   );
 }

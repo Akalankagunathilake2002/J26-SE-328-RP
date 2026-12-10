@@ -31,6 +31,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://readiness_svc:${NEON_READINESS_PASSWORD:?Set NEON_READINESS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
       DB_SCHEMA: readiness
       SSKS_BASE_URL: http://shared-skill-knowledge:8005
+      AUTH_URL: http://auth-service:8006/auth
 
   # C04: each service logs in as its own login, so its tables land in its own schema (learning, interview)
   learning-service:

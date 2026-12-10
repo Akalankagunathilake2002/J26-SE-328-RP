@@ -108,6 +108,10 @@ function compileModules() {
        fetchServerReadinessAnalysisById: async () => null,
        fetchServerReadinessAnalysisReport: async () => null,
        fetchServerCandidateDiscoveryRuns: async () => [],
+       fetchServerReadinessSyncStatus: async () => null,
+       fetchServerReadinessSettings: async () => ({ active_config_version: "1.0", settings: [] }),
+       fetchServerAdminStudentDirectory: async () => ({}),
+       fetchServerReadinessConfigSnapshot: async () => null,
      };`,
   );
   writeStub(
@@ -163,6 +167,7 @@ function compileModules() {
     "components/admin/readiness/ReadinessProfileDetailDrawer.tsx",
     "components/admin/readiness/ReadinessProfilesView.tsx",
     "components/admin/readiness/ReadinessSyncView.tsx",
+    "components/admin/readiness/ReadinessSettingsView.tsx",
     "components/admin/readiness/ReadinessAnalysisDetailDrawer.tsx",
     "components/admin/readiness/ReadinessAnalysesView.tsx",
     "components/admin/readiness/ReadinessDiscoveryView.tsx",

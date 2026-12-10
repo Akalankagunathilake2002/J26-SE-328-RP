@@ -422,11 +422,20 @@ async def get_analysis(
             )
         )
 
+    user_prof_obj = getattr(analysis, "user_skill_profile", None)
+    ind_prof_obj = getattr(analysis, "industry_profile", None)
+
     return AnalysisDetailResponse(
         analysis_id=analysis.analysis_id,
         user_id=analysis.user_id,
         user_skill_profile_id=analysis.user_skill_profile_id,
+        user_profile_version=(
+            user_prof_obj.profile_version if user_prof_obj is not None else None
+        ),
         industry_profile_id=analysis.industry_profile_id,
+        industry_profile_version=(
+            ind_prof_obj.profile_version if ind_prof_obj is not None else None
+        ),
         ssks_knowledge_version=analysis.ssks_knowledge_version,
         role_id=role_id_val,
         role_name=role_name_val,

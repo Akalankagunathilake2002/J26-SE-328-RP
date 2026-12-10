@@ -2,14 +2,17 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Info, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Info, RefreshCw, XCircle } from "lucide-react";
 
 import {
   formatAnalysisDate,
+  ReadinessApiError,
+  type IndustryProfileSyncStatusResponse,
   type IndustryProfileSyncSummary,
   type ReadinessHealthResponse,
 } from "@/lib/readinessApi";
 import {
+  fetchAdminReadinessHealth,
   formatReadinessAdminError,
   triggerAdminProfileSync,
 } from "@/lib/readinessAdminApi";
@@ -34,6 +37,19 @@ export interface ReadinessSyncViewProps {
   healthError?: string | null;
   initialEligibleCount: number | null;
   profilesError?: string | null;
+  syncStatus?: IndustryProfileSyncStatusResponse | null;
+  syncStatusError?: string | null;
+}
+
+interface SyncErrorState {
+  category:
+    | "SERVICE_UNAVAILABLE"
+    | "ENDPOINT_UNAVAILABLE"
+    | "OPERATION_FAILED"
+    | "AUTH_REQUIRED";
+  title: string;
+  message: string;
+  requiresRelogin?: boolean;
 }
 
 const OUTCOME_FILTER_OPTIONS = [
@@ -47,21 +63,89 @@ const OUTCOME_FILTER_OPTIONS = [
 ];
 
 export function ReadinessSyncView({
-  health,
-  healthError = null,
+  health: initialHealth,
+  healthError: initialHealthError = null,
   initialEligibleCount,
   profilesError = null,
+  syncStatus = null,
+  syncStatusError = null,
 }: ReadinessSyncViewProps) {
+  const [liveHealth, setLiveHealth] = useState<ReadinessHealthResponse | null>(initialHealth);
+  const [liveHealthError, setLiveHealthError] = useState<string | null>(initialHealthError);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(
+    syncStatus?.last_successful_sync_at ?? null,
+  );
+  const [lastSyncBy, setLastSyncBy] = useState<string | null>(
+    syncStatus?.last_successful_sync_by ?? null,
+  );
+
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [summary, setSummary] = useState<IndustryProfileSyncSummary | null>(null);
-  const [errorInfo, setErrorInfo] = useState<{
-    title: string;
-    message: string;
-    requiresRelogin?: boolean;
-  } | null>(null);
+  const [errorInfo, setErrorInfo] = useState<SyncErrorState | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState("");
   const [page, setPage] = useState(1);
+
+  const classifySyncFailure = async (err: unknown): Promise<SyncErrorState> => {
+    const formatted = formatReadinessAdminError(
+      err,
+      "Synchronisation could not be completed.",
+    );
+
+    if (formatted.requiresRelogin || formatted.isForbidden) {
+      return {
+        category: "AUTH_REQUIRED",
+        title: formatted.title,
+        message: formatted.message,
+        requiresRelogin: formatted.requiresRelogin,
+      };
+    }
+
+    const statusCode =
+      err instanceof ReadinessApiError ? err.statusCode : formatted.statusCode;
+
+    // Distinguish whole-service outage from an unavailable sync endpoint (e.g. auth dependency 503)
+    let serviceReachable = false;
+    try {
+      const checkedHealth = await fetchAdminReadinessHealth();
+      serviceReachable = checkedHealth.status === "healthy";
+      setLiveHealth(checkedHealth);
+      setLiveHealthError(null);
+    } catch {
+      serviceReachable = false;
+      setLiveHealth(null);
+      setLiveHealthError("Career Readiness Engine (C03) health check failed.");
+    }
+
+    if (!serviceReachable) {
+      return {
+        category: "SERVICE_UNAVAILABLE",
+        title: "Readiness Service Unavailable",
+        message:
+          "The Career Readiness Engine (C03) service is currently unreachable. Please check service availability before retrying.",
+      };
+    }
+
+    if (
+      statusCode === 503 ||
+      statusCode === 502 ||
+      statusCode === 504 ||
+      statusCode === 404 ||
+      statusCode === 405
+    ) {
+      return {
+        category: "ENDPOINT_UNAVAILABLE",
+        title: "Synchronisation Endpoint Unavailable",
+        message: `${formatted.message} The Career Readiness Engine (C03) service itself is online, so the issue is isolated to the profile synchronisation handler or its upstream verification dependencies.`,
+      };
+    }
+
+    return {
+      category: "OPERATION_FAILED",
+      title: "Synchronisation Operation Failed",
+      message: formatted.message,
+    };
+  };
 
   const handleConfirmSync = async () => {
     if (syncing) return;
@@ -72,10 +156,18 @@ export function ReadinessSyncView({
       setSummary(result);
       setPage(1);
       setConfirmOpen(false);
+
+      const cleanSuccess =
+        result.sync_succeeded !== false &&
+        result.failed_count === 0 &&
+        result.conflict_count === 0;
+      if (cleanSuccess && result.sync_status_updated !== false) {
+        setLastSyncAt(result.synchronized_at);
+        setLastSyncBy(result.triggered_by);
+      }
     } catch (err) {
-      setErrorInfo(
-        formatReadinessAdminError(err, "Failed to synchronize published industry profiles."),
-      );
+      const classified = await classifySyncFailure(err);
+      setErrorInfo(classified);
       setConfirmOpen(false);
     } finally {
       setSyncing(false);
@@ -94,6 +186,25 @@ export function ReadinessSyncView({
 
   const displayedEligibleCount =
     summary !== null ? summary.active_catalogue_count : initialEligibleCount;
+
+  const summaryOutcomeState: "SUCCESS" | "PARTIAL" | "FAILED" | null = useMemo(() => {
+    if (!summary) return null;
+    if (
+      summary.failed_count > 0 &&
+      summary.created_snapshots_count === 0 &&
+      summary.already_synchronized_count === 0
+    ) {
+      return "FAILED";
+    }
+    if (
+      summary.failed_count > 0 ||
+      summary.conflict_count > 0 ||
+      summary.sync_succeeded === false
+    ) {
+      return "PARTIAL";
+    }
+    return "SUCCESS";
+  }, [summary]);
 
   const outcomeColumns: DataTableColumn<IndustryProfileSyncSummary["items"][number]>[] = [
     {
@@ -127,7 +238,7 @@ export function ReadinessSyncView({
     },
     {
       key: "status",
-      header: "Upstream State",
+      header: "Upstream Status",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -164,7 +275,7 @@ export function ReadinessSyncView({
     },
     {
       key: "snapshot",
-      header: "C03 Snapshot ID",
+      header: "Snapshot Reference",
       cellClassName: "whitespace-nowrap",
       render: (item) => (
         <span className="font-mono text-[11px] text-[#4a4752]">
@@ -185,46 +296,58 @@ export function ReadinessSyncView({
         ]}
         title={
           <>
-            Manual Profile <em className="text-[#5b3df5]">Synchronisation</em>
+            Profile <em className="text-[#5b3df5]">Synchronisation</em>
           </>
         }
-        description="Explicitly ingest currently published eligible C01 industry profiles into immutable C03 snapshots without mutating upstream data or historical runs."
+        description="Import newly published role and vacancy profiles from Job Market Intelligence (C01) into immutable Career Readiness Engine (C03) assessment snapshots without altering upstream data or past analyses."
         actions={
-          <Link
-            href="/admin/readiness/profiles"
-            className={buttonClasses({ variant: "secondary", size: "sm" })}
-          >
-            <span>Inspect Role Catalogue</span>
-          </Link>
+          <>
+            <Link
+              href="/admin/readiness/profiles/roles"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              <span>Role Profiles</span>
+            </Link>
+            <Link
+              href="/admin/readiness/profiles/vacancies"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              <span>Vacancy Profiles</span>
+            </Link>
+          </>
         }
       />
 
-      {/* Availability & Explicit Trigger Card */}
-      <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] sm:p-6 space-y-4">
+      {/* Availability, Persisted Timestamp & Explicit Trigger Card */}
+      <section className="space-y-4 rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge
-                tone={health?.status === "healthy" ? "success" : "warning"}
-                label={health?.status === "healthy" ? "C03 Sync Endpoint Ready" : "Health Check Unavailable"}
+                tone={liveHealth?.status === "healthy" ? "success" : "danger"}
+                label={
+                  liveHealth?.status === "healthy"
+                    ? "Career Readiness Engine Online"
+                    : "Readiness Service Unavailable"
+                }
                 dot
               />
               <StatusBadge
                 tone="violet"
                 label={
                   displayedEligibleCount !== null
-                    ? `${displayedEligibleCount} Eligible Published Profile(s)`
+                    ? `${displayedEligibleCount} Eligible Profile(s)`
                     : "Catalogue Count Unavailable"
                 }
               />
             </div>
             <SectionHeader
-              title="Trigger Controlled C01 → C03 Synchronisation"
-              description="Synchronisation only executes when an administrator explicitly confirms this action. Opening or refreshing this page never triggers ingestion."
+              title="Manual Profile Synchronisation"
+              description="Synchronisation only runs when an administrator explicitly confirms this action. Opening or refreshing this page never triggers ingestion."
             />
-            {(healthError || profilesError) && (
+            {(liveHealthError || profilesError || syncStatusError) && (
               <p className="text-xs text-[#8f2631]">
-                {healthError || profilesError}
+                {liveHealthError || profilesError || syncStatusError}
               </p>
             )}
           </div>
@@ -245,29 +368,59 @@ export function ReadinessSyncView({
           </Button>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#efebe3] bg-[#faf8f5] px-4 py-3 text-xs text-[#4a4752]">
+          <div className="flex items-center gap-2">
+            <Clock className="size-4 text-[#5b3df5]" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold text-[#141413]">
+                Last Successful Synchronisation:
+              </strong>{" "}
+              {lastSyncAt
+                ? `${formatAnalysisDate(lastSyncAt)}${lastSyncBy ? ` (triggered by ${lastSyncBy})` : ""}`
+                : "No clean synchronisation recorded yet"}
+            </span>
+          </div>
+          <span className="text-[11px] text-[#6b6979]">
+            Updated automatically only when a run completes without failures or conflicts.
+          </span>
+        </div>
+
         {errorInfo && (
           <ErrorState
             variant="banner"
             title={errorInfo.title}
             message={errorInfo.message}
             action={
-              errorInfo.requiresRelogin ? (
-                <Link
-                  href="/login?next=/admin/readiness/sync"
-                  className={buttonClasses({ variant: "secondary", size: "sm" })}
+              <div className="flex flex-wrap items-center gap-2">
+                {errorInfo.requiresRelogin && (
+                  <Link
+                    href="/login?next=/admin/readiness/sync"
+                    className={buttonClasses({ variant: "secondary", size: "sm" })}
+                  >
+                    Sign in again
+                  </Link>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setErrorInfo(null);
+                    setConfirmOpen(true);
+                  }}
                 >
-                  Sign in again
-                </Link>
-              ) : undefined
+                  Retry Synchronisation
+                </Button>
+              </div>
             }
           />
         )}
 
         {!summary && !errorInfo && (
           <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] px-4 py-3 text-xs text-[#5a5663]">
-            No synchronisation run has been triggered in this browser session yet. Click{" "}
-            <strong className="font-semibold text-[#141413]">Sync Published Profiles</strong> and
-            confirm in the dialog to inspect per-profile outcomes.
+            Click <strong className="font-semibold text-[#141413]">Sync Published Profiles</strong>{" "}
+            and confirm in the dialog to import new or updated profiles and review per-profile
+            results.
           </div>
         )}
       </section>
@@ -275,21 +428,64 @@ export function ReadinessSyncView({
       {/* Latest Run Result Summary & Top-Level Per-Profile Outcome Table */}
       {summary && (
         <div className="space-y-4">
-          <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cce4d8] bg-[#f4fbf7] px-4 py-3">
-              <div className="flex items-center gap-2 text-xs font-medium text-[#1f6246]">
-                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-                <span>
-                  Manual synchronisation completed at{" "}
-                  <strong className="font-semibold">{formatAnalysisDate(summary.synchronized_at)}</strong>
-                  {summary.triggered_by ? ` by ${summary.triggered_by}` : ""}.
-                </span>
+          <section className="space-y-4 rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+            {summaryOutcomeState === "FAILED" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f3c5ca] bg-[#fff5f6] px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#8f2631]">
+                  <XCircle className="size-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    <strong>Synchronisation Operation Failed:</strong> All attempted profiles
+                    failed at {formatAnalysisDate(summary.synchronized_at)}. Last successful
+                    synchronisation timestamp was not updated.
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  Retry Synchronisation
+                </Button>
               </div>
-              <StatusBadge
-                tone={summary.failed_count > 0 || summary.conflict_count > 0 ? "warning" : "success"}
-                label={`Active Catalogue: ${summary.active_catalogue_count}`}
-              />
-            </div>
+            )}
+
+            {summaryOutcomeState === "PARTIAL" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f0d8a8] bg-[#fffaf0] px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#7c510a]">
+                  <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    <strong>Partial Synchronisation:</strong> Completed at{" "}
+                    {formatAnalysisDate(summary.synchronized_at)} with {summary.conflict_count}{" "}
+                    conflict(s) and {summary.failed_count} failure(s). Last successful
+                    synchronisation timestamp was preserved from the previous clean run.
+                  </span>
+                </div>
+                <StatusBadge
+                  tone="warning"
+                  label={`Active Catalogue: ${summary.active_catalogue_count}`}
+                />
+              </div>
+            )}
+
+            {summaryOutcomeState === "SUCCESS" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cce4d8] bg-[#f4fbf7] px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#1f6246]">
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    <strong>Synchronisation Completed Successfully:</strong> Finished at{" "}
+                    <strong className="font-semibold">
+                      {formatAnalysisDate(summary.synchronized_at)}
+                    </strong>
+                    {summary.triggered_by ? ` by ${summary.triggered_by}` : ""}.
+                  </span>
+                </div>
+                <StatusBadge
+                  tone="success"
+                  label={`Active Catalogue: ${summary.active_catalogue_count}`}
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
@@ -305,8 +501,8 @@ export function ReadinessSyncView({
                   key={stat.label}
                   className="rounded-xl border border-[#efebe3] bg-[#faf8f5] px-3.5 py-2.5"
                 >
-                  <span className="text-[11px] font-medium text-[#6b6979] block">{stat.label}</span>
-                  <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+                  <span className="block text-[11px] font-medium text-[#6b6979]">{stat.label}</span>
+                  <span className="mt-1 font-editorial text-xl font-semibold tabular-nums text-[#141413]">
                     {stat.value}
                   </span>
                 </div>
@@ -354,24 +550,23 @@ export function ReadinessSyncView({
         </div>
       )}
 
-      {/* Transparent Backend Limitation Notice for Sync History */}
-      <section className="rounded-[18px] border border-[#e4dfd5] bg-[#faf8f5] p-5 space-y-2 text-xs text-[#4a4752]">
+      {/* Business-friendly note about persisted checkpoint vs run log history */}
+      <section className="space-y-2 rounded-[18px] border border-[#e4dfd5] bg-[#faf8f5] p-5 text-xs text-[#4a4752]">
         <div className="flex items-center gap-2 font-semibold text-[#141413]">
           <Info className="size-4 text-[#5b3df5]" aria-hidden="true" />
-          <span>Synchronisation History Not Persisted in Backend</span>
+          <span>Synchronisation Timestamp &amp; Run Logs</span>
         </div>
         <p>
-          C03 exposes <code className="font-mono text-[11px]">POST /readiness/industry-profiles/sync</code> returning the immediate <code className="font-mono text-[11px]">IndustryProfileSyncSummary</code> payload above, but does not yet persist historical synchronisation execution logs or provide a <code className="font-mono text-[11px]">GET</code> sync history endpoint.
-        </p>
-        <p>
-          To avoid fabricating persistent audit state, cross-session synchronisation history will appear only after C03 adds a persisted sync-run table and read endpoint.
+          The Career Readiness Engine (C03) persists the timestamp of the most recent successful
+          synchronisation checkpoint, whereas per-profile outcome logs shown above apply to the
+          synchronisation run performed in this browser session.
         </p>
       </section>
 
       <ConfirmationModal
         open={confirmOpen}
-        title="Confirm Manual Profile Synchronisation"
-        description="Trigger POST /readiness/industry-profiles/sync to ingest newly published, eligible C01 industry profiles into immutable C03 snapshots? Upstream C01 and SSKS records will not be modified."
+        title="Confirm Profile Synchronisation"
+        description="Import newly published and eligible role and vacancy profiles from Job Market Intelligence (C01) into immutable Career Readiness Engine (C03) snapshots? Upstream profiles and historical assessments will not be modified."
         confirmLabel="Confirm & Synchronise"
         cancelLabel="Cancel"
         isLoading={syncing}

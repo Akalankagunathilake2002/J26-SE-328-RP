@@ -63,7 +63,7 @@ from app.repositories.upstream_c02_repo import (
 
 DEFAULT_TEST_USER_ID = uuid.UUID("1f40007d-6a6c-49ff-b8cc-dea297d258f2")
 
-EXPECTED_18_READINESS_TABLES = {
+EXPECTED_21_READINESS_TABLES = {
     "readiness.user_skill_profiles",
     "readiness.user_skill_profile_skills",
     "readiness.skill_evidence",
@@ -82,7 +82,11 @@ EXPECTED_18_READINESS_TABLES = {
     "readiness.analysis_education_results",
     "readiness.analysis_experience_results",
     "readiness.analysis_experience_evidence",
+    "readiness.engine_settings",
+    "readiness.scoring_config_snapshots",
+    "readiness.sync_status",
 }
+EXPECTED_18_READINESS_TABLES = EXPECTED_21_READINESS_TABLES
 
 PROHIBITED_CACHE_TABLES = {
     "knowledge_snapshots",
@@ -99,11 +103,11 @@ PROHIBITED_CACHE_TABLES = {
 
 
 def verify_active_orm_metadata() -> None:
-    """Confirm Base.metadata exposes exactly the 18 v1.2 tables and zero cache tables."""
+    """Confirm Base.metadata exposes only the authorized v1.2 + governance tables and zero cache tables."""
     registered = set(Base.metadata.tables.keys())
-    if registered != EXPECTED_18_READINESS_TABLES:
+    if registered != EXPECTED_21_READINESS_TABLES:
         raise AssertionError(
-            f"Active ORM metadata drift detected: expected {sorted(EXPECTED_18_READINESS_TABLES)}, got {sorted(registered)}"
+            f"Active ORM metadata drift detected: expected {sorted(EXPECTED_21_READINESS_TABLES)}, got {sorted(registered)}"
         )
     if not registered.isdisjoint(PROHIBITED_CACHE_TABLES):
         raise AssertionError(
@@ -756,6 +760,51 @@ SQLITE_DDL_STATEMENTS: list[str] = [
         FOREIGN KEY (user_experience_id, user_skill_profile_id)
             REFERENCES user_profile_experience(id, user_skill_profile_id) ON DELETE RESTRICT,
         CHECK (NOT is_excluded OR (counted_months = 0 AND exclusion_reason IS NOT NULL))
+    )
+    """,
+    """
+    CREATE TABLE readiness.engine_settings (
+        setting_key TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('SCORING', 'DISCOVERY')),
+        value_text TEXT NOT NULL,
+        value_type TEXT NOT NULL CHECK (value_type IN ('STRING', 'INTEGER', 'DECIMAL', 'BOOLEAN')),
+        min_value NUMERIC(12,6),
+        max_value NUMERIC(12,6),
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_by TEXT
+    )
+    """,
+    """
+    CREATE TABLE readiness.scoring_config_snapshots (
+        config_version TEXT PRIMARY KEY,
+        config_payload JSON NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_by TEXT
+    )
+    """,
+    """
+    CREATE TRIGGER readiness.trg_immutable_scoring_config_snapshots_upd
+    BEFORE UPDATE ON scoring_config_snapshots
+    BEGIN
+        SELECT RAISE(ABORT, 'Immutable readiness.scoring_config_snapshots row cannot be modified');
+    END
+    """,
+    """
+    CREATE TRIGGER readiness.trg_immutable_scoring_config_snapshots_del
+    BEFORE DELETE ON scoring_config_snapshots
+    BEGIN
+        SELECT RAISE(ABORT, 'Immutable readiness.scoring_config_snapshots row cannot be deleted');
+    END
+    """,
+    """
+    CREATE TABLE readiness.sync_status (
+        sync_key TEXT PRIMARY KEY,
+        last_successful_sync_at TIMESTAMP,
+        last_successful_sync_by TEXT,
+        last_active_catalogue_count INTEGER CHECK (last_active_catalogue_count IS NULL OR last_active_catalogue_count >= 0),
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
     # --- Audit table & Triggers mirroring 002_v1_2_triggers_and_integrity.sql ---

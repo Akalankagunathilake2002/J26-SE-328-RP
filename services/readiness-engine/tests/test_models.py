@@ -14,7 +14,7 @@ from tests.mock_db import EXPECTED_18_READINESS_TABLES, PROHIBITED_CACHE_TABLES
 def test_all_eighteen_v1_2_models_registered():
     registered_tables = set(Base.metadata.tables.keys())
     assert registered_tables == EXPECTED_18_READINESS_TABLES
-    assert len(registered_tables) == 18
+    assert len(registered_tables) == 21
     assert registered_tables.isdisjoint(PROHIBITED_CACHE_TABLES)
 
 

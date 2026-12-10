@@ -14,6 +14,7 @@ from app.config.settings import get_settings
 from app.db.session import get_sessionmaker
 from app.models.analysis import CandidateDiscoveryRun
 from app.repositories.ssks_repo import SSKSRepository
+from app.services.settings_service import ReadinessSettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -219,8 +220,13 @@ def _build_error_summary(
 class CandidateDiscoveryService:
     """Orchestrate candidate similarity discovery using live SSKS skill embeddings."""
 
-    def __init__(self, ssks_repo: SSKSRepository | None = None) -> None:
+    def __init__(
+        self,
+        ssks_repo: SSKSRepository | None = None,
+        settings_service: ReadinessSettingsService | None = None,
+    ) -> None:
         self.ssks_repo = ssks_repo or SSKSRepository()
+        self.settings_service = settings_service or ReadinessSettingsService()
 
     async def run_candidate_discovery(
         self,
@@ -235,22 +241,11 @@ class CandidateDiscoveryService:
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         unmatched_requirement_skill_ids: list[str] | None = None,
         unmatched_student_skill_ids: list[str] | None = None,
+        timeout_seconds: float | None = None,
+        max_retries: int | None = None,
     ) -> CandidateDiscoveryRun | None:
         """Compute embedding similarity for candidate pairs and record a v1.2 audit run."""
         settings = get_settings()
-        effective_threshold = (
-            threshold
-            if threshold is not None
-            else settings.candidate_similarity_threshold
-        )
-        effective_max = max(
-            0,
-            int(
-                max_candidates
-                if max_candidates is not None
-                else settings.candidate_max_submissions_per_run
-            ),
-        )
         model_id = embedding_model or settings.candidate_discovery_embedding_model
 
         effective_req_ids = (
@@ -270,6 +265,34 @@ class CandidateDiscoveryService:
         started_at = datetime.now(UTC)
 
         async with factory() as session:
+            runtime_cfg = await self.settings_service.load_runtime_config(session)
+            effective_threshold = (
+                threshold
+                if threshold is not None
+                else runtime_cfg.candidate_similarity_threshold
+            )
+            effective_max = max(
+                0,
+                int(
+                    max_candidates
+                    if max_candidates is not None
+                    else runtime_cfg.candidate_max_submissions_per_run
+                ),
+            )
+            effective_timeout = (
+                timeout_seconds
+                if timeout_seconds is not None
+                else runtime_cfg.candidate_discovery_timeout_seconds
+            )
+            effective_retries = max(
+                0,
+                int(
+                    max_retries
+                    if max_retries is not None
+                    else runtime_cfg.candidate_discovery_max_retries
+                ),
+            )
+
             # Create audit record in PENDING, then advance to PROCESSING before finalization.
             discovery_run = CandidateDiscoveryRun(
                 id=run_id,
@@ -367,7 +390,7 @@ class CandidateDiscoveryService:
                             target_skill_id=cand.target_skill_id,
                             similarity_score=cand.similarity_score,
                             analysis_id=analysis_id,
-                            max_retries=settings.candidate_discovery_max_retries,
+                            max_retries=max(1, effective_retries),
                         )
                         if success:
                             if outcome == "CREATED":
@@ -383,7 +406,7 @@ class CandidateDiscoveryService:
                     await _perform_submissions(http_client)
                 else:
                     async with httpx.AsyncClient(
-                        timeout=settings.candidate_discovery_timeout_seconds
+                        timeout=effective_timeout
                     ) as client:
                         await _perform_submissions(client)
 

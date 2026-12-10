@@ -193,7 +193,9 @@ class AnalysisDetailResponse(BaseModel):
     analysis_id: uuid.UUID
     user_id: uuid.UUID
     user_skill_profile_id: uuid.UUID
+    user_profile_version: str | None = None
     industry_profile_id: uuid.UUID
+    industry_profile_version: str | None = None
     ssks_knowledge_version: str
     role_id: str | None = None
     role_name: str | None = None

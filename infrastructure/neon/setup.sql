@@ -631,13 +631,14 @@ GRANT SELECT ON skill_profile.student_profiles, skill_profile.profile_skills, sk
 RESET ROLE;
 
 -- ================================================================ readiness  (login readiness_svc)
--- Managed via C03 versioned v1.2 migrations (services/readiness-engine/migrations/001-004).
+-- Managed via C03 versioned v1.2 migrations (services/readiness-engine/migrations/001-005).
 -- Do not maintain duplicate pre-v1.2 CREATE TABLE statements here.
 SET ROLE readiness_svc;
 \ir ../../services/readiness-engine/migrations/001_v1_2_readiness_schema.sql
 \ir ../../services/readiness-engine/migrations/002_v1_2_triggers_and_integrity.sql
 \ir ../../services/readiness-engine/migrations/003_v1_2_allow_coverage_scoring_on_null_proficiency.sql
 \ir ../../services/readiness-engine/migrations/004_v1_2_preserve_nullable_requirement_flags.sql
+\ir ../../services/readiness-engine/migrations/005_v1_2_admin_settings_and_sync_state.sql
 
 GRANT USAGE ON SCHEMA readiness TO learning_svc;
 GRANT SELECT ON readiness.analyses, readiness.analysis_priority_skills TO learning_svc;

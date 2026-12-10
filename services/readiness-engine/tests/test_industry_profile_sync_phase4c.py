@@ -15,9 +15,9 @@ from fastapi import APIRouter, FastAPI
 from sqlalchemy import func, select, update
 
 from app import main as app_main
-from app.api.dependencies import get_db_session, require_admin_user
+from app.api.dependencies import clear_admin_cache, get_db_session, require_admin_user
 from app.api.routers import analyses as analyses_router_mod
-from app.api.routers import health_router, industry_profiles_router
+from app.api.routers import health_router, industry_profiles_router, settings_router
 from app.db.base import Base
 from app.models.profiles import IndustryProfile
 from app.repositories.upstream_c01_repo import (
@@ -38,10 +38,12 @@ def _create_phase4c_app(async_session: SyncSqliteAsyncSession) -> FastAPI:
     readiness_prefix.include_router(health_router)
     readiness_prefix.include_router(analyses_router_mod.router)
     readiness_prefix.include_router(industry_profiles_router)
+    readiness_prefix.include_router(settings_router)
     app.include_router(readiness_prefix)
     app.include_router(health_router)
     app.include_router(analyses_router_mod.router)
     app.include_router(industry_profiles_router)
+    app.include_router(settings_router)
 
     async def _override_db():
         yield async_session
@@ -710,10 +712,10 @@ def test_11_partial_ingestion_failure_does_not_corrupt_valid_snapshots(sync_sess
     )
 
 
-def test_12_active_metadata_remains_18_tables_without_cache():
+def test_12_active_metadata_remains_authorized_tables_without_cache():
     import app.models  # noqa: F401
 
-    assert len(Base.metadata.tables) == 18
+    assert len(Base.metadata.tables) == 21
     for cache_tbl in (
         "knowledge_snapshots",
         "cached_skills",
@@ -724,3 +726,445 @@ def test_12_active_metadata_remains_18_tables_without_cache():
         "readiness.cached_skills",
     ):
         assert cache_tbl not in Base.metadata.tables
+
+
+def test_13_role_vacancy_separation_latest_version_and_detail_payload(sync_session):
+    from datetime import timedelta
+
+    from app.repositories.upstream_c01_repo import (
+        requirement_evidence_table,
+        role_profile_education_table,
+        role_profile_experience_table,
+    )
+
+    # Insert two versions of the same logical ROLE (RL-880020, JUNIOR) where title changed between v1 and v2
+    t_old = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+    t_new = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    v1_role_pid = _insert_c01_profile(
+        sync_session,
+        profile_type="ROLE",
+        role_id="RL-880020",
+        title="Alpha Backend Engineer",
+        profile_version="2026-11-01",
+        career_level="JUNIOR",
+        published_at=t_old,
+        skill_id="SK-000100",
+        standard_name="Python",
+    )
+    # Archive v1 in C01 after initial sync
+    async_session = SyncSqliteAsyncSession(sync_session)
+    sync_service = IndustryProfileSyncService()
+    run_coro(sync_service.sync_published_profiles(async_session, triggered_by="admin"))
+
+    sync_session.execute(
+        update(role_profiles_table)
+        .where(role_profiles_table.c.profile_id == v1_role_pid)
+        .values(profile_status="ARCHIVED")
+    )
+    v2_role_pid = _insert_c01_profile(
+        sync_session,
+        profile_type="ROLE",
+        role_id="RL-880020",
+        title="Zebra Backend Engineer",
+        profile_version="2026-12-08",
+        career_level="JUNIOR",
+        published_at=t_new,
+        skill_id="SK-000100",
+        standard_name="Python",
+    )
+    # Add NULL proficiency requirement + evidence + education + experience on v2
+    null_req_id = uuid.uuid4()
+    sync_session.execute(
+        role_profile_requirements_table.insert().values(
+            requirement_id=null_req_id,
+            profile_id=v2_role_pid,
+            skill_id="SK-000200",
+            candidate_skill_id=None,
+            standard_name="SQL",
+            primary_observed_term="PostgreSQL",
+            observed_terms=["PostgreSQL", "SQL"],
+            mapping_status="VERIFIED",
+            skill_type="TECHNICAL",
+            importance=None,
+            demand_weight=Decimal("0.6000"),
+            demand_frequency=Decimal("0.6000"),
+            job_ads_containing_skill=6,
+            required_proficiency_level=None,
+            required_proficiency_score=None,
+        )
+    )
+    sync_session.execute(
+        requirement_evidence_table.insert().values(
+            requirement_id=null_req_id,
+            site="topjobs",
+            job_id="TJ-9001",
+            text_excerpt="Strong SQL query skills required.",
+        )
+    )
+    sync_session.execute(
+        role_profile_education_table.insert().values(
+            education_req_id=uuid.uuid4(),
+            profile_id=v2_role_pid,
+            qualification_level="SLQF_5",
+            accepted_fields=["Computer Science"],
+            completion_requirement="COMPLETED",
+            is_mandatory=True,
+            job_ads_count=7,
+        )
+    )
+    sync_session.execute(
+        role_profile_experience_table.insert().values(
+            experience_req_id=uuid.uuid4(),
+            profile_id=v2_role_pid,
+            minimum_years=Decimal("1.0"),
+            relevant_experience_required=None,
+            accepted_experience_types=["FULL_TIME_EMPLOYMENT"],
+            job_ads_count=5,
+        )
+    )
+
+    vac_id = uuid.uuid4()
+    vac_pid = _insert_c01_profile(
+        sync_session,
+        profile_type="VACANCY",
+        vacancy_id=vac_id,
+        role_id=None,
+        candidate_role_id=uuid.uuid4(),
+        title="Graduate Data Analyst",
+        mapping_status="CANDIDATE",
+        profile_status="PUBLISHED",
+        profile_version="v1",
+        career_level="JUNIOR",
+        published_at=t_new + timedelta(hours=1),
+        demand_weight=Decimal("1.0000"),
+        demand_frequency=None,
+        importance="REQUIRED",
+    )
+    sync_session.commit()
+
+    sync_res = run_coro(sync_service.sync_published_profiles(async_session, triggered_by="admin"))
+    assert sync_res.sync_succeeded is True
+
+    app = _create_phase4c_app(async_session)
+
+    roles_only = _api_request(app, "GET", "/readiness/industry-profiles?profile_type=ROLE").json()
+    assert all(item["profile_type"] == "ROLE" for item in roles_only)
+    rl_matches = [item for item in roles_only if item["role_id"] == "RL-880020"]
+    assert len(rl_matches) == 1
+    assert rl_matches[0]["profile_version"] == "2026-12-08"
+    assert rl_matches[0]["primary_observed_title"] == "Zebra Backend Engineer"
+
+    vacancies_only = _api_request(app, "GET", "/readiness/industry-profiles?profile_type=VACANCY").json()
+    assert all(item["profile_type"] == "VACANCY" for item in vacancies_only)
+    assert any(item["source_profile_id"] == str(vac_pid) for item in vacancies_only)
+
+    # Inspect detail view: preserves NULL proficiency, evidence, edu/exp, version history, and governance boundaries
+    detail = _api_request(
+        app, "GET", f"/readiness/industry-profiles/{rl_matches[0]['industry_profile_id']}"
+    ).json()
+    sql_req = next(r for r in detail["requirements"] if r["standard_name"] == "SQL")
+    assert sql_req["required_proficiency_level"] is None
+    assert sql_req["required_proficiency_score"] is None
+    assert len(sql_req["sample_evidence"]) == 1
+    assert sql_req["sample_evidence"][0]["text_excerpt"] == "Strong SQL query skills required."
+    assert len(detail["education_requirements"]) == 1
+    assert len(detail["experience_requirements"]) == 1
+    assert detail["experience_requirements"][0]["relevant_experience_required"] is None
+    assert [v["profile_version"] for v in detail["version_history"]] == ["2026-12-08", "2026-11-01"]
+    assert detail["governance_capabilities"]["owner_component"] == "Job Market Intelligence (C01)"
+    assert detail["governance_capabilities"]["can_publish"] is False
+    assert detail["governance_capabilities"]["can_inspect_history"] is True
+
+
+def test_14_sync_status_updates_only_on_full_success_and_auth_503_handled(monkeypatch, sync_session):
+    clear_admin_cache()
+    _patch_auth_me(
+        monkeypatch,
+        role_by_token={
+            "admin-token": (
+                200,
+                {
+                    "id": str(uuid.uuid4()),
+                    "email": "admin@skillaro.test",
+                    "full_name": "Platform Admin",
+                    "role": "admin",
+                },
+            )
+        },
+    )
+    async_session = SyncSqliteAsyncSession(sync_session)
+    app = _create_phase4c_app(async_session)
+
+    # Initially null before any successful sync
+    init_status = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert init_status.status_code == 200
+    assert init_status.json()["last_successful_sync_at"] is None
+
+    # Full success updates timestamp
+    _insert_c01_profile(sync_session, role_id="RL-880030", title="Cloud Architect")
+    ok_sync = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert ok_sync.status_code == 200
+    assert ok_sync.json()["sync_succeeded"] is True
+    assert ok_sync.json()["sync_status_updated"] is True
+
+    after_ok = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    ).json()
+    first_ts = after_ok["last_successful_sync_at"]
+    assert first_ts is not None
+    assert after_ok["last_successful_sync_by"] == "admin@skillaro.test"
+
+    # Partial failure must NOT advance last_successful_sync_at
+    _insert_c01_profile(
+        sync_session,
+        role_id="RL-880031",
+        title="Corrupt Weight Profile",
+        demand_weight=Decimal("0.9000"),
+        demand_frequency=Decimal("0.4000"),
+    )
+    partial_sync = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert partial_sync.status_code == 200
+    assert partial_sync.json()["failed_count"] == 1
+    assert partial_sync.json()["sync_succeeded"] is False
+    assert partial_sync.json()["sync_status_updated"] is False
+
+    after_partial = _api_request(
+        app,
+        "GET",
+        "/readiness/industry-profiles/sync/status",
+        headers={"Authorization": "Bearer admin-token"},
+    ).json()
+    assert after_partial["last_successful_sync_at"] == first_ts
+
+    # Unreachable auth service returns structured 503 while /health remains 200
+    clear_admin_cache()
+
+    class _DownAuthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def get(self, url, headers=None):
+            raise httpx.ConnectError("Connection refused")
+
+    monkeypatch.setattr("app.api.dependencies.httpx.AsyncClient", _DownAuthClient)
+    sync_503 = _api_request(
+        app,
+        "POST",
+        "/readiness/industry-profiles/sync",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert sync_503.status_code == 503
+    assert sync_503.json()["detail"]["error_code"] == "AUTH_SERVICE_UNAVAILABLE"
+    assert _api_request(app, "GET", "/readiness/health").status_code == 200
+
+
+def test_15_persistent_settings_crud_validation_and_historical_analysis_isolation(
+    monkeypatch, sync_session
+):
+    from app.models.analysis import Analysis
+    from app.models.governance import EngineSetting
+    from tests.mock_db import seed_default_v1_2_data
+
+    clear_admin_cache()
+    _patch_auth_me(
+        monkeypatch,
+        role_by_token={
+            "admin-token": (
+                200,
+                {
+                    "id": str(uuid.uuid4()),
+                    "email": "admin@skillaro.test",
+                    "full_name": "Platform Admin",
+                    "role": "admin",
+                },
+            ),
+            "student-token": (
+                200,
+                {
+                    "id": str(uuid.uuid4()),
+                    "email": "stu@skillaro.test",
+                    "role": "user",
+                },
+            ),
+        },
+    )
+    monkeypatch.setattr(
+        analyses_router_mod.analysis_service.candidate_discovery_service,
+        "run_candidate_discovery",
+        AsyncMock(return_value=None),
+    )
+
+    async_session = SyncSqliteAsyncSession(sync_session)
+    app = _create_phase4c_app(async_session)
+
+    # Admin-only enforcement
+    assert _api_request(app, "GET", "/readiness/settings").status_code == 401
+    assert (
+        _api_request(
+            app,
+            "GET",
+            "/readiness/settings",
+            headers={"Authorization": "Bearer student-token"},
+        ).status_code
+        == 403
+    )
+
+    # Initial settings match default formula values
+    list_resp = _api_request(
+        app,
+        "GET",
+        "/readiness/settings",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert list_resp.status_code == 200
+    body = list_resp.json()
+    assert body["active_config_version"] == "1.0"
+    by_key = {item["setting_key"]: item for item in body["settings"]}
+    assert by_key["NARROWER_THAN_CREDIT"]["value"] == 0.75
+    assert by_key["NARROWER_THAN_CREDIT"]["value_type"] == "DECIMAL"
+    assert by_key["CANDIDATE_SIMILARITY_THRESHOLD"]["value"] == 0.6
+    assert by_key["CANDIDATE_MAX_SUBMISSIONS_PER_RUN"]["value"] == 10
+
+    # Sync default seeded C01 profile and run baseline historical analysis
+    run_coro(
+        IndustryProfileSyncService().sync_published_profiles(
+            async_session, triggered_by="admin"
+        )
+    )
+    hist_resp = _api_request(
+        app,
+        "POST",
+        "/readiness/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000001"},
+    )
+    assert hist_resp.status_code == 201
+    hist_id = hist_resp.json()["analysisId"]
+    hist_score_before = hist_resp.json()["readinessScore"]
+
+    # Validation rejects out-of-range and wrong-type values
+    bad_range = _api_request(
+        app,
+        "PUT",
+        "/readiness/settings/NARROWER_THAN_CREDIT",
+        json={"value": 1.5},
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert bad_range.status_code == 422
+
+    bad_type = _api_request(
+        app,
+        "PUT",
+        "/readiness/settings/CANDIDATE_MAX_SUBMISSIONS_PER_RUN",
+        json={"value": 3.5},
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert bad_type.status_code == 422
+
+    # Valid update persists, creates a new config_version snapshot, and leaves historical analysis untouched
+    upd_resp = _api_request(
+        app,
+        "PUT",
+        "/readiness/settings/NARROWER_THAN_CREDIT",
+        json={"value": 0.85},
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert upd_resp.status_code == 200
+    new_version = upd_resp.json()["active_config_version"]
+    assert new_version != "1.0"
+    assert upd_resp.json()["setting"]["value"] == 0.85
+
+    # Historical analysis remains pinned to v1.0 with unchanged score
+    hist_detail = _api_request(app, "GET", f"/readiness/analyses/{hist_id}").json()
+    assert hist_detail["scoring_config_version"] == "1.0"
+    assert hist_detail["c04_payload"]["readinessScore"] == hist_score_before
+
+    # New analysis picks up the new persisted config_version
+    new_resp = _api_request(
+        app,
+        "POST",
+        "/readiness/analyses",
+        json={"user_id": str(DEFAULT_TEST_USER_ID), "role_id": "RL-000001"},
+    )
+    assert new_resp.status_code == 201
+    new_id = new_resp.json()["analysisId"]
+    new_detail = _api_request(app, "GET", f"/readiness/analyses/{new_id}").json()
+    assert new_detail["scoring_config_version"] == new_version
+
+    # Verify analysis detail returns snapshot profile versions and snapshot endpoint returns exact version or 404
+    assert hist_detail["user_profile_version"] is not None
+    assert hist_detail["industry_profile_version"] is not None
+
+    snap_v1 = _api_request(
+        app,
+        "GET",
+        "/readiness/settings/snapshots/1.0",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_v1.status_code == 200
+    assert snap_v1.json()["config_payload"]["NARROWER_THAN_CREDIT"] == 0.75
+
+    snap_new = _api_request(
+        app,
+        "GET",
+        f"/readiness/settings/snapshots/{new_version}",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_new.status_code == 200
+    assert snap_new.json()["config_payload"]["NARROWER_THAN_CREDIT"] == 0.85
+
+    snap_missing = _api_request(
+        app,
+        "GET",
+        "/readiness/settings/snapshots/v-does-not-exist",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_missing.status_code == 404
+
+    snap_unauth = _api_request(app, "GET", "/readiness/settings/snapshots/1.0")
+    assert snap_unauth.status_code == 401
+
+    hist_report = _api_request(app, "GET", f"/readiness/analyses/{hist_id}/report")
+    assert hist_report.status_code == 200
+    assert hist_report.json()["analysisId"] == hist_id
+    assert hist_report.json()["readinessSummary"]["readinessScore"] == pytest.approx(
+        hist_score_before * 100.0, abs=0.05
+    )
+
+    # Corrupt persisted value does not silently fall back
+    corrupt_row = sync_session.execute(
+        select(EngineSetting).where(EngineSetting.setting_key == "NARROWER_THAN_CREDIT")
+    ).scalar_one()
+    corrupt_row.value_text = "not-a-number"
+    sync_session.commit()
+
+    corrupt_list = _api_request(
+        app,
+        "GET",
+        "/readiness/settings",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert corrupt_list.status_code == 500
