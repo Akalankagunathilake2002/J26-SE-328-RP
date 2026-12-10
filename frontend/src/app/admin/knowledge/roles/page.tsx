@@ -1,27 +1,64 @@
 import { requireAdmin } from "@/lib/auth";
-import { AdminStageShell } from "@/components/admin/AdminStageShell";
+import type {
+  DomainItem,
+  KnowledgeSourceItem,
+  PaginatedListResult,
+  RoleItem,
+} from "@/lib/ssksApi";
+import {
+  fetchServerSsksDomains,
+  fetchServerSsksRolesPage,
+  fetchServerSsksSources,
+} from "@/lib/ssksServer";
+import { DEFAULT_ADMIN_PAGE_SIZE } from "@/components/admin/ui";
+import { RolesManagementView } from "@/components/admin/knowledge";
 
 export const metadata = {
   title: "Roles — Shared Knowledge — Skillaro Admin",
-  description: "Canonical roles, aliases, single-domain associations, and external IDs.",
+  description: "Manage canonical SSKS career roles, single-domain assignments, and retirement status.",
 };
+
+function formatSsrError(reason: unknown): string {
+  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
+  if (raw.includes("(401)") || raw.includes("(403)")) {
+    return "Authentication failed while loading canonical roles. Please log in again and retry.";
+  }
+  return raw || "Failed to load canonical roles from SSKS.";
+}
 
 export default async function AdminKnowledgeRolesPage() {
   await requireAdmin("/admin/knowledge/roles");
 
+  let initialPage: PaginatedListResult<RoleItem> | undefined;
+  let initialDomains: DomainItem[] = [];
+  let initialSources: KnowledgeSourceItem[] = [];
+  let initialError: string | null = null;
+
+  const [rolesRes, domainsRes, sourcesRes] = await Promise.allSettled([
+    fetchServerSsksRolesPage({ limit: DEFAULT_ADMIN_PAGE_SIZE, offset: 0 }),
+    fetchServerSsksDomains(),
+    fetchServerSsksSources(),
+  ]);
+
+  if (rolesRes.status === "fulfilled") {
+    initialPage = rolesRes.value;
+  } else {
+    initialError = formatSsrError(rolesRes.reason);
+  }
+
+  if (domainsRes.status === "fulfilled") {
+    initialDomains = domainsRes.value;
+  }
+  if (sourcesRes.status === "fulfilled") {
+    initialSources = sourcesRes.value;
+  }
+
   return (
-    <AdminStageShell
-      section="Shared Knowledge"
-      title="Canonical Roles"
-      description="Manage canonical SSKS career roles, domain assignments, aliases, external source IDs, and retirement status with server-side pagination."
-      breadcrumbs={[
-        { label: "Control Centre", href: "/admin" },
-        { label: "Shared Knowledge", href: "/admin/knowledge" },
-        { label: "Roles" },
-      ]}
-      stageNote="This dedicated server-paginated Roles workspace is scaffolded in Stage 1 and will be connected in the Shared Knowledge stage. The existing knowledge manager remains available below."
-      primaryHref="/admin/knowledge"
-      primaryLabel="Open Shared Knowledge Overview"
+    <RolesManagementView
+      initialPage={initialPage}
+      initialDomains={initialDomains}
+      initialSources={initialSources}
+      initialError={initialError}
     />
   );
 }

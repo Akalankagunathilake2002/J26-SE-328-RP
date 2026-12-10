@@ -90,6 +90,10 @@ function compileModules() {
     `module.exports = {
        fetchServerSsksCandidateEntities: async () => globalThis.__TEST_CANDIDATE_ENTITIES__ ? globalThis.__TEST_CANDIDATE_ENTITIES__() : [],
        fetchServerSsksCandidateRelationships: async () => globalThis.__TEST_CANDIDATE_RELS__ ? globalThis.__TEST_CANDIDATE_RELS__() : [],
+       fetchServerSsksSkillsPage: async () => ({ items: [], totalCount: 0, hasNextPage: false }),
+       fetchServerSsksRolesPage: async () => ({ items: [], totalCount: 0, hasNextPage: false }),
+       fetchServerSsksDomains: async () => [],
+       fetchServerSsksSources: async () => [],
      };`,
   );
   writeStub(
@@ -100,6 +104,8 @@ function compileModules() {
   );
 
   const filesToCompile = [
+    "lib/ssksProxy.ts",
+    "lib/ssksApi.ts",
     "lib/readinessSyncProxy.ts",
     "lib/readinessApi.ts",
     "components/admin/ui/tokens.ts",
@@ -115,6 +121,15 @@ function compileModules() {
     "components/admin/ui/DataTable.tsx",
     "components/admin/ui/ConfirmationModal.tsx",
     "components/admin/ui/index.ts",
+    "components/admin/knowledge/knowledgeHelpers.ts",
+    "components/admin/knowledge/usePaginatedCatalogue.ts",
+    "components/admin/knowledge/EntityDetailDrawer.tsx",
+    "components/admin/knowledge/ReadOnlyMetadataSections.tsx",
+    "components/admin/knowledge/SkillDetailDrawer.tsx",
+    "components/admin/knowledge/RoleDetailDrawer.tsx",
+    "components/admin/knowledge/SkillsManagementView.tsx",
+    "components/admin/knowledge/RolesManagementView.tsx",
+    "components/admin/knowledge/index.ts",
     "components/admin/navigation.ts",
     "components/admin/AdminSidebar.tsx",
     "components/admin/AdminHeader.tsx",

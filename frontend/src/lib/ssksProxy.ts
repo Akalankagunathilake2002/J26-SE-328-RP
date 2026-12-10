@@ -96,6 +96,8 @@ export async function forwardSsksRequest(
     const outHeaders = new Headers({ "Cache-Control": "private, no-store" });
     const upstreamType = upstream.headers.get("content-type");
     if (upstreamType) outHeaders.set("Content-Type", upstreamType);
+    const totalCount = upstream.headers.get("x-total-count");
+    if (totalCount) outHeaders.set("X-Total-Count", totalCount);
 
     if (upstream.status === 204) {
       return new Response(null, { status: 204, headers: outHeaders });

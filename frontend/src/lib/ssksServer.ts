@@ -3,22 +3,24 @@ import "server-only";
 import { cookies } from "next/headers";
 
 import { SESSION_COOKIE } from "@/lib/auth";
-import type {
-  CandidateEntityItem,
-  CandidateEntityListParams,
-  CandidateRelationshipItem,
-  DomainItem,
-  KnowledgeSourceItem,
-  RoleItem,
-  SkillItem,
-  SkillRelationshipItem,
+import {
+  parseXTotalCount,
+  type CandidateEntityItem,
+  type CandidateEntityListParams,
+  type CandidateRelationshipItem,
+  type DomainItem,
+  type KnowledgeSourceItem,
+  type PaginatedListResult,
+  type RoleItem,
+  type SkillItem,
+  type SkillRelationshipItem,
 } from "@/lib/ssksApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
 const SSKS_PAGE_SIZE = 500;
 const MAX_PAGINATION_PAGES = 200;
 
-async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
+async function ssksServerGetResponse(ssksPath: string): Promise<Response | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
@@ -29,6 +31,12 @@ async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
   if (!res.ok) {
     throw new Error(`SSKS SSR request failed (${res.status}) for ${ssksPath}`);
   }
+  return res;
+}
+
+async function ssksServerGet<T>(ssksPath: string): Promise<T | null> {
+  const res = await ssksServerGetResponse(ssksPath);
+  if (!res) return null;
   return res.json() as Promise<T>;
 }
 
@@ -147,4 +155,68 @@ export async function fetchServerSsksRelationshipsAll(): Promise<SkillRelationsh
     (limit, offset) => `/ssks/relationships?limit=${limit}&offset=${offset}`,
     (rel) => rel.relationship_id,
   );
+}
+
+// Fetches one server-side paginated slice of canonical skills during SSR without loading the full catalogue.
+export async function fetchServerSsksSkillsPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  skill_type?: string;
+  skill_nature?: string;
+  domain_id?: string;
+  search?: string;
+}): Promise<PaginatedListResult<SkillItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.status) searchParams.set("status", params.status);
+  if (params?.skill_type) searchParams.set("skill_type", params.skill_type);
+  if (params?.skill_nature) searchParams.set("skill_nature", params.skill_nature);
+  if (params?.domain_id) searchParams.set("domain_id", params.domain_id);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const path = `/ssks/skills/?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches one server-side paginated slice of canonical roles during SSR without loading the full catalogue.
+export async function fetchServerSsksRolesPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  domain_id?: string;
+  search?: string;
+}): Promise<PaginatedListResult<RoleItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.status) searchParams.set("status", params.status);
+  if (params?.domain_id) searchParams.set("domain_id", params.domain_id);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const path = `/ssks/roles/?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as RoleItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
 }
