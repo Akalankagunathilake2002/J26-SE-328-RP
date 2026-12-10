@@ -39,6 +39,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from app.collectors.config import load_sector_domains
 from app.database.candidates import (
     APPROVED,
     INVALID,
@@ -87,6 +88,9 @@ class Proposal:
     match: SSKSMatch | None = None  # SSKS's normalization answer for the name
     skill_type: str | None = None
     skill_nature: str | None = None
+    # Suggested SSKS domain(s), from the sector(s) of the ads or job this came from (most likely first; see
+    # ``_domains``). A suggestion only, for the reviewer to confirm or change; C01 never writes it as fact.
+    domain_ids: tuple[str, ...] = ()
 
     def payload(self) -> dict:
         data = {
@@ -101,6 +105,10 @@ class Proposal:
         }
         if self.entity_type == SKILL:
             data["proposed_skill_type"], data["proposed_skill_nature"] = self.skill_type, self.skill_nature
+            if self.domain_ids:
+                data["proposed_domain_ids"] = list(self.domain_ids)
+        elif self.domain_ids:  # ROLE: at most one domain (SSKS's rule)
+            data["proposed_domain_id"] = self.domain_ids[0]
         return {key: value for key, value in data.items() if value is not None and value != ""}
 
 
@@ -123,9 +131,10 @@ def acceptable_name(name: str) -> bool:
 
 def skill_proposals(
     analysed: Iterable[AnalysedAd], lexicon: SkillLexicon, skill_ids: dict[str, tuple[str, ...]],
-    matches: dict[str, SSKSMatch], min_ads: int,
+    matches: dict[str, SSKSMatch], min_ads: int, sector_domains: dict[str, str] | None = None,
 ) -> list[Proposal]:
     """Lexicon skills (not qualifications) without an SSKS id, in at least ``min_ads`` readable ads."""
+    sector_domains = load_sector_domains() if sector_domains is None else sector_domains
     by_name = {skill.name: skill for skill in lexicon.skills}
     ads: dict[str, list[AnalysedAd]] = defaultdict(list)
     for item in analysed:
@@ -142,28 +151,34 @@ def skill_proposals(
         if len(items) < min_ads or match.match_type == NOT_LOOKED_UP.match_type or match.counted:
             continue  # too rare, SSKS wasn't asked (down), or SSKS knows it after all
         skill_type, nature = LEXICON_TYPES.get(by_name[name].category, ("OTHER_SKILL", None))
+        sectors = [s for item in items for s in item.ad.sectors]
         context = (f"Skill asked for in {len(items)} job ads on Sri Lankan job sites in the last 90 days. "
-                   f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
+                   f"Sectors: {_top(sectors)}. "
                    f"Roles: {_top(item.role.role for item in items)}.")
-        proposals.append(Proposal(SKILL, name, FROM_ADS, context, _ad_ids(items), match, skill_type, nature))
+        proposals.append(Proposal(SKILL, name, FROM_ADS, context, _ad_ids(items), match, skill_type, nature,
+                                  _domains(sectors, sector_domains)))
     return proposals
 
 
 def role_proposals(
     groups: dict[str, list[AnalysedAd]], mappings: dict[str, Mapping], matches: dict[str, SSKSMatch], min_ads: int,
+    sector_domains: dict[str, str] | None = None,
 ) -> list[Proposal]:
     """Roles without an SSKS id (UNMAPPED), in at least ``min_ads`` ads. Not vague names ("Executive")."""
+    sector_domains = load_sector_domains() if sector_domains is None else sector_domains
     proposals = []
     for name, items in sorted(groups.items()):
         match = matches.get(name, NOT_LOOKED_UP)
         if (mappings[name].status != "UNMAPPED" or name == UNKNOWN_TITLE or is_vague(name) or len(items) < min_ads
                 or match.match_type == NOT_LOOKED_UP.match_type):
             continue
+        sectors = [s for item in items for s in item.ad.sectors]
         context = (f"Job role in {len(items)} job ads on Sri Lankan job sites in the last 90 days. "
-                   f"Sectors: {_top(s for item in items for s in item.ad.sectors)}. "
+                   f"Sectors: {_top(sectors)}. "
                    f"Titles: {_top(item.ad.job_title or '' for item in items)}. "
                    "C01 keeps the seniority (Senior, Junior …) apart, as the career level.")
-        proposals.append(Proposal(ROLE, name, FROM_ADS, context, _ad_ids(items), match))
+        proposals.append(Proposal(ROLE, name, FROM_ADS, context, _ad_ids(items), match,
+                                  domain_ids=_domains(sectors, sector_domains)))
     return proposals
 
 
@@ -372,6 +387,14 @@ def _top(values: Iterable[str]) -> str:
     return "; ".join(f"{_short(value)} ({n})" for value, n in counts.most_common(TOP)) or "none"
 
 
+def _domains(sectors: Iterable[str], sector_domains: dict[str, str]) -> tuple[str, ...]:
+    """The SSKS domain(s) of these sectors (C01's own choice: a suggestion for the reviewer, not a fact):
+    the most common sector first, sectors with no confirmed domain (Agriculture today) skipped, no
+    duplicates. A role proposal uses only the first; a skill proposal can keep more than one."""
+    ranked = (sector for sector, _ in Counter(s for s in sectors if s).most_common())
+    return tuple(dict.fromkeys(domain_id for sector in ranked if (domain_id := sector_domains.get(sector))))
+
+
 def _short(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
@@ -426,7 +449,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         for p in sorted(proposals, key=lambda p: (p.entity_type, p.name.casefold())):
             hint = f"  (SSKS suggests: {p.match.suggestion})" if p.match and p.match.suggestion else ""
-            print(f"  {p.entity_type:<5} {p.name}  [{len(p.evidence)} × {p.source_reference.split(':')[0]}]{hint}")
+            domain = f"  (domain: {', '.join(p.domain_ids)})" if p.domain_ids else ""
+            print(f"  {p.entity_type:<5} {p.name}  [{len(p.evidence)} × {p.source_reference.split(':')[0]}]"
+                  f"{domain}{hint}")
         kinds = Counter(p.entity_type for p in proposals)
         print(f"Would propose {kinds['SKILL']} skills and {kinds['ROLE']} roles (min. {settings.ssks_candidate_min_ads} "
               "ads each; company jobs always). Nothing was sent.")

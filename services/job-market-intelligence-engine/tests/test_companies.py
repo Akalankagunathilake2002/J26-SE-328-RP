@@ -399,6 +399,8 @@ def test_a_live_jobs_unknown_role_and_skills_are_proposed_after_verification(cli
     assert sent[("SKILL", "Looker Studio")]["submission_context"].startswith("Preferred skill of a job post")
     assert (sent[("SKILL", "Looker Studio")]["proposed_skill_type"],
             sent[("SKILL", "Looker Studio")]["proposed_skill_nature"]) == ("OTHER_SKILL", "TECHNICAL")
+    assert role["proposed_domain_id"] == "DOM-IT"  # suggested from the company's sector (a suggestion only)
+    assert sent[("SKILL", "Looker Studio")]["proposed_domain_ids"] == ["DOM-IT"]
 
     profile, reqs, vacancy = current_profile(db, vacancy_id)  # written again with the candidate ids
     role_id, _ = ssks.candidate("Growth Hacker", "ROLE")
@@ -453,6 +455,17 @@ def test_a_jobs_domain_is_its_roles_in_ssks_else_its_companys_sector(client, db,
     assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 1  # only the candidate role's job
     assert current_profile(db, growth)[0].domain_id is None
     assert current_profile(db, barista)[0].domain_id == "DOM-HOS"
+
+
+def test_a_company_with_no_sector_suggests_no_domain_when_proposing(client, db, ssks):
+    company_with_job(client, verify=False, **GROWTH)
+    client.patch("/jobs/company", json={"sector": "Other"}, headers=as_("hr"))  # "Other" has no domain
+    company_id = client.get("/jobs/company", headers=as_("hr")).json()["company_id"]
+    client.post(f"/jobs/admin/companies/{company_id}/verify", headers=as_("admin"))
+
+    sent = {(b["entity_type"], b["submitted_name"]): b for b in ssks.sent()}
+    assert "proposed_domain_id" not in sent[("ROLE", "Growth Hacker")]
+    assert "proposed_domain_ids" not in sent[("SKILL", "Looker Studio")]
 
 
 def test_job_profiles_written_before_domains_get_one(client, db, ssks):
