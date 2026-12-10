@@ -1,82 +1,107 @@
 import { requireAdmin } from "@/lib/auth";
-import type {
-  DomainItem,
-  RoleItem,
-  SkillItem,
-  SkillRelationshipItem,
-} from "@/lib/ssksApi";
 import {
+  fetchServerSsksCandidateEntitiesPage,
+  fetchServerSsksCandidateRelationshipsPage,
   fetchServerSsksDomains,
   fetchServerSsksRelationshipsAll,
   fetchServerSsksRolesAll,
   fetchServerSsksSkillsAll,
 } from "@/lib/ssksServer";
-import { SharedKnowledgeView, type KnowledgeTab } from "@/components/admin/SharedKnowledgeView";
+import {
+  SharedKnowledgeView,
+  type KnowledgeMetricValue,
+  type SharedKnowledgeMetrics,
+} from "@/components/admin/SharedKnowledgeView";
 
 export const metadata = {
-  title: "Shared Knowledge Management — Skillaro Admin",
-  description: "Manage domains, roles, skills, and semantic relationships in the SSKS knowledge base.",
+  title: "Shared Knowledge — Skillaro Admin",
+  description:
+    "Overview of canonical domains, roles, skills, verified relationships, and pending taxonomy reviews in SSKS.",
 };
 
-function formatSsrError(section: string, reason: unknown): string {
-  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
-  if (raw.includes("(401)") || raw.includes("(403)")) {
-    return `Authentication failed while loading ${section}. Please log in again and retry.`;
+function formatOverviewError(reason: unknown, fallback: string): string {
+  const msg = reason instanceof Error ? reason.message : String(reason ?? "");
+  if (msg.includes("(401)") || msg.includes("(403)")) {
+    return "Authentication failed while loading SSKS overview data. Please log in again and retry.";
   }
-  return raw || `Failed to load ${section} from SSKS. Please retry.`;
+  return msg || fallback;
+}
+
+function unavailableMetric(reason: unknown, fallback: string): KnowledgeMetricValue {
+  return {
+    count: null,
+    error: formatOverviewError(reason, fallback),
+  };
 }
 
 export default async function AdminKnowledgePage() {
   await requireAdmin("/admin/knowledge");
 
-  let domains: DomainItem[] = [];
-  let roles: RoleItem[] = [];
-  let skills: SkillItem[] = [];
-  let relationships: SkillRelationshipItem[] = [];
-  const initialErrors: Partial<Record<KnowledgeTab, string>> = {};
+  const [domainsRes, rolesRes, skillsRes, relsRes, candEntRes, candRelRes] =
+    await Promise.allSettled([
+      fetchServerSsksDomains(),
+      fetchServerSsksRolesAll(),
+      fetchServerSsksSkillsAll(),
+      fetchServerSsksRelationshipsAll(),
+      fetchServerSsksCandidateEntitiesPage({ review_status: "PENDING", limit: 100, offset: 0 }),
+      fetchServerSsksCandidateRelationshipsPage({ review_status: "PENDING", limit: 100, offset: 0 }),
+    ]);
 
-  const [domainsRes, rolesRes, skillsRes, relsRes] = await Promise.allSettled([
-    fetchServerSsksDomains(),
-    fetchServerSsksRolesAll(),
-    fetchServerSsksSkillsAll(),
-    fetchServerSsksRelationshipsAll(),
-  ]);
+  const initialMetrics: SharedKnowledgeMetrics = {
+    domains:
+      domainsRes.status === "fulfilled"
+        ? {
+            count: domainsRes.value.length,
+            secondaryLabel: `${domainsRes.value.filter((d) => d.status === "ACTIVE").length} active domain(s)`,
+          }
+        : unavailableMetric(domainsRes.reason, "Failed to load domains."),
+    roles:
+      rolesRes.status === "fulfilled"
+        ? {
+            count: rolesRes.value.length,
+            secondaryLabel: `${rolesRes.value.filter((r) => r.status === "ACTIVE").length} active role(s)`,
+          }
+        : unavailableMetric(rolesRes.reason, "Failed to load canonical roles."),
+    skills:
+      skillsRes.status === "fulfilled"
+        ? {
+            count: skillsRes.value.length,
+            secondaryLabel: `${skillsRes.value.filter((s) => s.status === "ACTIVE").length} active skill(s)`,
+          }
+        : unavailableMetric(skillsRes.reason, "Failed to load canonical skills."),
+    relationships:
+      relsRes.status === "fulfilled"
+        ? {
+            count: relsRes.value.filter((r) => r.verification_status === "VERIFIED").length,
+            secondaryLabel: `${relsRes.value.length} total recorded link(s)`,
+          }
+        : unavailableMetric(relsRes.reason, "Failed to load skill relationships."),
+    pendingCandidateEntities:
+      candEntRes.status === "fulfilled"
+        ? {
+            count:
+              candEntRes.value.totalCount !== null
+                ? candEntRes.value.totalCount
+                : candEntRes.value.items.length,
+            capped: candEntRes.value.totalCount === null && candEntRes.value.hasNextPage,
+            secondaryLabel: "Awaiting admin entity triage",
+          }
+        : unavailableMetric(candEntRes.reason, "Failed to load pending candidate entities."),
+    pendingCandidateRelationships:
+      candRelRes.status === "fulfilled"
+        ? {
+            count:
+              candRelRes.value.totalCount !== null
+                ? candRelRes.value.totalCount
+                : candRelRes.value.items.length,
+            capped: candRelRes.value.totalCount === null && candRelRes.value.hasNextPage,
+            secondaryLabel: "Awaiting ontology verification",
+          }
+        : unavailableMetric(
+            candRelRes.reason,
+            "Failed to load pending candidate relationships.",
+          ),
+  };
 
-  if (domainsRes.status === "fulfilled") {
-    domains = domainsRes.value;
-  } else {
-    console.error("Failed to load SSKS domains:", domainsRes.reason);
-    initialErrors.DOMAINS = formatSsrError("domains", domainsRes.reason);
-  }
-
-  if (rolesRes.status === "fulfilled") {
-    roles = rolesRes.value;
-  } else {
-    console.error("Failed to load SSKS roles:", rolesRes.reason);
-    initialErrors.ROLES = formatSsrError("roles", rolesRes.reason);
-  }
-
-  if (skillsRes.status === "fulfilled") {
-    skills = skillsRes.value;
-  } else {
-    console.error("Failed to load SSKS skills:", skillsRes.reason);
-    initialErrors.SKILLS = formatSsrError("skills", skillsRes.reason);
-  }
-
-  if (relsRes.status === "fulfilled") {
-    relationships = relsRes.value;
-  } else {
-    console.error("Failed to load SSKS relationships:", relsRes.reason);
-    initialErrors.RELATIONSHIPS = formatSsrError("relationships", relsRes.reason);
-  }
-
-  return (
-    <SharedKnowledgeView
-      initialDomains={domains}
-      initialRoles={roles}
-      initialSkills={skills}
-      initialRelationships={relationships}
-      initialErrors={initialErrors}
-    />
-  );
+  return <SharedKnowledgeView initialMetrics={initialMetrics} />;
 }

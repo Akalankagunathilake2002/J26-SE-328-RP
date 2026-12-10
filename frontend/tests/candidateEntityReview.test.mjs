@@ -569,7 +569,7 @@ test("CandidateEntityReviewView renders queue table rows, empty state, and Pendi
       initialSources: SAMPLE_SOURCES,
     }),
   );
-  assert.match(htmlPopulated, /Candidate Entity Review/);
+  assert.match(htmlPopulated, /Candidate <em class="text-\[#5b3df5\]">Entity Review<\/em>/);
   assert.match(htmlPopulated, /Pending/);
   assert.match(htmlPopulated, /Approved/);
   assert.match(htmlPopulated, /Rejected/);

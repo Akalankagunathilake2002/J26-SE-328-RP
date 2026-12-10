@@ -30,7 +30,29 @@ async function ssksServerGetResponse(ssksPath: string): Promise<Response | null>
     cache: "no-store",
   });
   if (!res.ok) {
-    throw new Error(`SSKS SSR request failed (${res.status}) for ${ssksPath}`);
+    let detail = "";
+    try {
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { detail?: unknown; message?: unknown };
+          if (typeof parsed.detail === "string") {
+            detail = parsed.detail;
+          } else if (typeof parsed.message === "string") {
+            detail = parsed.message;
+          }
+        } catch {
+          const trimmed = text.trim();
+          if (trimmed.length > 0 && trimmed.length <= 300) {
+            detail = trimmed;
+          }
+        }
+      }
+    } catch {
+      // Ignore upstream body read errors during SSR error reporting.
+    }
+    const suffix = detail ? `: ${detail}` : "";
+    throw new Error(`SSKS SSR request failed (${res.status}) for ${ssksPath}${suffix}`);
   }
   return res;
 }

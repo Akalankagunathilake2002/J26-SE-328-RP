@@ -198,7 +198,7 @@ test("AdminCandidatesView and CandidateRefineModal render cleanly and preserve a
       initialSources: [],
     }),
   );
-  assert.match(html, /Refine &amp; Verify Candidate Relationships/);
+  assert.match(html, /Candidate <em class="text-\[#5b3df5\]">Relationship Review<\/em>/);
   assert.match(html, /Python/);
   assert.match(html, /FastAPI/);
   assert.match(html, /Refresh Queue/);

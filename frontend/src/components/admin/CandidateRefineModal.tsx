@@ -127,7 +127,7 @@ export function formatRelationshipType(type: string): string {
   return map[type] || type.replace(/_/g, " ");
 }
 
-function isValidUrl(url: string): boolean {
+export function isValidEvidenceUrl(url: string): boolean {
   if (!url || !url.trim()) return true;
   try {
     const parsed = new URL(url.trim());
@@ -137,7 +137,10 @@ function isValidUrl(url: string): boolean {
   }
 }
 
-function formatRelationshipReviewError(err: unknown, fallback: string): {
+export function formatRelationshipReviewError(
+  err: unknown,
+  fallback: string,
+): {
   message: string;
   requiresRelogin: boolean;
 } {
@@ -171,6 +174,34 @@ function formatRelationshipReviewError(err: unknown, fallback: string): {
     message: err instanceof Error ? err.message : fallback,
     requiresRelogin: false,
   };
+}
+
+export function validateRelationshipApprovalInput(input: {
+  sourceSkillId: string;
+  targetSkillId: string;
+  relationshipType: SkillRelationshipType;
+  evidenceUrl: string;
+}): string | null {
+  if (!input.sourceSkillId || !input.targetSkillId) {
+    return "Both source and target canonical skills are required.";
+  }
+  if (input.sourceSkillId === input.targetSkillId) {
+    return "Source skill and target skill must be different canonical skills.";
+  }
+  if (!SUPPORTED_RELATIONSHIP_TYPES.includes(input.relationshipType)) {
+    return "Select a supported canonical ontology relationship type.";
+  }
+  if (input.evidenceUrl.trim() && !isValidEvidenceUrl(input.evidenceUrl)) {
+    return "URL must start with http:// or https:// and be a valid web address.";
+  }
+  return null;
+}
+
+export function validateRelationshipRejectInput(reviewNote: string): string | null {
+  if (!reviewNote.trim()) {
+    return "A rejection reason is required before rejecting this candidate relationship.";
+  }
+  return null;
 }
 
 export function CandidateRefineModal({
@@ -262,7 +293,7 @@ function CandidateRefineModalContent({
   const handleUrlChange = (value: string) => {
     setEvidenceUrl(value);
     const clean = value.trim();
-    if (clean && !isValidUrl(clean)) {
+    if (clean && !isValidEvidenceUrl(clean)) {
       setUrlError("URL must start with http:// or https:// and be a valid web address.");
     } else {
       setUrlError(null);
@@ -272,15 +303,18 @@ function CandidateRefineModalContent({
 
   const handleSubmitApproval = async () => {
     if (isSubmitting) return;
-    if (isSelfReferential) {
-      setSubmitError({
-        message: "Source skill and target skill must be different canonical skills.",
-        requiresRelogin: false,
-      });
-      return;
-    }
-    if (evidenceUrl.trim() && !isValidUrl(evidenceUrl)) {
-      setUrlError("URL must start with http:// or https:// and be a valid web address.");
+    const validationErr = validateRelationshipApprovalInput({
+      sourceSkillId,
+      targetSkillId,
+      relationshipType,
+      evidenceUrl,
+    });
+    if (validationErr) {
+      if (evidenceUrl.trim() && !isValidEvidenceUrl(evidenceUrl)) {
+        setUrlError(validationErr);
+      } else {
+        setSubmitError({ message: validationErr, requiresRelogin: false });
+      }
       return;
     }
 
@@ -315,6 +349,11 @@ function CandidateRefineModalContent({
 
   const handleSubmitRejection = async () => {
     if (isSubmitting) return;
+    const rejectErr = validateRelationshipRejectInput(reviewNote);
+    if (rejectErr) {
+      setSubmitError({ message: rejectErr, requiresRelogin: false });
+      return;
+    }
     setIsSubmitting(true);
     setSubmitError(null);
 

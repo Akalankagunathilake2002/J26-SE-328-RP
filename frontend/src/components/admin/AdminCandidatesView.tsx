@@ -7,10 +7,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Eye,
-  FileText,
   RotateCcw,
-  ShieldCheck,
-  XCircle,
 } from "lucide-react";
 
 import {
@@ -33,11 +30,11 @@ import {
   Pagination,
   SelectFilter,
   StatusBadge,
+  buttonClasses,
   type DataTableColumn,
 } from "@/components/admin/ui";
 import { AsyncSkillCombobox } from "@/components/admin/knowledge/AsyncSkillCombobox";
 import {
-  CandidateRefineModal,
   formatRelationshipType,
   getRelationshipBadgeColor,
   resolveRelationshipTypeTone,
@@ -152,8 +149,6 @@ export function AdminCandidatesView({
   });
 
   const [inspectCandidate, setInspectCandidate] = useState<CandidateRelationshipItem | null>(null);
-  const [activeCandidate, setActiveCandidate] = useState<CandidateRelationshipItem | null>(null);
-  const [modalMode, setModalMode] = useState<"REFINE_AND_VERIFY" | "REJECT">("REFINE_AND_VERIFY");
   const [notification, setNotification] = useState<{
     type: "success" | "error";
     message: string;
@@ -168,9 +163,8 @@ export function AdminCandidatesView({
   }, [skillNames]);
 
   const skillsMap = useMemo(() => new Map(Object.entries(skillNames)), [skillNames]);
-  const sourcesMap = useMemo(() => new Map(sources.map((s) => [s.source_id, s])), [sources]);
 
-  // Lazy-load knowledge sources if not provided by SSR.
+  // Lazy-load knowledge sources so the detail drawer can display source attribution.
   useEffect(() => {
     if (initialSources.length > 0) return;
     let active = true;
@@ -312,7 +306,7 @@ export function AdminCandidatesView({
     setPage(1);
   };
 
-  const handleModalSuccess = (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => {
+  const handleDrawerSuccess = (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => {
     const srcName = skillNames[updated.source_skill_id] || updated.source_skill_id;
     const tgtName = skillNames[updated.target_skill_id] || updated.target_skill_id;
 
@@ -348,11 +342,13 @@ export function AdminCandidatesView({
   const renderSkillCell = (skillId: string) => {
     const name = skillNames[skillId];
     return (
-      <div className="min-w-[140px] max-w-[210px]">
+      <div className="min-w-[125px] max-w-[185px]">
         <p className="truncate font-semibold text-[#141413]" title={name || skillId}>
           {name || skillId}
         </p>
-        <p className="mt-0.5 font-mono text-[11px] text-[#6b6979]">{skillId}</p>
+        <p className="mt-0.5 truncate font-mono text-[11px] text-[#6b6979]" title={skillId}>
+          {skillId}
+        </p>
       </div>
     );
   };
@@ -361,19 +357,21 @@ export function AdminCandidatesView({
     {
       key: "source",
       header: "Source Skill",
+      cellClassName: "max-w-[195px]",
       render: (cand) => renderSkillCell(cand.source_skill_id),
     },
     {
       key: "relationship",
       header: "Proposed Relationship",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <div className="space-y-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             <StatusBadge
               tone={resolveRelationshipTypeTone(cand.proposed_relationship_type)}
               label={formatRelationshipType(cand.proposed_relationship_type)}
             />
-            <ArrowRight className="size-3.5 text-[#8c8899]" aria-hidden="true" />
+            <ArrowRight className="size-3.5 shrink-0 text-[#8c8899]" aria-hidden="true" />
           </div>
           {cand.confidence_score !== null && (
             <p className="text-[11px] text-[#6b6979]">
@@ -386,38 +384,13 @@ export function AdminCandidatesView({
     {
       key: "target",
       header: "Target Skill",
+      cellClassName: "max-w-[195px]",
       render: (cand) => renderSkillCell(cand.target_skill_id),
-    },
-    {
-      key: "evidence",
-      header: "Evidence & Source",
-      render: (cand) => {
-        const src = cand.source_id ? sourcesMap.get(cand.source_id) : undefined;
-        return (
-          <div className="min-w-[140px] max-w-[220px] space-y-1">
-            {cand.evidence_description ? (
-              <p
-                className="line-clamp-2 text-xs text-[#4a4752]"
-                title={cand.evidence_description}
-              >
-                {cand.evidence_description}
-              </p>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] italic text-[#8c8899]">
-                <FileText className="size-3" aria-hidden="true" />
-                No evidence excerpt
-              </span>
-            )}
-            <p className="font-mono text-[10px] text-[#6b6979] truncate">
-              {src ? `${src.source_code}` : cand.source_id || "No source"}
-            </p>
-          </div>
-        );
-      },
     },
     {
       key: "submitted",
       header: "Created",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <span className="whitespace-nowrap text-xs text-[#4a4752]">
           {formatShortDate(cand.created_at)}
@@ -427,11 +400,15 @@ export function AdminCandidatesView({
     {
       key: "status",
       header: "Status",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <div className="space-y-1">
           <StatusBadge status={cand.review_status} dot />
           {cand.canonical_relationship_id && (
-            <p className="font-mono text-[10px] text-[#6b6979] truncate max-w-[120px]">
+            <p
+              className="max-w-[125px] truncate font-mono text-[10px] text-[#6b6979]"
+              title={cand.canonical_relationship_id}
+            >
               {cand.canonical_relationship_id}
             </p>
           )}
@@ -440,51 +417,22 @@ export function AdminCandidatesView({
     },
     {
       key: "actions",
-      header: "Actions",
+      header: "Action",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
-        <div
-          className="flex flex-wrap items-center justify-end gap-1.5"
-          onClick={(e) => e.stopPropagation()}
+        <Button
+          type="button"
+          variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
+          size="sm"
+          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
+          onClick={(e) => {
+            e.stopPropagation();
+            setInspectCandidate(cand);
+          }}
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setInspectCandidate(cand)}
-          >
-            <Eye className="size-3.5" aria-hidden="true" />
-            Inspect
-          </Button>
-          {cand.review_status === "PENDING" && (
-            <>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setActiveCandidate(cand);
-                  setModalMode("REFINE_AND_VERIFY");
-                }}
-              >
-                <ShieldCheck className="size-3.5" aria-hidden="true" />
-                Refine &amp; Verify
-              </Button>
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                onClick={() => {
-                  setActiveCandidate(cand);
-                  setModalMode("REJECT");
-                }}
-              >
-                <XCircle className="size-3.5" aria-hidden="true" />
-                Reject
-              </Button>
-            </>
-          )}
-        </div>
+          {cand.review_status === "PENDING" ? "Review" : "Inspect"}
+        </Button>
       ),
     },
   ];
@@ -497,15 +445,19 @@ export function AdminCandidatesView({
           { label: "Candidate Reviews" },
           { label: "Candidate Relationships" },
         ]}
-        title="Refine & Verify Candidate Relationships"
+        title={
+          <>
+            Candidate <em className="text-[#5b3df5]">Relationship Review</em>
+          </>
+        }
         description="Inspect supporting evidence, adjust relationship direction and ontology type, and publish verified relationships to SSKS."
         actions={
           <>
             <Link
               href="/admin/candidates/entities"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs font-medium text-[#141413] transition-colors hover:bg-[#faf8f5]"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
             >
-              Entity Reviews
+              <span>Entity Reviews</span>
               <ArrowRight className="size-3.5 text-[#6b6979]" aria-hidden="true" />
             </Link>
             <Button
@@ -514,8 +466,13 @@ export function AdminCandidatesView({
               size="sm"
               onClick={() => void loadCandidates()}
               disabled={isLoading}
+              leftIcon={
+                <RotateCcw
+                  className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              }
             >
-              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
               Refresh Queue
             </Button>
           </>
@@ -693,33 +650,14 @@ export function AdminCandidatesView({
         }
       />
 
-      {/* Evidence & Audit Inspection Drawer */}
+      {/* Unified Evidence, Refinement & Review Drawer */}
       <CandidateRelationshipDetailDrawer
         candidate={inspectCandidate}
         skillsMap={skillsMap}
         sources={sources}
-        onClose={() => setInspectCandidate(null)}
-        onOpenRefine={(cand) => {
-          setInspectCandidate(null);
-          setActiveCandidate(cand);
-          setModalMode("REFINE_AND_VERIFY");
-        }}
-        onOpenReject={(cand) => {
-          setInspectCandidate(null);
-          setActiveCandidate(cand);
-          setModalMode("REJECT");
-        }}
-      />
-
-      {/* Refine & Verify / Reject Modal */}
-      <CandidateRefineModal
-        isOpen={Boolean(activeCandidate)}
-        candidate={activeCandidate}
-        initialMode={modalMode}
-        skillsMap={skillsMap}
         reviewerId={reviewerId}
-        onClose={() => setActiveCandidate(null)}
-        onSuccess={handleModalSuccess}
+        onClose={() => setInspectCandidate(null)}
+        onSuccess={handleDrawerSuccess}
       />
     </div>
   );

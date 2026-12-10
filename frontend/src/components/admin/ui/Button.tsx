@@ -40,7 +40,7 @@ export function Button({
       ) : (
         leftIcon && <span className="inline-flex shrink-0 items-center">{leftIcon}</span>
       )}
-      <span>{children}</span>
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">{children}</span>
       {!loading && rightIcon && (
         <span className="inline-flex shrink-0 items-center">{rightIcon}</span>
       )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, Eye, RotateCcw } from "lucide-react";
 
@@ -26,6 +26,7 @@ import {
   SearchInput,
   SelectFilter,
   StatusBadge,
+  buttonClasses,
   type DataTableColumn,
 } from "@/components/admin/ui";
 import {
@@ -109,8 +110,7 @@ export function CandidateEntityReviewView({
   const skipInitialFetchRef = useRef<boolean>(hasSeedData && !initialError);
   const requestSeqRef = useRef(0);
 
-  const domainMap = useMemo(() => new Map(domains.map((d) => [d.domain_id, d.name])), [domains]);
-
+  // Domain display lives inside CandidateEntityDetailPanel via domains prop rather than a queue column.
   // Debounce search text before hitting the SSKS filter query endpoint.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -345,51 +345,28 @@ export function CandidateEntityReviewView({
     {
       key: "entity_type",
       header: "Type",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <StatusBadge tone={cand.entity_type === "SKILL" ? "violet" : "blue"} label={cand.entity_type} />
       ),
     },
     {
-      key: "domains",
-      header: "Proposed Domains",
-      render: (cand) => {
-        const domainIds =
-          cand.proposed_domain_ids && cand.proposed_domain_ids.length > 0
-            ? cand.proposed_domain_ids
-            : cand.proposed_domain_id
-              ? [cand.proposed_domain_id]
-              : [];
-        if (domainIds.length === 0) {
-          return <span className="text-xs text-[#8c8899]">—</span>;
-        }
-        return (
-          <div className="flex max-w-[190px] flex-wrap gap-1">
-            {domainIds.map((did) => (
-              <span
-                key={did}
-                className="rounded-md border border-[#e4dfd5] bg-[#faf8f5] px-1.5 py-0.5 text-[11px] font-medium text-[#4a4752]"
-              >
-                {domainMap.get(did) || did}
-              </span>
-            ))}
-          </div>
-        );
-      },
-    },
-    {
       key: "source",
       header: "Source & Provenance",
+      cellClassName: "max-w-[175px]",
       render: (cand) => (
-        <div className="min-w-[110px]">
+        <div className="min-w-[110px] max-w-[165px]">
           <div className="flex items-center gap-1.5">
-            <span className="font-medium text-[#141413]">{cand.source_component || "—"}</span>
-            <span className="inline-flex min-w-5 items-center justify-center rounded-full border border-[#e4dfd5] bg-[#faf8f5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4a4752]">
+            <span className="truncate font-medium text-[#141413]">
+              {cand.source_component || "—"}
+            </span>
+            <span className="inline-flex shrink-0 min-w-5 items-center justify-center rounded-full border border-[#e4dfd5] bg-[#faf8f5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4a4752]">
               {cand.submission_count}
             </span>
           </div>
           {cand.source_reference && (
             <span
-              className="mt-0.5 block max-w-[140px] truncate font-mono text-[11px] text-[#6b6979]"
+              className="mt-0.5 block max-w-[155px] truncate font-mono text-[11px] text-[#6b6979]"
               title={cand.source_reference}
             >
               {cand.source_reference}
@@ -401,6 +378,7 @@ export function CandidateEntityReviewView({
     {
       key: "submitted_at",
       header: "Submitted",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <span className="whitespace-nowrap text-xs text-[#4a4752]">
           {formatShortDate(cand.created_at)}
@@ -410,8 +388,9 @@ export function CandidateEntityReviewView({
     {
       key: "status",
       header: "Status & Resolution",
+      cellClassName: "max-w-[190px]",
       render: (cand) => (
-        <div className="space-y-1">
+        <div className="min-w-[125px] max-w-[180px] space-y-1">
           <StatusBadge
             status={cand.review_status}
             label={formatReviewStatusLabel(cand.review_status)}
@@ -419,11 +398,14 @@ export function CandidateEntityReviewView({
           />
           {cand.resolution_outcome && (
             <div>
-              <p className="text-[11px] font-medium text-[#141413]">
+              <p className="truncate text-[11px] font-medium text-[#141413]">
                 {formatResolutionOutcomeLabel(cand.resolution_outcome)}
               </p>
               {(cand.canonical_id || cand.matched_entity_id) && (
-                <p className="font-mono text-[10px] text-[#6b6979]">
+                <p
+                  className="truncate font-mono text-[10px] text-[#6b6979]"
+                  title={`${cand.canonical_id || cand.matched_entity_id}${cand.canonical_preferred_name ? ` · ${cand.canonical_preferred_name}` : ""}`}
+                >
                   {cand.canonical_id || cand.matched_entity_id}
                   {cand.canonical_preferred_name ? ` · ${cand.canonical_preferred_name}` : ""}
                 </p>
@@ -437,17 +419,18 @@ export function CandidateEntityReviewView({
       key: "actions",
       header: "Action",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (cand) => (
         <Button
           type="button"
           variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
           size="sm"
+          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
           onClick={(e) => {
             e.stopPropagation();
             setSelectedCandidate(cand);
           }}
         >
-          <Eye className="size-3.5" aria-hidden="true" />
           {cand.review_status === "PENDING" ? "Review" : "Inspect"}
         </Button>
       ),
@@ -462,15 +445,19 @@ export function CandidateEntityReviewView({
           { label: "Candidate Reviews" },
           { label: "Candidate Entities" },
         ]}
-        title="Candidate Entity Review"
+        title={
+          <>
+            Candidate <em className="text-[#5b3df5]">Entity Review</em>
+          </>
+        }
         description="Curate unknown skill and role proposals from C01, C02, and admin staff. Only canonical IDs produced after admin approval enter taxonomy normalization."
         actions={
           <>
             <Link
               href="/admin/candidates"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs font-medium text-[#141413] transition-colors hover:bg-[#faf8f5]"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
             >
-              Relationship Reviews
+              <span>Relationship Reviews</span>
               <ArrowRight className="size-3.5 text-[#6b6979]" aria-hidden="true" />
             </Link>
             <Button
@@ -479,8 +466,13 @@ export function CandidateEntityReviewView({
               size="sm"
               onClick={() => void loadCandidates()}
               disabled={isLoading}
+              leftIcon={
+                <RotateCcw
+                  className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              }
             >
-              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
               Refresh Queue
             </Button>
           </>

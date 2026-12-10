@@ -126,10 +126,17 @@ export function RolesManagementView({
     {
       key: "preferred_name",
       header: "Role",
+      widthClassName: "w-[220px]",
+      cellClassName: "max-w-[220px]",
       render: (role) => (
-        <div className="min-w-[180px] max-w-md">
-          <p className="font-semibold text-[#141413]">{role.preferred_name}</p>
-          <p className="mt-0.5 truncate text-xs text-[#6b6979]">
+        <div className="min-w-0 max-w-[210px]">
+          <p className="truncate font-semibold text-[#141413]" title={role.preferred_name}>
+            {role.preferred_name}
+          </p>
+          <p
+            className="mt-0.5 truncate text-xs text-[#6b6979]"
+            title={role.description?.trim() || "No description recorded"}
+          >
             {role.description?.trim() || "No description recorded"}
           </p>
         </div>
@@ -138,8 +145,11 @@ export function RolesManagementView({
     {
       key: "role_id",
       header: "Role ID",
+      widthClassName: "w-[132px]",
+      headerClassName: "whitespace-nowrap",
+      cellClassName: "whitespace-nowrap",
       render: (role) => (
-        <span className="inline-flex rounded-md border border-[#e4dfd5] bg-[#faf8f5] px-2 py-0.5 font-mono text-xs font-semibold text-[#4a4752]">
+        <span className="inline-flex shrink-0 whitespace-nowrap rounded-md border border-[#e4dfd5] bg-[#faf8f5] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#4a4752]">
           {role.role_id}
         </span>
       ),
@@ -147,19 +157,22 @@ export function RolesManagementView({
     {
       key: "domain",
       header: "Domain",
+      cellClassName: "max-w-[180px]",
       render: (role) => {
         const domain = role.domain_id ? domainsMap.get(role.domain_id) : undefined;
         if (domain) {
           return (
-            <div className="text-xs">
-              <p className="font-semibold text-[#1d1b24]">{domain.name}</p>
-              <p className="mt-0.5 font-mono text-[#6b6979]">{domain.code}</p>
+            <div className="min-w-0 max-w-[170px] text-xs">
+              <p className="truncate font-semibold text-[#1d1b24]" title={domain.name}>
+                {domain.name}
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[#6b6979]">{domain.code}</p>
             </div>
           );
         }
         if (role.domain_id) {
           return (
-            <span className="font-mono text-xs font-medium text-[#4a4752]">
+            <span className="whitespace-nowrap font-mono text-xs font-medium text-[#4a4752]">
               {role.domain_id}
             </span>
           );
@@ -170,22 +183,25 @@ export function RolesManagementView({
     {
       key: "status",
       header: "Status",
+      cellClassName: "whitespace-nowrap",
       render: (role) => <StatusBadge status={role.status} dot />,
     },
     {
       key: "actions",
       header: "Actions",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (role) => {
-        const isRetired = role.status.toUpperCase() === "RETIRED";
+        const isRetired = (role.status ?? "").toUpperCase() === "RETIRED";
         return (
           <div
-            className="inline-flex items-center justify-end gap-1.5"
+            className="inline-flex shrink-0 items-center justify-end gap-1 whitespace-nowrap"
             onClick={(e) => e.stopPropagation()}
           >
             <Button
               variant="ghost"
               size="sm"
+              className="px-2.5"
               aria-label={`View details for ${role.preferred_name}`}
               onClick={() => {
                 setDrawerEditMode(false);
@@ -198,6 +214,7 @@ export function RolesManagementView({
             <Button
               variant="secondary"
               size="sm"
+              className="px-2.5"
               aria-label={`Edit ${role.preferred_name}`}
               onClick={() => {
                 setDrawerEditMode(true);
@@ -210,6 +227,7 @@ export function RolesManagementView({
             <Button
               variant="dangerOutline"
               size="sm"
+              className="px-2.5"
               disabled={isRetired}
               aria-label={`Retire ${role.preferred_name}`}
               title={isRetired ? "Role is already retired" : "Retire role"}
@@ -231,11 +249,7 @@ export function RolesManagementView({
     <div className="space-y-6">
       <PageHeader
         eyebrow="Shared Knowledge"
-        title={
-          <>
-            Canonical <em className="text-[#5b3df5]">Roles</em>
-          </>
-        }
+        title="Roles"
         description="Browse, filter, inspect, edit, and safely retire canonical SSKS career roles with single-domain governance."
         breadcrumbs={[
           { label: "Control Centre", href: "/admin" },

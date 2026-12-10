@@ -398,8 +398,9 @@ test("CandidateEntityReviewView renders domain labels, pending indicator, loadin
       initialSources: SAMPLE_SOURCES,
     }),
   );
-  assert.match(htmlPopulated, /Candidate Entity Review/);
-  assert.match(htmlPopulated, /Information Technology/);
+  assert.match(htmlPopulated, /<h1[^>]*font-editorial[^>]*text-\[#141413\][^>]*>Candidate <em class="text-\[#5b3df5\]">Entity Review<\/em><\/h1>/);
+  assert.doesNotMatch(htmlPopulated, /<p[^>]*text-\[#5b3df5\][^>]*>Candidate Reviews<\/p>/);
+  assert.doesNotMatch(htmlPopulated, /Proposed Domains/);
   assert.match(htmlPopulated, /GraphRAG/);
   assert.match(htmlPopulated, /14/);
   assert.match(htmlPopulated, /Showing 1.*of 14 candidate entities/);
@@ -430,12 +431,15 @@ test("AdminCandidatesView, CandidateRelationshipDetailDrawer, and CandidateRefin
       initialSources: SAMPLE_SOURCES,
     }),
   );
-  assert.match(listHtml, /Refine &amp; Verify Candidate Relationships/);
+  assert.match(listHtml, /<h1[^>]*font-editorial[^>]*text-\[#141413\][^>]*>Candidate <em class="text-\[#5b3df5\]">Relationship Review<\/em><\/h1>/);
+  assert.doesNotMatch(listHtml, /<p[^>]*text-\[#5b3df5\][^>]*>Candidate Reviews<\/p>/);
   assert.match(listHtml, /Python/);
   assert.match(listHtml, /FastAPI/);
   assert.match(listHtml, /Prerequisite Of/);
   assert.match(listHtml, /Confidence: 92%/);
-  assert.match(listHtml, /Inspect/);
+  assert.doesNotMatch(listHtml, /Evidence &amp; Source/);
+  assert.match(listHtml, />Review</);
+  assert.doesNotMatch(listHtml, /Refine &amp; Verify/);
   assert.match(listHtml, /Showing 1.*of 5 candidate relationships/);
 
   const emptyHtml = ReactDOMServer.renderToStaticMarkup(
@@ -459,15 +463,17 @@ test("AdminCandidatesView, CandidateRelationshipDetailDrawer, and CandidateRefin
       skillsMap,
       sources: SAMPLE_SOURCES,
       onClose: () => {},
-      onOpenRefine: () => {},
-      onOpenReject: () => {},
+      onSuccess: () => {},
     }),
   );
   assert.match(drawerPendingHtml, /Proposed Relationship Statement/);
   assert.match(drawerPendingHtml, /Python fundamentals appear prior to FastAPI coursework/);
   assert.match(drawerPendingHtml, /https:\/\/fastapi\.tiangolo\.com\//);
   assert.match(drawerPendingHtml, /ESCO \(European Skills Taxonomy\)/);
-  assert.match(drawerPendingHtml, /Refine &amp; Verify/);
+  assert.match(drawerPendingHtml, /Refinement &amp; Review Decision/);
+  assert.match(drawerPendingHtml, /Swap Direction/);
+  assert.match(drawerPendingHtml, /Approve &amp; Publish/);
+  assert.match(drawerPendingHtml, />Reject</);
 
   const drawerResolvedHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.CandidateRelationshipDetailDrawer, {
@@ -481,13 +487,12 @@ test("AdminCandidatesView, CandidateRelationshipDetailDrawer, and CandidateRefin
       skillsMap,
       sources: SAMPLE_SOURCES,
       onClose: () => {},
-      onOpenRefine: () => {},
-      onOpenReject: () => {},
+      onSuccess: () => {},
     }),
   );
   assert.match(drawerResolvedHtml, /REL-000123/);
   assert.match(drawerResolvedHtml, /Confirmed sequencing/);
-  assert.doesNotMatch(drawerResolvedHtml, /Refine &amp; Verify/);
+  assert.doesNotMatch(drawerResolvedHtml, /Approve &amp; Publish/);
 
   const rejectModalHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.CandidateRefineModal, {
