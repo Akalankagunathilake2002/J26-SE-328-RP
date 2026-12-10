@@ -99,6 +99,18 @@ function compileModules() {
      };`,
   );
   writeStub(
+    "lib/readinessServer.js",
+    `module.exports = {
+       fetchServerReadinessHealth: async () => ({ status: "healthy", service: "readiness-engine" }),
+       fetchServerReadinessIndustryProfiles: async () => [],
+       fetchServerReadinessIndustryProfileById: async () => null,
+       fetchServerReadinessAnalyses: async () => ({ items: [], total: 0, limit: 10, offset: 0 }),
+       fetchServerReadinessAnalysisById: async () => null,
+       fetchServerReadinessAnalysisReport: async () => null,
+       fetchServerCandidateDiscoveryRuns: async () => [],
+     };`,
+  );
+  writeStub(
     "lib/jobs.js",
     `module.exports = {
        jobsJson: async () => globalThis.__TEST_COMPANIES__ ? globalThis.__TEST_COMPANIES__() : [],
@@ -110,7 +122,9 @@ function compileModules() {
     "lib/ssksApi.ts",
     "lib/readinessSyncProxy.ts",
     "lib/readinessApi.ts",
+    "lib/readinessAdminApi.ts",
     "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
     "components/admin/ui/Button.tsx",
     "components/admin/ui/StatusBadge.tsx",
     "components/admin/ui/PageHeader.tsx",
@@ -118,6 +132,7 @@ function compileModules() {
     "components/admin/ui/LoadingState.tsx",
     "components/admin/ui/EmptyState.tsx",
     "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
     "components/admin/ui/Pagination.tsx",
     "components/admin/ui/SearchFilterBar.tsx",
     "components/admin/ui/DataTable.tsx",
@@ -144,6 +159,14 @@ function compileModules() {
     "components/admin/AdminHeader.tsx",
     "components/admin/AdminShell.tsx",
     "components/admin/IndustryProfileSyncCard.tsx",
+    "components/admin/readiness/ReadinessOverviewView.tsx",
+    "components/admin/readiness/ReadinessProfileDetailDrawer.tsx",
+    "components/admin/readiness/ReadinessProfilesView.tsx",
+    "components/admin/readiness/ReadinessSyncView.tsx",
+    "components/admin/readiness/ReadinessAnalysisDetailDrawer.tsx",
+    "components/admin/readiness/ReadinessAnalysesView.tsx",
+    "components/admin/readiness/ReadinessDiscoveryView.tsx",
+    "components/admin/readiness/index.ts",
     "components/admin/AdminStageShell.tsx",
     "app/admin/layout.tsx",
     "app/admin/page.tsx",
@@ -482,4 +505,31 @@ test("AdminLayout handles backend count failures gracefully and Stage 1 pages en
     assert.equal(html.includes("shadow-[4px_4px_0px_#0d0d0d]"), false);
   }
   assert.equal(globalThis.__TEST_ADMIN_GUARD_CALLS__.length >= 10, true);
+});
+
+test("buttonClasses and DEFAULT_ADMIN_PAGE_SIZE live in server-safe modules without use client directives", async () => {
+  const buttonStylesSrc = fs.readFileSync(path.join(SRC_DIR, "components/admin/ui/buttonStyles.ts"), "utf8");
+  const paginationUtilsSrc = fs.readFileSync(path.join(SRC_DIR, "components/admin/ui/paginationUtils.ts"), "utf8");
+  const indexSrc = fs.readFileSync(path.join(SRC_DIR, "components/admin/ui/index.ts"), "utf8");
+  const buttonSrc = fs.readFileSync(path.join(SRC_DIR, "components/admin/ui/Button.tsx"), "utf8");
+  const paginationSrc = fs.readFileSync(path.join(SRC_DIR, "components/admin/ui/Pagination.tsx"), "utf8");
+
+  assert.doesNotMatch(buttonStylesSrc, /["']use client["']/);
+  assert.doesNotMatch(paginationUtilsSrc, /["']use client["']/);
+  assert.doesNotMatch(indexSrc, /["']use client["']/);
+  assert.match(buttonSrc, /^["']use client["']/);
+  assert.match(paginationSrc, /^["']use client["']/);
+
+  const { buttonClasses } = mods.ui;
+  const primaryMd = buttonClasses({ variant: "primary", size: "md", className: "custom-cta" });
+  assert.match(primaryMd, /bg-\[#5b3df5\]/);
+  assert.match(primaryMd, /min-h-10/);
+  assert.match(primaryMd, /custom-cta/);
+  assert.match(primaryMd, /disabled:pointer-events-none/);
+
+  // Verify /admin dashboard renders Candidate Queue link using server-safe buttonClasses
+  const dashboardEl = await mods.AdminDashboardPage();
+  const dashboardHtml = ReactDOMServer.renderToStaticMarkup(dashboardEl);
+  assert.match(dashboardHtml, /Open Candidate Queue/);
+  assert.match(dashboardHtml, /bg-\[#5b3df5\]/);
 });

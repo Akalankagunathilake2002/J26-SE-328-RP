@@ -51,6 +51,7 @@ function compileModules() {
   const filesToCompile = [
     "lib/ssksApi.ts",
     "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
     "components/admin/ui/Button.tsx",
     "components/admin/ui/StatusBadge.tsx",
     "components/admin/ui/PageHeader.tsx",
@@ -58,6 +59,7 @@ function compileModules() {
     "components/admin/ui/LoadingState.tsx",
     "components/admin/ui/EmptyState.tsx",
     "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
     "components/admin/ui/Pagination.tsx",
     "components/admin/ui/SearchFilterBar.tsx",
     "components/admin/ui/DataTable.tsx",

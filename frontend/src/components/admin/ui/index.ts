@@ -1,5 +1,6 @@
 export { ADMIN_TOKENS } from "./tokens";
-export { Button, buttonClasses, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
+export { buttonClasses, type ButtonSize, type ButtonVariant } from "./buttonStyles";
+export { Button, type ButtonProps } from "./Button";
 export { StatusBadge, resolveStatusTone, type StatusBadgeProps, type StatusTone } from "./StatusBadge";
 export { PageHeader, type BreadcrumbItem, type PageHeaderProps } from "./PageHeader";
 export { SectionHeader, type SectionHeaderProps } from "./SectionHeader";
@@ -7,13 +8,12 @@ export { LoadingState, type LoadingStateProps } from "./LoadingState";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { ErrorState, type ErrorStateProps } from "./ErrorState";
 export {
-  Pagination,
-  computePaginationMeta,
   DEFAULT_ADMIN_PAGE_SIZE,
+  computePaginationMeta,
   type PaginationInput,
   type PaginationMeta,
-  type PaginationProps,
-} from "./Pagination";
+} from "./paginationUtils";
+export { Pagination, type PaginationProps } from "./Pagination";
 export {
   SearchInput,
   SelectFilter,

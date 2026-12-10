@@ -1,5 +1,9 @@
 import { requireAdmin } from "@/lib/auth";
-import { AdminStageShell } from "@/components/admin/AdminStageShell";
+import type { IndustryProfileItem } from "@/lib/readinessApi";
+import { fetchServerReadinessIndustryProfiles } from "@/lib/readinessServer";
+import type { DomainItem } from "@/lib/ssksApi";
+import { fetchServerSsksDomains } from "@/lib/ssksServer";
+import { ReadinessProfilesView } from "@/components/admin/readiness";
 
 export const metadata = {
   title: "Role Profiles — Readiness Engine — Skillaro Admin",
@@ -9,19 +13,33 @@ export const metadata = {
 export default async function AdminReadinessProfilesPage() {
   await requireAdmin("/admin/readiness/profiles");
 
+  let initialProfiles: IndustryProfileItem[] | undefined;
+  let initialDomains: DomainItem[] = [];
+  let initialError: string | null = null;
+
+  const [profRes, domRes] = await Promise.allSettled([
+    fetchServerReadinessIndustryProfiles({ status: "PUBLISHED", latest_only: true }),
+    fetchServerSsksDomains(),
+  ]);
+
+  if (profRes.status === "fulfilled") {
+    initialProfiles = profRes.value;
+  } else {
+    initialError =
+      profRes.reason instanceof Error
+        ? profRes.reason.message
+        : "Failed to load C03 industry role profiles.";
+  }
+
+  if (domRes.status === "fulfilled") {
+    initialDomains = domRes.value;
+  }
+
   return (
-    <AdminStageShell
-      section="Readiness Engine"
-      title="Role Profiles"
-      description="Inspect published industry role profiles, career levels, domain classifications, and immutable snapshot version history."
-      breadcrumbs={[
-        { label: "Control Centre", href: "/admin" },
-        { label: "Readiness Engine", href: "/admin/readiness" },
-        { label: "Role Profiles" },
-      ]}
-      stageNote="The Role Profiles catalogue and version history inspector are scaffolded in Stage 1 and will be connected to C03 endpoints in the Readiness Engine stage."
-      primaryHref="/admin"
-      primaryLabel="Back to Control Centre"
+    <ReadinessProfilesView
+      initialProfiles={initialProfiles}
+      initialDomains={initialDomains}
+      initialError={initialError}
     />
   );
 }
