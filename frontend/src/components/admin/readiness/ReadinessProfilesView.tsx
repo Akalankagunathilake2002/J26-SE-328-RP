@@ -202,54 +202,74 @@ export function ReadinessProfilesView({
     {
       key: "role",
       header: "Role Profile",
-      render: (item) => (
-        <div className="min-w-[180px] max-w-[260px]">
-          <p className="font-semibold text-[#141413] break-words">{item.role_name}</p>
-          <p className="mt-0.5 font-mono text-[11px] text-[#6b6979] truncate">
-            {item.role_id || item.source_profile_id || item.industry_profile_id}
-          </p>
-        </div>
-      ),
+      widthClassName: "w-[230px]",
+      cellClassName: "max-w-[230px]",
+      render: (item) => {
+        const refId = item.role_id || item.source_profile_id || item.industry_profile_id;
+        return (
+          <div className="min-w-0 max-w-[220px]">
+            <p className="truncate font-semibold text-[#141413]" title={item.role_name}>
+              {item.role_name}
+            </p>
+            <div className="mt-0.5 flex items-center gap-1.5">
+              <span
+                className="truncate font-mono text-[11px] text-[#6b6979]"
+                title={refId}
+              >
+                {refId}
+              </span>
+              <span className="inline-flex shrink-0 rounded border border-[#ddd2ff] bg-[#f7f5ff] px-1.5 py-0.2 text-[10px] font-semibold uppercase text-[#4a2fd0]">
+                {item.profile_type || "ROLE"}
+              </span>
+            </div>
+          </div>
+        );
+      },
     },
     {
-      key: "type_level",
-      header: "Type & Career Level",
-      render: (item) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge tone="violet" label={item.profile_type || "ROLE"} />
-          <StatusBadge tone="neutral" label={item.career_level || "Unspecified"} />
-        </div>
-      ),
-    },
-    {
-      key: "domain",
-      header: "Domain",
-      render: (item) => (
-        <span className="text-xs text-[#4a4752]">
-          {item.domain_name ||
-            (item.domain_id ? domainMap.get(item.domain_id) : undefined) ||
-            item.domain ||
-            item.domain_id ||
-            "—"}
-        </span>
-      ),
+      key: "domain_level",
+      header: "Domain & Level",
+      cellClassName: "max-w-[180px]",
+      render: (item) => {
+        const domainLabel =
+          item.domain_name ||
+          (item.domain_id ? domainMap.get(item.domain_id) : undefined) ||
+          item.domain ||
+          item.domain_id ||
+          "—";
+        return (
+          <div className="min-w-0 max-w-[170px] text-xs">
+            <p className="truncate font-medium text-[#141413]" title={domainLabel}>
+              {domainLabel}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-[#6b6979]">
+              {item.career_level || "Level unspecified"}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "version",
-      header: "Version",
+      header: "Version & Published",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
-        <span className="font-mono text-xs font-medium text-[#141413]">
-          {item.profile_version || "—"}
-        </span>
+        <div className="text-xs">
+          <p className="font-mono font-semibold text-[#141413]">
+            {item.profile_version ? `v${item.profile_version}` : "—"}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#6b6979]">{formatDate(item.published_at)}</p>
+        </div>
       ),
     },
     {
       key: "eligibility",
-      header: "Status & Readiness Eligibility",
+      header: "Status & Eligibility",
+      cellClassName: "whitespace-nowrap",
       render: (item) => {
         const eligible = (item.profile_status ?? "").toUpperCase() === "PUBLISHED";
         return (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <StatusBadge status={item.profile_status || "UNKNOWN"} dot />
             <StatusBadge
               tone={eligible ? "success" : "warning"}
@@ -260,29 +280,21 @@ export function ReadinessProfilesView({
       },
     },
     {
-      key: "published",
-      header: "Published",
-      render: (item) => (
-        <span className="whitespace-nowrap text-xs text-[#4a4752]">
-          {formatDate(item.published_at)}
-        </span>
-      ),
-    },
-    {
       key: "actions",
       header: "Action",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
         <Button
           type="button"
           variant="secondary"
           size="sm"
+          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
           onClick={(e) => {
             e.stopPropagation();
             setSelectedProfile(item);
           }}
         >
-          <Eye className="size-3.5" aria-hidden="true" />
           Inspect
         </Button>
       ),
@@ -292,12 +304,17 @@ export function ReadinessProfilesView({
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Readiness Engine"
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine", href: "/admin/readiness" },
           { label: "Role Profiles" },
         ]}
-        title="Industry Role Profile Catalogue"
+        title={
+          <>
+            Industry Role Profile <em className="text-[#5b3df5]">Catalogue</em>
+          </>
+        }
         description="Read-only catalogue of C03-synchronised industry role and vacancy snapshots filtered against live C01 publication eligibility."
         actions={
           <>
@@ -314,8 +331,13 @@ export function ReadinessProfilesView({
               size="sm"
               onClick={() => void loadProfiles()}
               disabled={isLoading}
+              leftIcon={
+                <RotateCcw
+                  className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              }
             >
-              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
               Refresh
             </Button>
           </>

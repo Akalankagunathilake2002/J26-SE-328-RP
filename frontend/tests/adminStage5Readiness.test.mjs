@@ -369,11 +369,12 @@ test("ReadinessOverviewView renders real counts, unavailable fallbacks, and read
       recentDiscoveryRuns: [SAMPLE_DISCOVERY],
     }),
   );
-  assert.match(populatedHtml, /Readiness Engine Overview/);
+  assert.match(populatedHtml, /Readiness Engine <em class="text-\[#5b3df5\]">Overview<\/em>/);
   assert.match(populatedHtml, /HEALTHY/);
   assert.match(populatedHtml, /47/);
   assert.match(populatedHtml, /74\.5%/);
   assert.match(populatedHtml, /Not persisted in C03/);
+  assert.match(populatedHtml, /Open Sync Console/);
   assert.match(populatedHtml, /Path A — Proficiency Alignment/);
   assert.match(populatedHtml, /Path B — NULL-Proficiency Coverage Mode/);
   assert.match(populatedHtml, /never alters deterministic scoring/i);
@@ -412,7 +413,7 @@ test("ReadinessProfilesView & Drawer handle eligibility, NULL-proficiency limita
       initialDomains: [{ domain_id: "DOM-IT", name: "Information Technology", code: "IT", status: "ACTIVE" }],
     }),
   );
-  assert.match(html, /Industry Role Profile Catalogue/);
+  assert.match(html, /Industry Role Profile <em class="text-\[#5b3df5\]">Catalogue<\/em>/);
   assert.match(html, /Software Engineer/);
   assert.match(html, /Eligible/);
   assert.match(html, /Ineligible/);
@@ -436,9 +437,10 @@ test("ReadinessSyncView renders manual sync trigger and non-fabricated history n
       initialEligibleCount: 9,
     }),
   );
-  assert.match(html, /Manual Profile Synchronisation/);
+  assert.match(html, /Manual Profile <em class="text-\[#5b3df5\]">Synchronisation<\/em>/);
   assert.match(html, /Sync Published Profiles/);
   assert.match(html, /9 Eligible Published Profile\(s\)/);
+  assert.match(html, /No synchronisation run has been triggered in this browser session yet/);
   assert.match(html, /Synchronisation History Not Persisted in Backend/);
 });
 
@@ -462,7 +464,7 @@ test("ReadinessAnalysesView & DiscoveryView render read-only history, NULL score
       },
     }),
   );
-  assert.match(analysesHtml, /Readiness Analysis History/);
+  assert.match(analysesHtml, /Readiness Analysis <em class="text-\[#5b3df5\]">History<\/em>/);
   assert.match(analysesHtml, /74\.5%/);
   assert.match(analysesHtml, /Not calculated/);
   assert.match(analysesHtml, /Showing 1.*of 2 analyses/);
@@ -481,7 +483,8 @@ test("ReadinessAnalysesView & DiscoveryView render read-only history, NULL score
       recentAnalyses: [SAMPLE_ANALYSIS],
     }),
   );
-  assert.match(discoveryHtml, /Candidate Discovery Inspection/);
+  assert.match(discoveryHtml, /Candidate Discovery <em class="text-\[#5b3df5\]">Inspection<\/em>/);
+  assert.match(discoveryHtml, /Sampled Runs/);
   assert.match(discoveryHtml, /Proposals Only · Zero Readiness Credit/);
   assert.match(discoveryHtml, /sentence-transformers\/all-MiniLM-L6-v2/);
   assert.match(discoveryHtml, /HTTP_403 calling POST \/ssks\/candidates\/relationships/);

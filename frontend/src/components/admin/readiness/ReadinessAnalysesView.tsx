@@ -182,27 +182,36 @@ export function ReadinessAnalysesView({
     {
       key: "role",
       header: "Target Role & Analysis",
-      render: (item) => (
-        <div className="min-w-[170px] max-w-[240px]">
-          <p className="font-semibold text-[#141413] break-words">
-            {item.role_name || item.roleName || item.role_id}
-          </p>
-          <p className="mt-0.5 font-mono text-[10px] text-[#6b6979] truncate">
-            {item.role_id} · {item.analysis_id}
-          </p>
-        </div>
-      ),
+      widthClassName: "w-[225px]",
+      cellClassName: "max-w-[225px]",
+      render: (item) => {
+        const title = item.role_name || item.roleName || item.role_id;
+        return (
+          <div className="min-w-0 max-w-[215px]">
+            <p className="truncate font-semibold text-[#141413]" title={title}>
+              {title}
+            </p>
+            <p
+              className="mt-0.5 truncate font-mono text-[10px] text-[#6b6979]"
+              title={`${item.role_id} · ${item.analysis_id}`}
+            >
+              {item.role_id} · {item.analysis_id}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "student",
-      header: "Student & Profile Snapshot",
+      header: "Student & Snapshot",
+      cellClassName: "max-w-[175px]",
       render: (item) => (
-        <div className="min-w-[140px] max-w-[190px]">
-          <p className="font-mono text-[11px] text-[#141413] truncate" title={item.user_id}>
+        <div className="min-w-0 max-w-[165px]">
+          <p className="truncate font-mono text-[11px] text-[#141413]" title={item.user_id}>
             User: {item.user_id}
           </p>
           <p
-            className="font-mono text-[10px] text-[#6b6979] truncate"
+            className="truncate font-mono text-[10px] text-[#6b6979]"
             title={item.user_skill_profile_id}
           >
             Profile: {item.user_skill_profile_id}
@@ -213,6 +222,7 @@ export function ReadinessAnalysesView({
     {
       key: "score",
       header: "Readiness Score",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
         <div>
           <p className="font-semibold text-[#141413] tabular-nums">
@@ -229,6 +239,7 @@ export function ReadinessAnalysesView({
     {
       key: "versions",
       header: "Method & Config",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
         <div className="space-y-0.5 text-[11px]">
           <p className="font-medium text-[#141413]">{item.matching_method}</p>
@@ -240,33 +251,31 @@ export function ReadinessAnalysesView({
     },
     {
       key: "status",
-      header: "Status",
-      render: (item) => <StatusBadge status={item.status} dot />,
-    },
-    {
-      key: "started",
-      header: "Started",
+      header: "Status & Started",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
-        <span className="whitespace-nowrap text-xs text-[#4a4752]">
-          {formatDateTime(item.started_at)}
-        </span>
+        <div className="space-y-1">
+          <StatusBadge status={item.status} dot />
+          <p className="text-[11px] text-[#5a5663]">{formatDateTime(item.started_at)}</p>
+        </div>
       ),
     },
     {
       key: "actions",
       header: "Action",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
         <Button
           type="button"
           variant="secondary"
           size="sm"
+          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
           onClick={(e) => {
             e.stopPropagation();
             setSelectedAnalysis(item);
           }}
         >
-          <Eye className="size-3.5" aria-hidden="true" />
           Inspect
         </Button>
       ),
@@ -276,12 +285,17 @@ export function ReadinessAnalysesView({
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Readiness Engine"
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine", href: "/admin/readiness" },
           { label: "Analysis History" },
         ]}
-        title="Readiness Analysis History"
+        title={
+          <>
+            Readiness Analysis <em className="text-[#5b3df5]">History</em>
+          </>
+        }
         description="Read-only historical execution log of C03 student readiness evaluations, pinned snapshot versions, and deterministic scoring outputs."
         actions={
           <Button
@@ -290,8 +304,13 @@ export function ReadinessAnalysesView({
             size="sm"
             onClick={() => void loadAnalyses()}
             disabled={isLoading}
+            leftIcon={
+              <RotateCcw
+                className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+            }
           >
-            <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
             Refresh
           </Button>
         }

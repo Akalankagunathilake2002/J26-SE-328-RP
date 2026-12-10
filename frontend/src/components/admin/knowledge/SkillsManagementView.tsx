@@ -250,7 +250,11 @@ export function SkillsManagementView({
     <div className="space-y-6">
       <PageHeader
         eyebrow="Shared Knowledge"
-        title="Skills"
+        title={
+          <>
+            Canonical <em className="text-[#5b3df5]">Skills</em>
+          </>
+        }
         description="Browse, filter, inspect, edit, and safely retire canonical SSKS skills with server-side pagination."
         breadcrumbs={[
           { label: "Control Centre", href: "/admin" },

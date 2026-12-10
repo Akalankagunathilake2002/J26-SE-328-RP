@@ -69,12 +69,17 @@ export function ReadinessOverviewView({
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Readiness Engine"
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine" },
           { label: "Overview" },
         ]}
-        title="Readiness Engine Overview"
+        title={
+          <>
+            Readiness Engine <em className="text-[#5b3df5]">Overview</em>
+          </>
+        }
         description="Operational status, synchronised profile counts, recent assessment runs, and deterministic scoring configuration for the C03 Career Readiness Engine."
         actions={
           <>
@@ -96,71 +101,107 @@ export function ReadinessOverviewView({
         }
       />
 
-      {/* Live Backend KPI Cards */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-[18px] border border-[#e4dfd5] bg-white p-4 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#6b6979]">Service Health</span>
-            <Activity className="size-4 text-[#5b3df5]" aria-hidden="true" />
+      {/* Primary Live C03 Operational KPIs */}
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="flex flex-col justify-between rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#6b6979]">C03 Service Health</span>
+              <div className="grid size-8 place-items-center rounded-xl border border-[#e4dfd5] bg-[#faf8f5] text-[#5b3df5]">
+                <Activity className="size-4" aria-hidden="true" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-center gap-2">
+              {health ? (
+                <StatusBadge
+                  tone={isHealthy ? "success" : "warning"}
+                  label={health.status.toUpperCase()}
+                  dot
+                />
+              ) : (
+                <StatusBadge tone="danger" label="Unavailable" dot />
+              )}
+            </div>
           </div>
-          <div className="mt-2.5 flex items-center gap-2">
-            {health ? (
-              <StatusBadge
-                tone={isHealthy ? "success" : "warning"}
-                label={health.status.toUpperCase()}
-                dot
-              />
-            ) : (
-              <StatusBadge tone="danger" label="Unavailable" dot />
-            )}
-          </div>
-          <p className="mt-2 text-xs text-[#6b6979]">
+          <p className="mt-3 border-t border-[#efebe3] pt-2.5 text-xs text-[#6b6979]">
             {healthError ? healthError : `Service: ${health?.service ?? "readiness-engine"}`}
           </p>
         </div>
 
-        <div className="rounded-[18px] border border-[#e4dfd5] bg-white p-4 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#6b6979]">Eligible Published Profiles</span>
-            <Layers className="size-4 text-[#5b3df5]" aria-hidden="true" />
+        <div className="flex flex-col justify-between rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#6b6979]">Eligible Published Profiles</span>
+              <div className="grid size-8 place-items-center rounded-xl border border-[#e4dfd5] bg-[#faf8f5] text-[#5b3df5]">
+                <Layers className="size-4" aria-hidden="true" />
+              </div>
+            </div>
+            <p className="mt-2.5 font-editorial text-3xl font-semibold text-[#141413] tabular-nums">
+              {eligibleLatestCount !== null ? eligibleLatestCount : "Unavailable"}
+            </p>
           </div>
-          <p className="mt-2 font-editorial text-3xl font-semibold text-[#141413] tabular-nums">
-            {eligibleLatestCount !== null ? eligibleLatestCount : "Unavailable"}
-          </p>
-          <p className="mt-1.5 text-xs text-[#6b6979]">
-            {profilesError
-              ? profilesError
-              : publishedVersionsCount !== null
-                ? `${publishedVersionsCount} total published snapshot version(s)`
-                : "Latest published C01-synced role & vacancy targets"}
-          </p>
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#efebe3] pt-2.5 text-xs text-[#6b6979]">
+            <span className="truncate">
+              {profilesError
+                ? profilesError
+                : publishedVersionsCount !== null
+                  ? `${publishedVersionsCount} total published snapshot version(s)`
+                  : "Latest published C01-synced targets"}
+            </span>
+            <Link
+              href="/admin/readiness/profiles"
+              className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#5b3df5] hover:text-[#4527d4]"
+            >
+              Browse
+              <ArrowRight className="size-3" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
 
-        <div className="rounded-[18px] border border-[#e4dfd5] bg-white p-4 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#6b6979]">Recorded Readiness Analyses</span>
-            <Database className="size-4 text-[#5b3df5]" aria-hidden="true" />
+        <div className="flex flex-col justify-between rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#6b6979]">Recorded Readiness Analyses</span>
+              <div className="grid size-8 place-items-center rounded-xl border border-[#e4dfd5] bg-[#faf8f5] text-[#5b3df5]">
+                <Database className="size-4" aria-hidden="true" />
+              </div>
+            </div>
+            <p className="mt-2.5 font-editorial text-3xl font-semibold text-[#141413] tabular-nums">
+              {totalAnalysesCount !== null ? totalAnalysesCount : "Unavailable"}
+            </p>
           </div>
-          <p className="mt-2 font-editorial text-3xl font-semibold text-[#141413] tabular-nums">
-            {totalAnalysesCount !== null ? totalAnalysesCount : "Unavailable"}
-          </p>
-          <p className="mt-1.5 text-xs text-[#6b6979]">
-            {analysesError ? analysesError : "Persisted runs across readiness.analyses"}
-          </p>
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#efebe3] pt-2.5 text-xs text-[#6b6979]">
+            <span className="truncate">
+              {analysesError ? analysesError : "Persisted runs across readiness.analyses"}
+            </span>
+            <Link
+              href="/admin/readiness/analyses"
+              className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#5b3df5] hover:text-[#4527d4]"
+            >
+              History
+              <ArrowRight className="size-3" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
+      </section>
 
-        <div className="rounded-[18px] border border-[#e4dfd5] bg-white p-4 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#6b6979]">Synchronisation History</span>
-            <RefreshCw className="size-4 text-[#8c8899]" aria-hidden="true" />
-          </div>
-          <div className="mt-2.5">
-            <StatusBadge tone="neutral" label="Not persisted in C03" />
-          </div>
-          <p className="mt-2 text-xs text-[#6b6979]">
-            C03 returns transient run summaries on manual sync; historical run logs are not stored in DB.
-          </p>
+      {/* Secondary Sync Persistence Transparency Strip */}
+      <section className="flex flex-col gap-2 rounded-[16px] border border-[#e4dfd5] bg-[#faf8f5] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#4a4752]">
+          <RefreshCw className="size-3.5 shrink-0 text-[#6b6979]" aria-hidden="true" />
+          <span className="font-semibold text-[#141413]">Synchronisation History</span>
+          <StatusBadge tone="neutral" label="Not persisted in C03" />
+          <span>
+            C03 returns immediate run summaries on manual sync; historical sync logs are not stored in DB.
+          </span>
         </div>
+        <Link
+          href="/admin/readiness/sync"
+          className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#5b3df5] hover:text-[#4527d4]"
+        >
+          Open Sync Console
+          <ArrowRight className="size-3" aria-hidden="true" />
+        </Link>
       </section>
 
       {/* Recent Analyses & Candidate Discovery Activity */}
@@ -200,11 +241,16 @@ export function ReadinessOverviewView({
                 <tbody className="divide-y divide-[#efebe3]">
                   {recentAnalyses.map((item) => (
                     <tr key={item.analysis_id} className="hover:bg-[#faf8f5]/70">
-                      <td className="px-3.5 py-2.5">
-                        <p className="font-semibold text-[#141413]">
+                      <td className="max-w-[240px] px-3.5 py-2.5">
+                        <p
+                          className="truncate font-semibold text-[#141413]"
+                          title={item.role_name || item.roleName || item.role_id}
+                        >
                           {item.role_name || item.roleName || item.role_id}
                         </p>
-                        <p className="font-mono text-[10px] text-[#6b6979]">{item.analysis_id}</p>
+                        <p className="truncate font-mono text-[10px] text-[#6b6979]" title={item.analysis_id}>
+                          {item.analysis_id}
+                        </p>
                       </td>
                       <td className="px-3 py-2.5">
                         <StatusBadge status={item.status} dot />

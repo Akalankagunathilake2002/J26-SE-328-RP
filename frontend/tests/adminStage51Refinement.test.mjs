@@ -196,7 +196,7 @@ test("Shared Knowledge overview renders dashboard statistics, management cards, 
   const el = await mods.AdminKnowledgePage();
   const html = ReactDOMServer.renderToStaticMarkup(el);
 
-  assert.match(html, /Shared Knowledge/);
+  assert.match(html, /Shared <em class="text-\[#5b3df5\]">Knowledge<\/em>/);
   assert.match(html, /Knowledge Base Overview/);
   assert.match(html, /Knowledge Management Modules/);
   assert.match(html, /Domains/);
@@ -210,7 +210,7 @@ test("Shared Knowledge overview renders dashboard statistics, management cards, 
   assert.doesNotMatch(html, /role="tablist"/);
 });
 
-test("Skills and Roles pages remove 'Canonical' from headings and enforce nowrap IDs & compact truncated columns", () => {
+test("Skills and Roles pages render Canonical Skills and Canonical Roles headings with nowrap IDs & compact truncated columns", () => {
   const skillsHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.SkillsManagementView, {
       initialPage: {
@@ -233,8 +233,7 @@ test("Skills and Roles pages remove 'Canonical' from headings and enforce nowrap
       initialSources: [],
     }),
   );
-  assert.match(skillsHtml, /<h1[^>]*>Skills<\/h1>/);
-  assert.doesNotMatch(skillsHtml, /Canonical Skills<\/h1>/);
+  assert.match(skillsHtml, /<h1[^>]*font-editorial[^>]*text-\[#141413\][^>]*>Canonical <em class="text-\[#5b3df5\]">Skills<\/em><\/h1>/);
   assert.match(skillsHtml, /whitespace-nowrap[^>]*>SK-000001/);
   assert.match(skillsHtml, /truncate font-semibold/);
 
@@ -259,8 +258,7 @@ test("Skills and Roles pages remove 'Canonical' from headings and enforce nowrap
       initialSources: [],
     }),
   );
-  assert.match(rolesHtml, /<h1[^>]*>Roles<\/h1>/);
-  assert.doesNotMatch(rolesHtml, /Canonical Roles<\/h1>/);
+  assert.match(rolesHtml, /<h1[^>]*font-editorial[^>]*text-\[#141413\][^>]*>Canonical <em class="text-\[#5b3df5\]">Roles<\/em><\/h1>/);
   assert.match(rolesHtml, /whitespace-nowrap[^>]*>RL-000001/);
   assert.match(rolesHtml, /Details/);
   assert.match(rolesHtml, /Edit/);

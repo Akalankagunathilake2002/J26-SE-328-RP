@@ -264,7 +264,11 @@ export function SharedKnowledgeView({ initialMetrics }: SharedKnowledgeViewProps
     <div className="space-y-7">
       <PageHeader
         eyebrow="Shared Knowledge"
-        title="Shared Knowledge"
+        title={
+          <>
+            Shared <em className="text-[#5b3df5]">Knowledge</em>
+          </>
+        }
         description="Central taxonomy and semantic knowledge management workspace governing Skillaro's domains, canonical skills, career roles, and verified graph relationships."
         breadcrumbs={[
           { label: "Control Centre", href: "/admin" },

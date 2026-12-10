@@ -249,7 +249,11 @@ export function RolesManagementView({
     <div className="space-y-6">
       <PageHeader
         eyebrow="Shared Knowledge"
-        title="Roles"
+        title={
+          <>
+            Canonical <em className="text-[#5b3df5]">Roles</em>
+          </>
+        }
         description="Browse, filter, inspect, edit, and safely retire canonical SSKS career roles with single-domain governance."
         breadcrumbs={[
           { label: "Control Centre", href: "/admin" },

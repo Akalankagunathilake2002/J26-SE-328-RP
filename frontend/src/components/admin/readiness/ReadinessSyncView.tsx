@@ -99,10 +99,16 @@ export function ReadinessSyncView({
     {
       key: "profile",
       header: "Source Profile",
+      cellClassName: "max-w-[240px]",
       render: (item) => (
-        <div className="min-w-[180px] max-w-[260px]">
-          <p className="font-semibold text-[#141413] break-words">{item.primary_observed_title}</p>
-          <p className="mt-0.5 font-mono text-[11px] text-[#6b6979] truncate">
+        <div className="min-w-0 max-w-[230px]">
+          <p className="truncate font-semibold text-[#141413]" title={item.primary_observed_title}>
+            {item.primary_observed_title}
+          </p>
+          <p
+            className="mt-0.5 truncate font-mono text-[11px] text-[#6b6979]"
+            title={item.role_id || item.vacancy_id || item.source_profile_id}
+          >
             {item.role_id || item.vacancy_id || item.source_profile_id}
           </p>
         </div>
@@ -111,18 +117,20 @@ export function ReadinessSyncView({
     {
       key: "type_version",
       header: "Type & Version",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <StatusBadge tone="violet" label={item.profile_type} />
-          <span className="font-mono text-xs text-[#4a4752]">{item.profile_version}</span>
+          <span className="font-mono text-xs text-[#4a4752]">v{item.profile_version}</span>
         </div>
       ),
     },
     {
       key: "status",
       header: "Upstream State",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <StatusBadge status={item.profile_status} dot />
           <StatusBadge status={item.mapping_status} />
         </div>
@@ -131,6 +139,7 @@ export function ReadinessSyncView({
     {
       key: "outcome",
       header: "Sync Outcome",
+      cellClassName: "max-w-[230px]",
       render: (item) => (
         <div className="space-y-1">
           <StatusBadge
@@ -145,13 +154,18 @@ export function ReadinessSyncView({
             }
             label={item.outcome}
           />
-          {item.reason && <p className="text-[11px] text-[#5a5663]">{item.reason}</p>}
+          {item.reason && (
+            <p className="truncate text-[11px] text-[#5a5663]" title={item.reason}>
+              {item.reason}
+            </p>
+          )}
         </div>
       ),
     },
     {
       key: "snapshot",
       header: "C03 Snapshot ID",
+      cellClassName: "whitespace-nowrap",
       render: (item) => (
         <span className="font-mono text-[11px] text-[#4a4752]">
           {item.snapshot_id || "—"}
@@ -163,25 +177,30 @@ export function ReadinessSyncView({
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Readiness Engine"
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine", href: "/admin/readiness" },
           { label: "Synchronisation" },
         ]}
-        title="Manual Profile Synchronisation"
+        title={
+          <>
+            Manual Profile <em className="text-[#5b3df5]">Synchronisation</em>
+          </>
+        }
         description="Explicitly ingest currently published eligible C01 industry profiles into immutable C03 snapshots without mutating upstream data or historical runs."
         actions={
           <Link
             href="/admin/readiness/profiles"
             className={buttonClasses({ variant: "secondary", size: "sm" })}
           >
-            Inspect Role Catalogue
+            <span>Inspect Role Catalogue</span>
           </Link>
         }
       />
 
       {/* Availability & Explicit Trigger Card */}
-      <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] sm:p-6 space-y-5">
+      <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] sm:p-6 space-y-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -244,9 +263,19 @@ export function ReadinessSyncView({
           />
         )}
 
-        {/* Latest Run Result Summary */}
-        {summary && (
-          <div className="space-y-4 border-t border-[#efebe3] pt-5">
+        {!summary && !errorInfo && (
+          <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] px-4 py-3 text-xs text-[#5a5663]">
+            No synchronisation run has been triggered in this browser session yet. Click{" "}
+            <strong className="font-semibold text-[#141413]">Sync Published Profiles</strong> and
+            confirm in the dialog to inspect per-profile outcomes.
+          </div>
+        )}
+      </section>
+
+      {/* Latest Run Result Summary & Top-Level Per-Profile Outcome Table */}
+      {summary && (
+        <div className="space-y-4">
+          <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cce4d8] bg-[#f4fbf7] px-4 py-3">
               <div className="flex items-center gap-2 text-xs font-medium text-[#1f6246]">
                 <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
@@ -262,7 +291,7 @@ export function ReadinessSyncView({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 { label: "Newly Discovered", value: summary.newly_discovered_count },
                 { label: "Created Snapshots", value: summary.created_snapshots_count },
@@ -274,7 +303,7 @@ export function ReadinessSyncView({
               ].map((stat) => (
                 <div
                   key={stat.label}
-                  className="rounded-xl border border-[#efebe3] bg-[#faf8f5] px-3 py-2.5"
+                  className="rounded-xl border border-[#efebe3] bg-[#faf8f5] px-3.5 py-2.5"
                 >
                   <span className="text-[11px] font-medium text-[#6b6979] block">{stat.label}</span>
                   <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
@@ -283,47 +312,47 @@ export function ReadinessSyncView({
                 </div>
               ))}
             </div>
+          </section>
 
-            <DataTable
-              columns={outcomeColumns}
-              rows={pageItems}
-              getRowKey={(item) => `${item.source_profile_id}-${item.profile_version}-${item.outcome}`}
-              emptyTitle="No sync item outcomes match this filter"
-              emptyDescription="Adjust the outcome filter to view all processed profiles from this run."
-              toolbar={
-                <FilterBar
-                  hasActiveFilters={Boolean(outcomeFilter)}
-                  onReset={() => {
-                    setOutcomeFilter("");
+          <DataTable
+            columns={outcomeColumns}
+            rows={pageItems}
+            getRowKey={(item) => `${item.source_profile_id}-${item.profile_version}-${item.outcome}`}
+            emptyTitle="No sync item outcomes match this filter"
+            emptyDescription="Adjust the outcome filter to view all processed profiles from this run."
+            toolbar={
+              <FilterBar
+                hasActiveFilters={Boolean(outcomeFilter)}
+                onReset={() => {
+                  setOutcomeFilter("");
+                  setPage(1);
+                }}
+              >
+                <SelectFilter
+                  value={outcomeFilter}
+                  onChange={(val) => {
+                    setOutcomeFilter(val);
                     setPage(1);
                   }}
-                >
-                  <SelectFilter
-                    value={outcomeFilter}
-                    onChange={(val) => {
-                      setOutcomeFilter(val);
-                      setPage(1);
-                    }}
-                    options={OUTCOME_FILTER_OPTIONS}
-                    ariaLabel="Filter sync outcomes"
-                  />
-                </FilterBar>
-              }
-              footer={
-                <Pagination
-                  page={page}
-                  pageSize={DEFAULT_ADMIN_PAGE_SIZE}
-                  totalCount={filteredItems.length}
-                  itemCount={pageItems.length}
-                  hasNextPage={hasNextPage}
-                  itemLabel="processed profiles"
-                  onPageChange={setPage}
+                  options={OUTCOME_FILTER_OPTIONS}
+                  ariaLabel="Filter sync outcomes"
                 />
-              }
-            />
-          </div>
-        )}
-      </section>
+              </FilterBar>
+            }
+            footer={
+              <Pagination
+                page={page}
+                pageSize={DEFAULT_ADMIN_PAGE_SIZE}
+                totalCount={filteredItems.length}
+                itemCount={pageItems.length}
+                hasNextPage={hasNextPage}
+                itemLabel="processed profiles"
+                onPageChange={setPage}
+              />
+            }
+          />
+        </div>
+      )}
 
       {/* Transparent Backend Limitation Notice for Sync History */}
       <section className="rounded-[18px] border border-[#e4dfd5] bg-[#faf8f5] p-5 space-y-2 text-xs text-[#4a4752]">

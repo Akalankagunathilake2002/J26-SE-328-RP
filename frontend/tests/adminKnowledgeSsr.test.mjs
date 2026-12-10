@@ -335,7 +335,7 @@ test("SharedKnowledgeView renders overview metrics, zero counts cleanly, and man
       },
     }),
   );
-  assert.match(populatedHtml, /Shared Knowledge/);
+  assert.match(populatedHtml, /Shared <em class="text-\[#5b3df5\]">Knowledge<\/em>/);
   assert.match(populatedHtml, /Manage Domains/);
   assert.match(populatedHtml, /Manage Skills/);
   assert.match(populatedHtml, /Manage Roles/);

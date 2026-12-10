@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowRight, Eye, Info, RotateCcw, Search, Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, Info, RotateCcw, Search, Sparkles, X } from "lucide-react";
 
 import type { AnalysisHistoryItem, CandidateDiscoveryRun } from "@/lib/readinessApi";
 import {
@@ -158,6 +158,28 @@ export function ReadinessDiscoveryView({
     setPage(1);
   };
 
+  const totalSubmittedCount = useMemo(
+    () => runs.reduce((acc, run) => acc + (run.candidates_submitted_count ?? 0), 0),
+    [runs],
+  );
+  const completedCount = useMemo(
+    () => runs.filter((r) => r.status === "COMPLETED").length,
+    [runs],
+  );
+  const failedCount = useMemo(
+    () => runs.filter((r) => r.status === "FAILED").length,
+    [runs],
+  );
+
+  useEffect(() => {
+    if (!selectedRun) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setSelectedRun(null);
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedRun]);
+
   const columns: DataTableColumn<DiscoveryRunWithContext>[] = [
     {
       key: "analysis",
@@ -229,12 +251,12 @@ export function ReadinessDiscoveryView({
           type="button"
           variant="secondary"
           size="sm"
+          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
           onClick={(e) => {
             e.stopPropagation();
             setSelectedRun(run);
           }}
         >
-          <Eye className="size-3.5" aria-hidden="true" />
           Inspect
         </Button>
       ),
@@ -244,12 +266,17 @@ export function ReadinessDiscoveryView({
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Readiness Engine"
         breadcrumbs={[
           { label: "Admin", href: "/admin" },
           { label: "Readiness Engine", href: "/admin/readiness" },
           { label: "Candidate Discovery" },
         ]}
-        title="Candidate Discovery Inspection"
+        title={
+          <>
+            Candidate Discovery <em className="text-[#5b3df5]">Inspection</em>
+          </>
+        }
         description="Read-only audit visibility into asynchronous C03 embedding discovery runs triggered from completed readiness analyses."
         actions={
           <>
@@ -266,8 +293,13 @@ export function ReadinessDiscoveryView({
               size="sm"
               onClick={() => void loadRecentDiscoveryRuns()}
               disabled={isLoading}
+              leftIcon={
+                <RotateCcw
+                  className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              }
             >
-              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
               Refresh
             </Button>
           </>
@@ -289,6 +321,34 @@ export function ReadinessDiscoveryView({
         <p className="text-[#4a4752]">
           <strong>API Limitation:</strong> C03 provides per-analysis discovery run logs (<code className="font-mono text-[11px]">GET /readiness/analyses/&#123;analysis_id&#125;/candidate-discovery</code>) without a global runs endpoint or C03-persisted skill-pair payloads. Below lists discovery runs gathered from the latest 10 analyses or any specific analysis UUID entered.
         </p>
+      </section>
+
+      {/* Sampled Run Summary Strip */}
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-[16px] border border-[#e4dfd5] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+          <span className="text-[11px] font-medium text-[#6b6979] block">Sampled Runs</span>
+          <span className="mt-1 font-editorial text-2xl font-semibold text-[#141413] tabular-nums">
+            {runs.length}
+          </span>
+        </div>
+        <div className="rounded-[16px] border border-[#bfe8cb] bg-[#f4fbf7] px-4 py-3">
+          <span className="text-[11px] font-medium text-[#14592f] block">Completed</span>
+          <span className="mt-1 font-editorial text-2xl font-semibold text-[#14592f] tabular-nums">
+            {completedCount}
+          </span>
+        </div>
+        <div className="rounded-[16px] border border-[#efc2c2] bg-[#fff8f8] px-4 py-3">
+          <span className="text-[11px] font-medium text-[#842a2a] block">Failed</span>
+          <span className="mt-1 font-editorial text-2xl font-semibold text-[#842a2a] tabular-nums">
+            {failedCount}
+          </span>
+        </div>
+        <div className="rounded-[16px] border border-[#e4dfd5] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+          <span className="text-[11px] font-medium text-[#6b6979] block">Candidates Submitted</span>
+          <span className="mt-1 font-editorial text-2xl font-semibold text-[#141413] tabular-nums">
+            {totalSubmittedCount}
+          </span>
+        </div>
       </section>
 
       {errorInfo && (
@@ -385,87 +445,109 @@ export function ReadinessDiscoveryView({
         }
       />
 
-      {/* Run Detail Modal / Drawer */}
+      {/* Right-Side Discovery Run Inspection Drawer */}
       {selectedRun && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141413]/45 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex justify-end bg-[#141413]/45 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
+          aria-label={`Discovery run details for ${selectedRun.role_name || selectedRun.role_id || selectedRun.id}`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedRun(null);
           }}
         >
-          <div className="w-full max-w-xl rounded-2xl border border-[#e4dfd5] bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-[#efebe3] pb-3">
-              <div>
-                <div className="flex items-center gap-2">
+          <div className="flex h-full w-full max-w-xl flex-col border-l border-[#e4dfd5] bg-[#faf8f5] shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[#e4dfd5] bg-white px-5 py-4 sm:px-6">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={selectedRun.status} dot />
-                  <StatusBadge tone="neutral" label="Discovery Execution Run" />
+                  <StatusBadge tone="violet" label="Proposals Only · Zero Credit" />
                 </div>
-                <h3 className="mt-1.5 font-editorial text-lg font-semibold text-[#141413]">
+                <h3 className="font-editorial text-xl font-semibold text-[#141413] break-words">
                   {selectedRun.role_name || selectedRun.role_id || "Discovery Run Details"}
                 </h3>
-                <p className="font-mono text-[11px] text-[#6b6979]">{selectedRun.id}</p>
+                <p className="font-mono text-[11px] text-[#6b6979] break-all">{selectedRun.id}</p>
               </div>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedRun(null)}>
-                Close
-              </Button>
+              <button
+                type="button"
+                onClick={() => setSelectedRun(null)}
+                aria-label="Close discovery run details"
+                className="grid size-9 shrink-0 place-items-center rounded-full text-[#6b6979] transition-colors hover:bg-[#f4f2ee] hover:text-[#141413] cursor-pointer"
+              >
+                <X className="size-4.5" />
+              </button>
             </div>
 
-            <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-              <div>
-                <dt className="font-medium text-[#6b6979]">Analysis ID</dt>
-                <dd className="mt-0.5 font-mono text-[11px] text-[#141413] break-all">
-                  {selectedRun.analysis_id}
-                </dd>
-              </div>
-              <div>
-                <dt className="font-medium text-[#6b6979]">Embedding Model</dt>
-                <dd className="mt-0.5 font-mono text-[11px] text-[#141413]">
-                  {selectedRun.embedding_model}
-                </dd>
-              </div>
-              <div>
-                <dt className="font-medium text-[#6b6979]">Similarity Threshold</dt>
-                <dd className="mt-0.5 font-semibold text-[#141413]">
-                  {Number(selectedRun.similarity_threshold).toFixed(4)}
-                </dd>
-              </div>
-              <div>
-                <dt className="font-medium text-[#6b6979]">Candidates Submitted</dt>
-                <dd className="mt-0.5 font-semibold text-[#141413]">
-                  {selectedRun.candidates_submitted_count} (cap: {selectedRun.max_submissions ?? "—"})
-                </dd>
-              </div>
-              <div>
-                <dt className="font-medium text-[#6b6979]">Started At</dt>
-                <dd className="mt-0.5 text-[#141413]">{formatDateTime(selectedRun.started_at)}</dd>
-              </div>
-              <div>
-                <dt className="font-medium text-[#6b6979]">Completed At</dt>
-                <dd className="mt-0.5 text-[#141413]">{formatDateTime(selectedRun.completed_at)}</dd>
-              </div>
-            </dl>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 sm:px-6">
+              <section className="rounded-xl border border-[#e4dfd5] bg-white p-4">
+                <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <dt className="font-medium text-[#6b6979]">Analysis ID</dt>
+                    <dd className="mt-0.5 font-mono text-[11px] text-[#141413] break-all">
+                      {selectedRun.analysis_id}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Embedding Model</dt>
+                    <dd className="mt-0.5 font-mono text-[11px] text-[#141413] break-all">
+                      {selectedRun.embedding_model}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Similarity Threshold</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413]">
+                      {Number(selectedRun.similarity_threshold).toFixed(4)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Candidates Submitted</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413]">
+                      {selectedRun.candidates_submitted_count} (cap: {selectedRun.max_submissions ?? "—"})
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Run Status</dt>
+                    <dd className="mt-0.5">
+                      <StatusBadge status={selectedRun.status} dot />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Started At</dt>
+                    <dd className="mt-0.5 text-[#141413]">{formatDateTime(selectedRun.started_at)}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Completed At</dt>
+                    <dd className="mt-0.5 text-[#141413]">{formatDateTime(selectedRun.completed_at)}</dd>
+                  </div>
+                </dl>
+              </section>
 
-            {selectedRun.error_summary && (
-              <div className="rounded-xl border border-[#f3c5ca] bg-[#fff5f6] p-3 text-xs text-[#8f2631] space-y-1">
-                <p className="inline-flex items-center gap-1.5 font-semibold">
-                  <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
-                  Recorded Error Summary
-                </p>
-                <p className="font-mono text-[11px] break-words">{selectedRun.error_summary}</p>
-              </div>
-            )}
+              {selectedRun.error_summary && (
+                <div className="rounded-xl border border-[#f3c5ca] bg-[#fff5f6] p-4 text-xs text-[#8f2631] space-y-1">
+                  <p className="inline-flex items-center gap-1.5 font-semibold">
+                    <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+                    Recorded Error Summary
+                  </p>
+                  <p className="font-mono text-[11px] break-words">{selectedRun.error_summary}</p>
+                </div>
+              )}
 
-            <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3 text-xs text-[#5a5663] flex items-start gap-2">
-              <Info className="size-4 shrink-0 text-[#5b3df5] mt-0.5" aria-hidden="true" />
-              <span>
-                Per-pair source/target skills and cosine scores submitted to SSKS are governed in{" "}
-                <Link href="/admin/candidates" className="font-semibold text-[#5b3df5] underline">
-                  Candidate Relationships
-                </Link>{" "}
-                after C03 service authentication (Phase 9) delivers them to SSKS.
-              </span>
+              <div className="rounded-xl border border-[#ddd2ff] bg-[#f8f6ff] p-4 text-xs text-[#4a4752] flex items-start gap-2">
+                <Info className="size-4 shrink-0 text-[#5b3df5] mt-0.5" aria-hidden="true" />
+                <span>
+                  Per-pair source/target skills and cosine scores submitted to SSKS are governed in{" "}
+                  <Link href="/admin/candidates" className="font-semibold text-[#5b3df5] underline">
+                    Candidate Relationships
+                  </Link>{" "}
+                  after C03 service authentication (Phase 9) delivers them to SSKS. Discovered relationships are proposals only and never contribute readiness credit.
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end border-t border-[#e4dfd5] bg-white px-5 py-3.5 sm:px-6">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setSelectedRun(null)}>
+                Close
+              </Button>
             </div>
           </div>
         </div>
