@@ -220,3 +220,43 @@ export async function fetchServerSsksRolesPage(params?: {
     hasNextPage: rows.length > pageSize,
   };
 }
+
+// Fetches one server-side paginated slice of canonical relationships during SSR without loading the full graph.
+export async function fetchServerSsksRelationshipsPage(params?: {
+  limit?: number;
+  offset?: number;
+  source_skill_id?: string;
+  target_skill_id?: string;
+  relationship_type?: string;
+  verification_status?: string;
+  search?: string;
+}): Promise<PaginatedListResult<SkillRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.verification_status) searchParams.set("verification_status", params.verification_status);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const path = `/ssks/relationships?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches a single canonical skill during SSR for targeted relationship label resolution.
+export async function fetchServerSsksSkillById(skillId: string): Promise<SkillItem | null> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  return ssksServerGet<SkillItem>(`/ssks/skills/${cleanId}`);
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { GitBranch, Layers } from "lucide-react";
 
 import {
@@ -16,8 +16,8 @@ import {
 } from "@/lib/ssksApi";
 import { Button, ErrorState, StatusBadge } from "@/components/admin/ui";
 import { EntityDetailDrawer } from "./EntityDetailDrawer";
+import { ManageableAliasesSection } from "./ManageableAliasesSection";
 import {
-  AliasesReadOnlySection,
   ExternalIdsReadOnlySection,
   MetadataFactsCard,
 } from "./ReadOnlyMetadataSections";
@@ -36,6 +36,7 @@ export interface RoleDetailDrawerProps {
   initialEditMode?: boolean;
   domains: DomainItem[];
   domainsMap: Map<string, DomainItem>;
+  sources?: KnowledgeSourceItem[];
   sourcesMap: Map<string, KnowledgeSourceItem>;
   onClose: () => void;
   onUpdated: (updated: RoleItem) => void;
@@ -250,6 +251,7 @@ function RoleDetailDrawerInner({
   initialEditMode,
   domains,
   domainsMap,
+  sources,
   sourcesMap,
   onClose,
   onUpdated,
@@ -259,6 +261,7 @@ function RoleDetailDrawerInner({
   initialEditMode: boolean;
   domains: DomainItem[];
   domainsMap: Map<string, DomainItem>;
+  sources: KnowledgeSourceItem[];
   sourcesMap: Map<string, KnowledgeSourceItem>;
   onClose: () => void;
   onUpdated: (updated: RoleItem) => void;
@@ -322,6 +325,16 @@ function RoleDetailDrawerInner({
       active = false;
     };
   }, [role.role_id]);
+
+  const refreshAliases = useCallback(async () => {
+    try {
+      const updatedAliases = await fetchSsksRoleAliases(currentRole.role_id, { limit: 100 });
+      setAliases(updatedAliases);
+      setAliasesError(null);
+    } catch (err) {
+      setAliasesError(extractSsksErrorMessage(err, "Failed to refresh aliases."));
+    }
+  }, [currentRole.role_id]);
 
   const assignedDomain = currentRole.domain_id
     ? domainsMap.get(currentRole.domain_id)
@@ -412,11 +425,17 @@ function RoleDetailDrawerInner({
             </div>
           </section>
 
-          <AliasesReadOnlySection
+          <ManageableAliasesSection
+            entityKind="ROLE"
+            entityId={currentRole.role_id}
+            entityName={currentRole.preferred_name}
+            entityStatus={currentRole.status}
             aliases={aliases}
+            sources={sources}
             sourcesMap={sourcesMap}
             isLoading={isLoadingMeta}
             error={aliasesError}
+            onRefreshAliases={refreshAliases}
           />
 
           <ExternalIdsReadOnlySection
@@ -446,6 +465,7 @@ export function RoleDetailDrawer({
   initialEditMode = false,
   domains,
   domainsMap,
+  sources = [],
   sourcesMap,
   onClose,
   onUpdated,
@@ -460,6 +480,7 @@ export function RoleDetailDrawer({
       initialEditMode={initialEditMode}
       domains={domains}
       domainsMap={domainsMap}
+      sources={sources}
       sourcesMap={sourcesMap}
       onClose={onClose}
       onUpdated={onUpdated}

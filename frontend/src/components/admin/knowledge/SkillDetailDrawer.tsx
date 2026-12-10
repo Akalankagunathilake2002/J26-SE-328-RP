@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, GitBranch, Layers } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ArrowRight, GitBranch } from "lucide-react";
 
 import {
   fetchSsksRelationshipsForSkill,
@@ -19,11 +19,12 @@ import {
 } from "@/lib/ssksApi";
 import { Button, EmptyState, ErrorState, LoadingState, StatusBadge } from "@/components/admin/ui";
 import { EntityDetailDrawer } from "./EntityDetailDrawer";
+import { ManageableAliasesSection } from "./ManageableAliasesSection";
 import {
-  AliasesReadOnlySection,
   ExternalIdsReadOnlySection,
   MetadataFactsCard,
 } from "./ReadOnlyMetadataSections";
+import { SkillDomainsSection } from "./SkillDomainsSection";
 import {
   ENTITY_STATUS_OPTIONS,
   SKILL_NATURE_OPTIONS,
@@ -42,6 +43,8 @@ import {
 export interface SkillDetailDrawerProps {
   skill: SkillItem | null;
   initialEditMode?: boolean;
+  allDomains?: DomainItem[];
+  sources?: KnowledgeSourceItem[];
   sourcesMap: Map<string, KnowledgeSourceItem>;
   onClose: () => void;
   onUpdated: (updated: SkillItem) => void;
@@ -274,6 +277,8 @@ export function SkillEditForm({
 function SkillDetailDrawerInner({
   skill,
   initialEditMode,
+  allDomains,
+  sources,
   sourcesMap,
   onClose,
   onUpdated,
@@ -281,6 +286,8 @@ function SkillDetailDrawerInner({
 }: {
   skill: SkillItem;
   initialEditMode: boolean;
+  allDomains: DomainItem[];
+  sources: KnowledgeSourceItem[];
   sourcesMap: Map<string, KnowledgeSourceItem>;
   onClose: () => void;
   onUpdated: (updated: SkillItem) => void;
@@ -393,6 +400,26 @@ function SkillDetailDrawerInner({
     };
   }, [skill.skill_id]);
 
+  const refreshDomains = useCallback(async () => {
+    try {
+      const updatedDomains = await fetchSsksSkillDomains(currentSkill.skill_id);
+      setDomains(updatedDomains);
+      setDomainsError(null);
+    } catch (err) {
+      setDomainsError(extractSsksErrorMessage(err, "Failed to refresh domains."));
+    }
+  }, [currentSkill.skill_id]);
+
+  const refreshAliases = useCallback(async () => {
+    try {
+      const updatedAliases = await fetchSsksSkillAliases(currentSkill.skill_id, { limit: 100 });
+      setAliases(updatedAliases);
+      setAliasesError(null);
+    } catch (err) {
+      setAliasesError(extractSsksErrorMessage(err, "Failed to refresh aliases."));
+    }
+  }, [currentSkill.skill_id]);
+
   return (
     <EntityDetailDrawer
       open
@@ -436,58 +463,27 @@ function SkillDetailDrawerInner({
             ]}
           />
 
-          {/* Associated Domains (read-only) */}
-          <section className="rounded-[16px] border border-[#e4dfd5] bg-white p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers className="size-4 text-[#5b3df5]" aria-hidden="true" />
-                <h3 className="text-sm font-semibold text-[#141413]">Associated Domains</h3>
-              </div>
-              {!isLoadingMeta && !domainsError && (
-                <span className="rounded-full border border-[#e4dfd5] bg-[#faf8f5] px-2.5 py-0.5 text-xs font-semibold text-[#5a5663]">
-                  {domains.length}
-                </span>
-              )}
-            </div>
+          <SkillDomainsSection
+            skillId={currentSkill.skill_id}
+            skillName={currentSkill.preferred_name}
+            associatedDomains={domains}
+            allDomains={allDomains}
+            isLoading={isLoadingMeta}
+            error={domainsError}
+            onRefreshDomains={refreshDomains}
+          />
 
-            <div className="mt-3">
-              {isLoadingMeta ? (
-                <LoadingState variant="inline" message="Loading associated domains…" />
-              ) : domainsError ? (
-                <ErrorState
-                  variant="banner"
-                  title="Could not load domains"
-                  message={domainsError}
-                />
-              ) : domains.length === 0 ? (
-                <EmptyState
-                  compact
-                  title="No domains associated"
-                  description="Domain association management will be available in a later stage."
-                  className="border-dashed bg-[#faf8f5]/60"
-                />
-              ) : (
-                <ul className="flex flex-wrap gap-2">
-                  {domains.map((dom) => (
-                    <li
-                      key={dom.domain_id}
-                      className="inline-flex items-center gap-2 rounded-full border border-[#e4dfd5] bg-[#faf8f5] px-3 py-1.5 text-xs font-semibold text-[#1d1b24]"
-                    >
-                      <span>{dom.name}</span>
-                      <span className="font-mono text-[11px] text-[#6b6979]">{dom.code}</span>
-                      <StatusBadge status={dom.status} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </section>
-
-          <AliasesReadOnlySection
+          <ManageableAliasesSection
+            entityKind="SKILL"
+            entityId={currentSkill.skill_id}
+            entityName={currentSkill.preferred_name}
+            entityStatus={currentSkill.status}
             aliases={aliases}
+            sources={sources}
             sourcesMap={sourcesMap}
             isLoading={isLoadingMeta}
             error={aliasesError}
+            onRefreshAliases={refreshAliases}
           />
 
           <ExternalIdsReadOnlySection
@@ -570,6 +566,8 @@ function SkillDetailDrawerInner({
 export function SkillDetailDrawer({
   skill,
   initialEditMode = false,
+  allDomains = [],
+  sources = [],
   sourcesMap,
   onClose,
   onUpdated,
@@ -582,6 +580,8 @@ export function SkillDetailDrawer({
       key={`${skill.skill_id}-${skill.updated_at}-${initialEditMode ? "edit" : "view"}`}
       skill={skill}
       initialEditMode={initialEditMode}
+      allDomains={allDomains}
+      sources={sources}
       sourcesMap={sourcesMap}
       onClose={onClose}
       onUpdated={onUpdated}

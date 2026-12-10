@@ -32,6 +32,7 @@ const WORKSPACES = [
       { label: "Skills", href: "/admin/knowledge/skills" },
       { label: "Roles", href: "/admin/knowledge/roles" },
       { label: "Relationships", href: "/admin/knowledge/relationships" },
+      { label: "Domains", href: "/admin/knowledge/domains" },
     ],
   },
   {

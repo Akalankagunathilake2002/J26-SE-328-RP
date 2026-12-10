@@ -14,6 +14,7 @@ export type AdminBadgeKey = keyof AdminNavBadgeCounts;
 export type AdminIconName =
   | "dashboard"
   | "knowledgeOverview"
+  | "domains"
   | "skills"
   | "roles"
   | "relationships"
@@ -83,6 +84,12 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
         label: "Relationships",
         description: "Verified semantic relationships between skills",
         icon: "relationships",
+      },
+      {
+        href: "/admin/knowledge/domains",
+        label: "Domains",
+        description: "Canonical industry domains and lifecycle status",
+        icon: "domains",
       },
     ],
   },

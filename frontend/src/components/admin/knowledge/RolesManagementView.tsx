@@ -358,6 +358,7 @@ export function RolesManagementView({
         initialEditMode={drawerEditMode}
         domains={initialDomains}
         domainsMap={domainsMap}
+        sources={initialSources}
         sourcesMap={sourcesMap}
         onClose={() => setSelectedRole(null)}
         onUpdated={(updated) => {

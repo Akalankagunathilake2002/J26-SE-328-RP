@@ -373,6 +373,8 @@ export function SkillsManagementView({
       <SkillDetailDrawer
         skill={selectedSkill}
         initialEditMode={drawerEditMode}
+        allDomains={initialDomains}
+        sources={initialSources}
         sourcesMap={sourcesMap}
         onClose={() => setSelectedSkill(null)}
         onUpdated={(updated) => {

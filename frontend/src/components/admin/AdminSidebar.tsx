@@ -42,6 +42,7 @@ import {
 const ICON_MAP: Record<AdminIconName, LucideIcon> = {
   dashboard: LayoutDashboard,
   knowledgeOverview: Compass,
+  domains: Layers,
   skills: Sparkles,
   roles: Briefcase,
   relationships: GitBranch,

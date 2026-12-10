@@ -291,8 +291,10 @@ export interface CreateRelationshipPayload {
   target_skill_id: string;
   relationship_type: SkillRelationshipType;
   verification_status?: string;
-  source_id?: string;
-  evidence_note?: string;
+  source_id?: string | null;
+  evidence_note?: string | null;
+  evidence_description?: string | null;
+  evidence_url?: string | null;
   relationship_id?: string;
 }
 
@@ -1080,6 +1082,299 @@ export async function fetchSsksRoleExternalIds(
   );
   if (!res.ok) {
     await handleApiError(res, `Failed to fetch role external IDs (${res.status})`);
+  }
+  return res.json();
+}
+
+export const SKILL_RELATIONSHIP_TYPES: readonly SkillRelationshipType[] = [
+  "EQUIVALENT_TO",
+  "BROADER_THAN",
+  "NARROWER_THAN",
+  "PART_OF",
+  "PREREQUISITE_OF",
+  "RELATED_TO",
+] as const;
+
+export const VERIFICATION_STATUSES = ["VERIFIED", "UNVERIFIED"] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export interface UpdateRelationshipPayload {
+  relationship_type?: SkillRelationshipType;
+  verification_status?: VerificationStatus;
+  source_id?: string | null;
+  evidence_note?: string | null;
+  evidence_description?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface CreateAliasPayload {
+  alias_text: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
+}
+
+export interface UpdateAliasPayload {
+  alias_text?: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
+}
+
+export interface UpdateDomainPayload {
+  name?: string;
+  code?: string;
+  description?: string | null;
+  status?: EntityStatus;
+}
+
+// Fetches a single server-side paginated slice of relationships using limit+1 lookahead and optional X-Total-Count.
+export async function fetchSsksRelationshipsPage(params?: {
+  limit?: number;
+  offset?: number;
+  source_skill_id?: string;
+  target_skill_id?: string;
+  relationship_type?: string;
+  verification_status?: string;
+  search?: string;
+}): Promise<PaginatedListResult<SkillRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.verification_status) searchParams.set("verification_status", params.verification_status);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const url = resolveSsksUrl(`/ssks/relationships?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationships (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches a single skill relationship by UUID.
+export async function fetchSsksRelationshipById(
+  relationshipId: string,
+): Promise<SkillRelationshipItem> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationship (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields of an existing canonical skill relationship.
+export async function updateSsksRelationship(
+  relationshipId: string,
+  payload: UpdateRelationshipPayload,
+): Promise<SkillRelationshipItem> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update relationship (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a canonical skill relationship.
+export async function deleteSsksRelationship(relationshipId: string): Promise<void> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete relationship (${res.status})`);
+  }
+}
+
+// Creates a new alias associated with a canonical skill.
+export async function createSsksSkillAlias(
+  skillId: string,
+  payload: CreateAliasPayload,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to create skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields on a skill alias.
+export async function updateSsksSkillAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates the verification status of a skill alias.
+export async function verifySsksSkillAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to verify skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a skill alias.
+export async function deleteSsksSkillAlias(aliasId: string): Promise<void> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete skill alias (${res.status})`);
+  }
+}
+
+// Creates a new alias associated with a canonical role.
+export async function createSsksRoleAlias(
+  roleId: string,
+  payload: CreateAliasPayload,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${cleanId}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to create role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields on a role alias.
+export async function updateSsksRoleAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates the verification status of a role alias.
+export async function verifySsksRoleAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to verify role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a role alias.
+export async function deleteSsksRoleAlias(aliasId: string): Promise<void> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete role alias (${res.status})`);
+  }
+}
+
+// Removes a domain association from a canonical skill.
+export async function removeSsksSkillDomain(skillId: string, domainId: string): Promise<void> {
+  const cleanSkill = encodeURIComponent(skillId.trim());
+  const cleanDomain = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanSkill}/domains/${cleanDomain}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to remove domain association (${res.status})`);
+  }
+}
+
+// Fetches one domain by ID.
+export async function fetchSsksDomainById(domainId: string): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch domain (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted metadata fields on a canonical domain.
+export async function updateSsksDomain(
+  domainId: string,
+  payload: UpdateDomainPayload,
+): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update domain (${res.status})`);
+  }
+  return res.json();
+}
+
+// Soft-retires a canonical domain while preserving historical references.
+export async function retireSsksDomain(domainId: string): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to retire domain (${res.status})`);
   }
   return res.json();
 }
