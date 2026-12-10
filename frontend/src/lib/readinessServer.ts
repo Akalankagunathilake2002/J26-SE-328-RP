@@ -15,6 +15,7 @@ import type {
   IndustryProfileQueryParams,
   IndustryProfileSyncStatusResponse,
   ReadinessHealthResponse,
+  ScoringConfigSnapshotItem,
 } from "@/lib/readinessApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
@@ -99,6 +100,62 @@ export async function fetchServerReadinessSettings(): Promise<EngineSettingsList
     "/readiness/settings",
     "Loading Career Readiness Engine (C03) configuration",
   );
+}
+
+export interface StudentDirectoryEntry {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+/** Best-effort SSR lookup of student names from the auth service; never throws if unavailable. */
+export async function fetchServerAdminStudentDirectory(): Promise<
+  Record<string, StudentDirectoryEntry>
+> {
+  try {
+    const token = (await cookies()).get(SESSION_COOKIE)?.value;
+    if (!token) return {};
+
+    const res = await fetch(`${API_GATEWAY_URL}/auth/admin/users?role=user&limit=100&offset=0`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return {};
+    const body = (await res.json()) as {
+      users?: Array<{ id?: string; full_name?: string; email?: string }>;
+    };
+    const directory: Record<string, StudentDirectoryEntry> = {};
+    for (const user of body.users ?? []) {
+      if (user.id && user.full_name) {
+        directory[user.id] = {
+          id: user.id,
+          full_name: user.full_name,
+          email: user.email ?? "",
+        };
+      }
+    }
+    return directory;
+  } catch {
+    return {};
+  }
+}
+
+/** Fetches one immutable configuration snapshot version during SSR, returning null if absent. */
+export async function fetchServerReadinessConfigSnapshot(
+  configVersion: string,
+): Promise<ScoringConfigSnapshotItem | null> {
+  const cleanVersion = encodeURIComponent(configVersion.trim());
+  try {
+    return await readinessServerGet<ScoringConfigSnapshotItem>(
+      `/readiness/settings/snapshots/${cleanVersion}`,
+      "Loading scoring configuration snapshot",
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("(HTTP 404)")) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /** Fetches paginated C03 analysis history records during SSR. */

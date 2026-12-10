@@ -68,6 +68,31 @@ async def list_config_snapshots(
         ) from exc
 
 
+@router.get(
+    "/snapshots/{config_version}",
+    response_model=ScoringConfigSnapshotOut,
+    summary="Get one immutable scoring configuration snapshot by version",
+)
+async def get_config_snapshot(
+    config_version: str,
+    session: DbSession,
+    _admin: Annotated[AdminPrincipal, Depends(require_admin_user)],
+) -> Any:
+    try:
+        snapshot = await _settings_service.get_snapshot_by_version(session, config_version)
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Scoring configuration snapshot '{config_version}' is not recorded.",
+            )
+        return snapshot
+    except SettingsStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
 @router.put(
     "/{setting_key}",
     response_model=EngineSettingUpdateResponse,

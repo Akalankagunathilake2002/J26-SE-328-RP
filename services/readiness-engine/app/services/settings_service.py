@@ -547,6 +547,31 @@ class ReadinessSettingsService:
                 ) from exc
             raise
 
+    async def get_snapshot_by_version(
+        self, session: AsyncSession, config_version: str
+    ) -> ScoringConfigSnapshotOut | None:
+        """Retrieve a specific immutable scoring configuration snapshot without falling back."""
+        clean_version = config_version.strip()
+        if not clean_version:
+            return None
+        try:
+            row = (
+                await session.execute(
+                    select(ScoringConfigSnapshot).where(
+                        ScoringConfigSnapshot.config_version == clean_version
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            return ScoringConfigSnapshotOut.model_validate(row)
+        except SQLAlchemyError as exc:
+            if _is_missing_table_error(exc):
+                raise SettingsStorageUnavailableError(
+                    "Readiness configuration storage is not initialized (migration 005 pending)."
+                ) from exc
+            raise
+
     async def load_runtime_config(
         self, session: AsyncSession
     ) -> RuntimeReadinessConfig:

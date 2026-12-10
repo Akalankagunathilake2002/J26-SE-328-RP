@@ -1114,6 +1114,46 @@ def test_15_persistent_settings_crud_validation_and_historical_analysis_isolatio
     new_detail = _api_request(app, "GET", f"/readiness/analyses/{new_id}").json()
     assert new_detail["scoring_config_version"] == new_version
 
+    # Verify analysis detail returns snapshot profile versions and snapshot endpoint returns exact version or 404
+    assert hist_detail["user_profile_version"] is not None
+    assert hist_detail["industry_profile_version"] is not None
+
+    snap_v1 = _api_request(
+        app,
+        "GET",
+        "/readiness/settings/snapshots/1.0",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_v1.status_code == 200
+    assert snap_v1.json()["config_payload"]["NARROWER_THAN_CREDIT"] == 0.75
+
+    snap_new = _api_request(
+        app,
+        "GET",
+        f"/readiness/settings/snapshots/{new_version}",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_new.status_code == 200
+    assert snap_new.json()["config_payload"]["NARROWER_THAN_CREDIT"] == 0.85
+
+    snap_missing = _api_request(
+        app,
+        "GET",
+        "/readiness/settings/snapshots/v-does-not-exist",
+        headers={"Authorization": "Bearer admin-token"},
+    )
+    assert snap_missing.status_code == 404
+
+    snap_unauth = _api_request(app, "GET", "/readiness/settings/snapshots/1.0")
+    assert snap_unauth.status_code == 401
+
+    hist_report = _api_request(app, "GET", f"/readiness/analyses/{hist_id}/report")
+    assert hist_report.status_code == 200
+    assert hist_report.json()["analysisId"] == hist_id
+    assert hist_report.json()["readinessSummary"]["readinessScore"] == pytest.approx(
+        hist_score_before * 100.0, abs=0.05
+    )
+
     # Corrupt persisted value does not silently fall back
     corrupt_row = sync_session.execute(
         select(EngineSetting).where(EngineSetting.setting_key == "NARROWER_THAN_CREDIT")

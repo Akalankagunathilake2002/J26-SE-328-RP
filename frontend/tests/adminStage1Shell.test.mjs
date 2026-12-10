@@ -110,6 +110,8 @@ function compileModules() {
        fetchServerCandidateDiscoveryRuns: async () => [],
        fetchServerReadinessSyncStatus: async () => null,
        fetchServerReadinessSettings: async () => ({ active_config_version: "1.0", settings: [] }),
+       fetchServerAdminStudentDirectory: async () => ({}),
+       fetchServerReadinessConfigSnapshot: async () => null,
      };`,
   );
   writeStub(

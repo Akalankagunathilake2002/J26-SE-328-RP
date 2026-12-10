@@ -16,6 +16,7 @@ import {
   type IndustryProfileSyncStatusResponse,
   type IndustryProfileSyncSummary,
   type ReadinessHealthResponse,
+  type ScoringConfigSnapshotItem,
 } from "@/lib/readinessApi";
 
 export function resolveAdminReadinessUrl(readinessPath: string): string {
@@ -212,6 +213,36 @@ export async function updateAdminReadinessSetting(
     throw await parseErrorResponse(res, "Failed to update Readiness Engine setting");
   }
   return res.json() as Promise<EngineSettingUpdateResponse>;
+}
+
+/**
+ * Fetches the immutable configuration snapshot used by an analysis version.
+ * Returns null if no snapshot exists for that version so historical callers never substitute live defaults.
+ */
+export async function fetchAdminReadinessConfigSnapshot(
+  configVersion: string,
+): Promise<ScoringConfigSnapshotItem | null> {
+  const cleanVersion = encodeURIComponent(configVersion.trim());
+  const url =
+    typeof window !== "undefined"
+      ? `/api/readiness/settings/snapshots/${cleanVersion}`
+      : resolveAdminReadinessUrl(`/readiness/settings/snapshots/${cleanVersion}`);
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+  } catch (err) {
+    throw new ReadinessApiError(
+      err instanceof Error ? `Unable to reach Readiness configuration: ${err.message}` : "Failed to load snapshot",
+      { statusCode: 0, errorCode: "NETWORK_ERROR" },
+    );
+  }
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Failed to load historical configuration snapshot");
+  }
+  return res.json() as Promise<ScoringConfigSnapshotItem>;
 }
 
 export async function fetchAdminAnalyses(

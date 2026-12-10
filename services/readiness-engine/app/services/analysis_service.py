@@ -1058,6 +1058,7 @@ class AnalysisService:
                 ),
                 selectinload(Analysis.priority_skills),
                 selectinload(Analysis.reports),
+                selectinload(Analysis.user_skill_profile),
                 selectinload(Analysis.industry_profile),
                 selectinload(Analysis.education_results).selectinload(
                     AnalysisEducationResult.education_requirement

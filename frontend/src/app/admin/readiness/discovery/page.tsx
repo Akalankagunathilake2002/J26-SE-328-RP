@@ -12,7 +12,8 @@ import {
 
 export const metadata = {
   title: "Discovery — Readiness Engine — Skillaro Admin",
-  description: "Candidate discovery run audit logs and threshold configuration.",
+  description:
+    "Candidate discovery activity inspection and proposal governance for the Career Readiness Engine (C03).",
 };
 
 export default async function AdminReadinessDiscoveryPage() {
@@ -33,6 +34,9 @@ export default async function AdminReadinessDiscoveryPage() {
       const discoveryResults = await Promise.allSettled(
         recentAnalyses.map((item) => fetchServerCandidateDiscoveryRuns(item.analysis_id)),
       );
+      let rejectedCount = 0;
+      let firstRejectReason: unknown = null;
+
       discoveryResults.forEach((res, idx) => {
         if (res.status === "fulfilled") {
           const item = recentAnalyses[idx];
@@ -41,17 +45,31 @@ export default async function AdminReadinessDiscoveryPage() {
               ...run,
               role_name: item.role_name || item.roleName || null,
               role_id: item.role_id,
+              career_level: item.career_level,
             });
           }
+        } else {
+          rejectedCount += 1;
+          if (!firstRejectReason) firstRejectReason = res.reason;
         }
       });
+
+      if (initialRuns.length === 0 && rejectedCount === recentAnalyses.length && firstRejectReason) {
+        initialError =
+          firstRejectReason instanceof Error
+            ? firstRejectReason.message
+            : "Unable to load discovery activity for recent readiness analyses.";
+      }
+
       initialRuns.sort(
         (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
       );
     }
   } catch (err) {
     initialError =
-      err instanceof Error ? err.message : "Failed to inspect candidate discovery runs.";
+      err instanceof Error
+        ? err.message
+        : "Failed to inspect candidate discovery activity from Career Readiness Engine (C03).";
   }
 
   return (

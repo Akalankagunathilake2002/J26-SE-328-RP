@@ -217,6 +217,20 @@ export interface EngineSettingUpdateResponse {
   setting: EngineSettingItem;
 }
 
+export interface ScoringConfigSnapshotItem {
+  config_version: string;
+  config_payload: Record<string, string | number | boolean>;
+  created_at: string;
+  created_by: string | null;
+}
+
+/** Formats an internal analysis UUID into a compact administrator-facing reference code. */
+export function formatAnalysisReference(analysisId: string | null | undefined): string {
+  const clean = (analysisId ?? "").replace(/-/g, "").trim();
+  if (!clean) return "AN-UNKNOWN";
+  return `AN-${clean.slice(0, 8).toUpperCase()}`;
+}
+
 export interface IndustryProfileQueryParams {
   domain_id?: string;
   career_level?: string;
@@ -335,7 +349,9 @@ export interface AnalysisDetailResponse {
   analysis_id: string;
   user_id: string;
   user_skill_profile_id: string;
+  user_profile_version?: string | null;
   industry_profile_id: string;
+  industry_profile_version?: string | null;
   ssks_knowledge_version: string;
   role_id: string | null;
   role_name: string | null;

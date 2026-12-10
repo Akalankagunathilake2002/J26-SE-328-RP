@@ -459,6 +459,28 @@ test("readinessProxy and readinessSettingsProxy enforce auth, HTTP methods, trav
 
   const settingsUnauthRes = await forwardReadinessSettingsGet({ token: null });
   assert.equal(settingsUnauthRes.status, 401);
+
+  const { forwardReadinessSettingSnapshotGet } = mods.readinessSettingsProxy;
+  const snapRes = await forwardReadinessSettingSnapshotGet("cfg-1234", {
+    token: "admin-jwt",
+    gatewayUrl: "http://gateway.local:8080",
+    fetchImpl: async (url) => {
+      seenUrl = String(url);
+      return Response.json({
+        config_version: "cfg-1234",
+        config_payload: { NARROWER_THAN_CREDIT: 0.8 },
+        created_at: "2026-12-05T10:00:00Z",
+        created_by: "admin@skillaro.test",
+      });
+    },
+  });
+  assert.equal(snapRes.status, 200);
+  assert.equal(seenUrl, "http://gateway.local:8080/readiness/settings/snapshots/cfg-1234");
+
+  const snapBadVersion = await forwardReadinessSettingSnapshotGet("..", { token: "admin-jwt" });
+  assert.equal(snapBadVersion.status, 400);
+  const snapUnauth = await forwardReadinessSettingSnapshotGet("1.0", { token: null });
+  assert.equal(snapUnauth.status, 401);
 });
 
 test("readinessAdminApi formats 401/403/503 failures cleanly", async () => {
@@ -694,7 +716,17 @@ test("ReadinessSettingsView renders grouped settings, types, bounds, and immutab
   assert.match(html, /Completed historical analyses are never recalculated/);
 });
 
-test("ReadinessAnalysesView & DiscoveryView render read-only history, NULL score safety, and styling consistency", () => {
+test("ReadinessAnalysesView & DiscoveryView render refined history, NULL safety, historical config refs, and governance without raw endpoints", async () => {
+  const prevWindow = globalThis.window;
+  globalThis.window = {};
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+    const missingSnap = await mods.readinessAdminApi.fetchAdminReadinessConfigSnapshot("v-legacy");
+    assert.equal(missingSnap, null);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+
   const failedAnalysis = {
     ...SAMPLE_ANALYSIS,
     analysis_id: "ffffffff-ffff-ffff-ffff-ffffffffffff",
@@ -702,41 +734,107 @@ test("ReadinessAnalysesView & DiscoveryView render read-only history, NULL score
     readiness_percentage: null,
     baseline_readiness_percentage: null,
     status: "FAILED",
+    failure_code: "NO_ASSESSABLE_REQUIREMENTS",
+    failure_message: "No assessable canonical skills found.",
+  };
+  const processingAnalysis = {
+    ...SAMPLE_ANALYSIS,
+    analysis_id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    role_name: "Cloud Architect",
+    readiness_percentage: null,
+    baseline_readiness_percentage: null,
+    status: "PROCESSING",
+    completed_at: null,
+  };
+  const studentDirectory = {
+    [SAMPLE_ANALYSIS.user_id]: {
+      id: SAMPLE_ANALYSIS.user_id,
+      full_name: "Kasun Perera",
+      email: "kasun@skillaro.test",
+    },
   };
 
   const analysesHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReadinessAnalysesView, {
       initialResponse: {
-        items: [SAMPLE_ANALYSIS, failedAnalysis],
-        total: 2,
+        items: [SAMPLE_ANALYSIS, failedAnalysis, processingAnalysis],
+        total: 3,
         limit: 10,
         offset: 0,
       },
+      studentDirectory,
+      roleOptions: [{ value: "RL-000003", label: "Software Engineer (JUNIOR)" }],
     }),
   );
   assert.match(analysesHtml, /Readiness Analysis <em class="text-\[#5b3df5\]">History<\/em>/);
+  assert.match(analysesHtml, /AN-AAAAAAAA/);
+  assert.match(analysesHtml, /Kasun Perera/);
   assert.match(analysesHtml, /74\.5%/);
   assert.match(analysesHtml, /Not calculated/);
-  assert.match(analysesHtml, /Showing 1.*of 2 analyses/);
+  assert.match(analysesHtml, /v1\.0/);
+  assert.match(analysesHtml, /Showing 1.*of 3 analyses/);
+  assert.doesNotMatch(analysesHtml, /POST \/readiness/);
 
-  const analysisDrawerHtml = ReactDOMServer.renderToStaticMarkup(
+  const completedDrawerHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReadinessAnalysisDetailDrawer, {
       analysis: SAMPLE_ANALYSIS,
+      studentDirectory,
       onClose: () => {},
     }),
   );
-  assert.match(analysisDrawerHtml, /Read-only historical record \(never recalculated\)/);
+  assert.match(completedDrawerHtml, /Read-only historical record \(never recalculated\)/);
+  assert.match(completedDrawerHtml, /Kasun Perera/);
+  assert.match(completedDrawerHtml, /Config v1\.0/);
+  assert.match(completedDrawerHtml, /Explanation Report/);
+  assert.match(completedDrawerHtml, /Does Not Modify Score/);
+
+  const failedDrawerHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessAnalysisDetailDrawer, {
+      analysis: failedAnalysis,
+      onClose: () => {},
+    }),
+  );
+  assert.match(failedDrawerHtml, /Evaluation Failed/);
+  assert.match(failedDrawerHtml, /Not calculated/);
+  assert.doesNotMatch(failedDrawerHtml, /Explanation Report/);
+
+  const processingDrawerHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessAnalysisDetailDrawer, {
+      analysis: processingAnalysis,
+      onClose: () => {},
+    }),
+  );
+  assert.match(processingDrawerHtml, /Evaluation In Progress \(PROCESSING\)/);
 
   const discoveryHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReadinessDiscoveryView, {
-      initialRuns: [{ ...SAMPLE_DISCOVERY, role_name: "Software Engineer" }],
+      initialRuns: [
+        {
+          ...SAMPLE_DISCOVERY,
+          role_name: "Software Engineer",
+          error_summary: "HTTP_403 calling POST /ssks/candidates/relationships",
+        },
+      ],
       recentAnalyses: [SAMPLE_ANALYSIS],
     }),
   );
   assert.match(discoveryHtml, /Candidate Discovery <em class="text-\[#5b3df5\]">Inspection<\/em>/);
-  assert.match(discoveryHtml, /Sampled Runs/);
   assert.match(discoveryHtml, /Proposals Only · Zero Readiness Credit/);
   assert.match(discoveryHtml, /sentence-transformers\/all-MiniLM-L6-v2/);
+  assert.match(discoveryHtml, /\/admin\/candidates/);
+  assert.match(discoveryHtml, /Threshold ≥ 0\.60 · Limit 10/);
+  assert.match(discoveryHtml, /Proposal submission to Shared Skill Knowledge Service/);
+  assert.doesNotMatch(discoveryHtml, /POST \/ssks\/candidates\/relationships/);
+  assert.doesNotMatch(discoveryHtml, /GET \/readiness\/analyses/);
+  assert.doesNotMatch(discoveryHtml, /Auto[- ]?Approve/i);
+
+  const emptyDiscoveryHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessDiscoveryView, {
+      initialRuns: [],
+      recentAnalyses: [],
+    }),
+  );
+  assert.match(emptyDiscoveryHtml, /No candidate discovery activity recorded/);
 
   for (const relPath of [
     "components/admin/readiness/ReadinessOverviewView.tsx",
