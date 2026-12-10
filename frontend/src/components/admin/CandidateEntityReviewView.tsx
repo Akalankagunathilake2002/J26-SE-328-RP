@@ -1,23 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  Eye,
-  Filter,
-  Loader2,
-  RotateCcw,
-  Search,
-  XCircle,
-} from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, RotateCcw } from "lucide-react";
 
 import {
-  fetchSsksCandidateEntities,
+  fetchSsksCandidateEntitiesPage,
   fetchSsksDomains,
   fetchSsksSources,
   type CandidateEntityItem,
@@ -26,7 +14,20 @@ import {
   type CandidateReviewStatus,
   type DomainItem,
   type KnowledgeSourceItem,
+  type PaginatedListResult,
 } from "@/lib/ssksApi";
+import {
+  Button,
+  DEFAULT_ADMIN_PAGE_SIZE,
+  DataTable,
+  FilterBar,
+  PageHeader,
+  Pagination,
+  SearchInput,
+  SelectFilter,
+  StatusBadge,
+  type DataTableColumn,
+} from "@/components/admin/ui";
 import {
   formatResolutionOutcomeLabel,
   formatReviewStatusLabel,
@@ -39,6 +40,7 @@ import { CandidateEntityDetailPanel } from "./CandidateEntityDetailPanel";
 export type StatusSectionFilter = "PENDING" | "APPROVED" | "REJECTED" | "ALL";
 
 export interface CandidateEntityReviewViewProps {
+  initialPage?: PaginatedListResult<CandidateEntityItem>;
   initialCandidates?: CandidateEntityItem[];
   initialDomains?: DomainItem[];
   initialSources?: KnowledgeSourceItem[];
@@ -46,15 +48,30 @@ export interface CandidateEntityReviewViewProps {
   onPendingCountChange?: (count: number) => void;
 }
 
-const PAGE_SIZE = 25;
+const ENTITY_TYPE_FILTER_OPTIONS = [
+  { value: "", label: "All Types" },
+  { value: "SKILL", label: "SKILL" },
+  { value: "ROLE", label: "ROLE" },
+];
+
+const OUTCOME_FILTER_OPTIONS = [
+  { value: "", label: "All Resolutions" },
+  { value: "NEW_CANONICAL", label: "New Canonical" },
+  { value: "MAPPED_EXISTING", label: "Mapped Existing" },
+  { value: "REJECTED", label: "Rejected" },
+];
 
 export function CandidateEntityReviewView({
+  initialPage,
   initialCandidates,
   initialDomains,
   initialSources,
   initialError = null,
   onPendingCountChange,
 }: CandidateEntityReviewViewProps) {
+  const seedItems = initialPage?.items ?? initialCandidates ?? [];
+  const hasSeedData = Boolean(initialPage || initialCandidates !== undefined);
+
   const [statusTab, setStatusTab] = useState<StatusSectionFilter>("PENDING");
   const [entityTypeFilter, setEntityTypeFilter] = useState<"" | CandidateEntityType>("");
   const [outcomeFilter, setOutcomeFilter] = useState<"" | CandidateResolutionOutcome>("");
@@ -63,11 +80,14 @@ export function CandidateEntityReviewView({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [reviewedAfter, setReviewedAfter] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_ADMIN_PAGE_SIZE);
 
-  const [candidates, setCandidates] = useState<CandidateEntityItem[]>(initialCandidates ?? []);
+  const [candidates, setCandidates] = useState<CandidateEntityItem[]>(seedItems);
+  const [totalCount, setTotalCount] = useState<number | null>(initialPage?.totalCount ?? null);
+  const [hasNextPage, setHasNextPage] = useState<boolean>(initialPage?.hasNextPage ?? false);
   const [domains, setDomains] = useState<DomainItem[]>(initialDomains ?? []);
   const [sources, setSources] = useState<KnowledgeSourceItem[]>(initialSources ?? []);
-  const [isLoading, setIsLoading] = useState<boolean>(!initialCandidates && !initialError);
+  const [isLoading, setIsLoading] = useState<boolean>(!hasSeedData && !initialError);
   const [errorInfo, setErrorInfo] = useState<{
     title: string;
     message: string;
@@ -86,10 +106,21 @@ export function CandidateEntityReviewView({
   } | null>(null);
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntityItem | null>(null);
 
+  const skipInitialFetchRef = useRef<boolean>(hasSeedData && !initialError);
+  const requestSeqRef = useRef(0);
+
+  const domainMap = useMemo(() => new Map(domains.map((d) => [d.domain_id, d.name])), [domains]);
+
   // Debounce search text before hitting the SSKS filter query endpoint.
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
+      const next = searchInput.trim();
+      setDebouncedSearch((prev) => {
+        if (prev !== next) {
+          setPage(1);
+        }
+        return next;
+      });
     }, 250);
     return () => clearTimeout(timer);
   }, [searchInput]);
@@ -123,9 +154,9 @@ export function CandidateEntityReviewView({
       ? new Date(`${reviewedAfter}T00:00:00Z`).toISOString()
       : undefined;
 
-    return fetchSsksCandidateEntities({
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
+    return fetchSsksCandidateEntitiesPage({
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
       review_status: reviewStatus,
       entity_type: entityTypeFilter || undefined,
       resolution_outcome: outcomeFilter || undefined,
@@ -136,6 +167,7 @@ export function CandidateEntityReviewView({
   }, [
     statusTab,
     page,
+    pageSize,
     entityTypeFilter,
     outcomeFilter,
     sourceFilter,
@@ -143,12 +175,8 @@ export function CandidateEntityReviewView({
     reviewedAfter,
   ]);
 
-  const loadCandidates = useCallback(async () => {
-    setIsLoading(true);
-    setErrorInfo(null);
-    try {
-      const rows = await fetchQueue();
-      setCandidates(rows);
+  const reportPendingIfUnfiltered = useCallback(
+    (res: PaginatedListResult<CandidateEntityItem>) => {
       if (
         statusTab === "PENDING" &&
         page === 1 &&
@@ -159,82 +187,90 @@ export function CandidateEntityReviewView({
         !reviewedAfter &&
         onPendingCountChange
       ) {
-        onPendingCountChange(rows.length);
+        onPendingCountChange(res.totalCount ?? res.items.length);
       }
+    },
+    [
+      statusTab,
+      page,
+      entityTypeFilter,
+      outcomeFilter,
+      sourceFilter,
+      debouncedSearch,
+      reviewedAfter,
+      onPendingCountChange,
+    ],
+  );
+
+  const loadCandidates = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setIsLoading(true);
+    setErrorInfo(null);
+    try {
+      const res = await fetchQueue();
+      if (seq !== requestSeqRef.current) return;
+      setCandidates(res.items);
+      setTotalCount(res.totalCount);
+      setHasNextPage(res.hasNextPage);
+      reportPendingIfUnfiltered(res);
     } catch (caught) {
+      if (seq !== requestSeqRef.current) return;
       const formatted = formatSsksReviewError(caught);
       setCandidates([]);
+      setTotalCount(null);
+      setHasNextPage(false);
       setErrorInfo({
         title: formatted.title,
         message: formatted.message,
         requiresRelogin: formatted.requiresRelogin,
       });
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [
-    fetchQueue,
-    statusTab,
-    page,
-    entityTypeFilter,
-    outcomeFilter,
-    sourceFilter,
-    debouncedSearch,
-    reviewedAfter,
-    onPendingCountChange,
-  ]);
+  }, [fetchQueue, reportPendingIfUnfiltered]);
 
   useEffect(() => {
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
+
     let active = true;
+    const seq = ++requestSeqRef.current;
     const run = async () => {
       await Promise.resolve();
-      if (!active) return;
+      if (!active || seq !== requestSeqRef.current) return;
       setIsLoading(true);
       setErrorInfo(null);
       try {
-        const rows = await fetchQueue();
-        if (!active) return;
-        setCandidates(rows);
-        if (
-          statusTab === "PENDING" &&
-          page === 1 &&
-          !entityTypeFilter &&
-          !outcomeFilter &&
-          !sourceFilter &&
-          !debouncedSearch &&
-          !reviewedAfter &&
-          onPendingCountChange
-        ) {
-          onPendingCountChange(rows.length);
-        }
+        const res = await fetchQueue();
+        if (!active || seq !== requestSeqRef.current) return;
+        setCandidates(res.items);
+        setTotalCount(res.totalCount);
+        setHasNextPage(res.hasNextPage);
+        reportPendingIfUnfiltered(res);
       } catch (caught) {
-        if (!active) return;
+        if (!active || seq !== requestSeqRef.current) return;
         const formatted = formatSsksReviewError(caught);
         setCandidates([]);
+        setTotalCount(null);
+        setHasNextPage(false);
         setErrorInfo({
           title: formatted.title,
           message: formatted.message,
           requiresRelogin: formatted.requiresRelogin,
         });
       } finally {
-        if (active) setIsLoading(false);
+        if (active && seq === requestSeqRef.current) setIsLoading(false);
       }
     };
     void run();
     return () => {
       active = false;
     };
-  }, [
-    fetchQueue,
-    statusTab,
-    page,
-    entityTypeFilter,
-    outcomeFilter,
-    sourceFilter,
-    debouncedSearch,
-    reviewedAfter,
-    onPendingCountChange,
-  ]);
+  }, [fetchQueue, reportPendingIfUnfiltered]);
 
   const handleResetFilters = () => {
     setEntityTypeFilter("");
@@ -258,141 +294,327 @@ export function CandidateEntityReviewView({
     void loadCandidates();
   };
 
-  const hasNextPage = candidates.length === PAGE_SIZE;
+  const isUnfilteredPending =
+    statusTab === "PENDING" &&
+    !entityTypeFilter &&
+    !outcomeFilter &&
+    !sourceFilter &&
+    !debouncedSearch &&
+    !reviewedAfter;
 
-  const renderStatusPill = (status: CandidateReviewStatus) => {
-    switch (status) {
-      case "APPROVED":
+  const pendingIndicatorLabel =
+    isUnfilteredPending && !errorInfo
+      ? totalCount !== null
+        ? `${totalCount}`
+        : hasNextPage
+          ? `${candidates.length}+`
+          : `${candidates.length}`
+      : null;
+
+  const hasActiveFilters = Boolean(
+    entityTypeFilter || outcomeFilter || sourceFilter || debouncedSearch || reviewedAfter || searchInput,
+  );
+
+  const columns: DataTableColumn<CandidateEntityItem>[] = [
+    {
+      key: "submitted_name",
+      header: "Proposed Entity",
+      render: (cand) => {
+        const normCtx = getNormalizationContext(cand.normalization_context);
+        const hasSuggestions = Boolean(normCtx?.suggestions && normCtx.suggestions.length > 0);
+        const hasRetiredNotice = Boolean(normCtx?.retired_canonical_match);
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#d0ffa4] px-2 py-0.5 text-[10px] font-black uppercase text-ink whitespace-nowrap">
-            <CheckCircle2 className="size-3" />
-            APPROVED
-          </span>
+          <div className="min-w-[180px] max-w-[260px]">
+            <p className="font-semibold text-[#141413] break-words">{cand.submitted_name}</p>
+            <p className="mt-0.5 font-mono text-[11px] text-[#6b6979] truncate" title={cand.candidate_entity_id}>
+              {cand.candidate_entity_id}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {cand.proposed_skill_type && (
+                <StatusBadge tone="neutral" label={cand.proposed_skill_type} />
+              )}
+              {hasSuggestions && (
+                <StatusBadge tone="warning" label={`${normCtx?.suggestions?.length} hint(s)`} />
+              )}
+              {hasRetiredNotice && <StatusBadge tone="warning" label="Retired match context" />}
+            </div>
+          </div>
         );
-      case "REJECTED":
+      },
+    },
+    {
+      key: "entity_type",
+      header: "Type",
+      render: (cand) => (
+        <StatusBadge tone={cand.entity_type === "SKILL" ? "violet" : "blue"} label={cand.entity_type} />
+      ),
+    },
+    {
+      key: "domains",
+      header: "Proposed Domains",
+      render: (cand) => {
+        const domainIds =
+          cand.proposed_domain_ids && cand.proposed_domain_ids.length > 0
+            ? cand.proposed_domain_ids
+            : cand.proposed_domain_id
+              ? [cand.proposed_domain_id]
+              : [];
+        if (domainIds.length === 0) {
+          return <span className="text-xs text-[#8c8899]">—</span>;
+        }
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#ffbaba] px-2 py-0.5 text-[10px] font-black uppercase text-ink whitespace-nowrap">
-            <XCircle className="size-3" />
-            REJECTED
-          </span>
+          <div className="flex max-w-[190px] flex-wrap gap-1">
+            {domainIds.map((did) => (
+              <span
+                key={did}
+                className="rounded-md border border-[#e4dfd5] bg-[#faf8f5] px-1.5 py-0.5 text-[11px] font-medium text-[#4a4752]"
+              >
+                {domainMap.get(did) || did}
+              </span>
+            ))}
+          </div>
         );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#ffde4d] px-2 py-0.5 text-[10px] font-black uppercase text-ink whitespace-nowrap">
-            <Clock className="size-3" />
-            PENDING
-          </span>
-        );
-    }
-  };
+      },
+    },
+    {
+      key: "source",
+      header: "Source & Provenance",
+      render: (cand) => (
+        <div className="min-w-[110px]">
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium text-[#141413]">{cand.source_component || "—"}</span>
+            <span className="inline-flex min-w-5 items-center justify-center rounded-full border border-[#e4dfd5] bg-[#faf8f5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4a4752]">
+              {cand.submission_count}
+            </span>
+          </div>
+          {cand.source_reference && (
+            <span
+              className="mt-0.5 block max-w-[140px] truncate font-mono text-[11px] text-[#6b6979]"
+              title={cand.source_reference}
+            >
+              {cand.source_reference}
+            </span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "submitted_at",
+      header: "Submitted",
+      render: (cand) => (
+        <span className="whitespace-nowrap text-xs text-[#4a4752]">
+          {formatShortDate(cand.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status & Resolution",
+      render: (cand) => (
+        <div className="space-y-1">
+          <StatusBadge
+            status={cand.review_status}
+            label={formatReviewStatusLabel(cand.review_status)}
+            dot
+          />
+          {cand.resolution_outcome && (
+            <div>
+              <p className="text-[11px] font-medium text-[#141413]">
+                {formatResolutionOutcomeLabel(cand.resolution_outcome)}
+              </p>
+              {(cand.canonical_id || cand.matched_entity_id) && (
+                <p className="font-mono text-[10px] text-[#6b6979]">
+                  {cand.canonical_id || cand.matched_entity_id}
+                  {cand.canonical_preferred_name ? ` · ${cand.canonical_preferred_name}` : ""}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Action",
+      align: "right",
+      render: (cand) => (
+        <Button
+          type="button"
+          variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
+          size="sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedCandidate(cand);
+          }}
+        >
+          <Eye className="size-3.5" aria-hidden="true" />
+          {cand.review_status === "PENDING" ? "Review" : "Inspect"}
+        </Button>
+      ),
+    },
+  ];
 
   return (
-    <div className="space-y-4">
-      {/* Header & Section Controls */}
-      <div className="hard-shadow rounded-xl border-2 border-ink bg-white p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-lg font-black text-ink sm:text-xl">
-              Candidate Entity Review
-            </h2>
-            <p className="text-xs text-muted">
-              Curate unknown skill and role proposals from C01, C02, and admin staff. Only canonical IDs produced after admin approval enter taxonomy normalization.
-            </p>
-          </div>
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: "Admin", href: "/admin" },
+          { label: "Candidate Reviews" },
+          { label: "Candidate Entities" },
+        ]}
+        title="Candidate Entity Review"
+        description="Curate unknown skill and role proposals from C01, C02, and admin staff. Only canonical IDs produced after admin approval enter taxonomy normalization."
+        actions={
+          <>
+            <Link
+              href="/admin/candidates"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs font-medium text-[#141413] transition-colors hover:bg-[#faf8f5]"
+            >
+              Relationship Reviews
+              <ArrowRight className="size-3.5 text-[#6b6979]" aria-hidden="true" />
+            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void loadCandidates()}
+              disabled={isLoading}
+            >
+              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+              Refresh Queue
+            </Button>
+          </>
+        }
+      />
+
+      {notification && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+            notification.type === "success"
+              ? "border-[#cce4d8] bg-[#f4fbf7] text-[#1f6246]"
+              : "border-[#f3c5ca] bg-[#fff5f6] text-[#8f2631]"
+          }`}
+        >
+          <span>{notification.message}</span>
           <button
             type="button"
-            onClick={() => void loadCandidates()}
-            disabled={isLoading}
-            className="hard-shadow-sm inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-3.5 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] disabled:opacity-50 cursor-pointer sm:self-auto"
+            onClick={() => setNotification(null)}
+            className="font-semibold underline cursor-pointer shrink-0"
           >
-            <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} />
-            Refresh Queue
+            Dismiss
           </button>
         </div>
+      )}
 
-        {/* Pending / Approved / Rejected Section Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-ink/15 pb-3">
-          {(
-            [
-              { id: "PENDING", label: "Pending" },
-              { id: "APPROVED", label: "Approved" },
-              { id: "REJECTED", label: "Rejected" },
-              { id: "ALL", label: "All Candidates" },
-            ] as const
-          ).map((tab) => {
-            const active = statusTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setStatusTab(tab.id);
-                  if (tab.id === "PENDING") setOutcomeFilter("");
-                  setPage(1);
-                }}
-                className={`rounded-lg border-2 px-3 py-1.5 text-xs font-black transition-all cursor-pointer ${
-                  active
-                    ? "border-ink bg-[#FFE66D] text-ink hard-shadow-sm"
-                    : "border-ink/20 bg-[#FAF8F5] text-muted hover:border-ink hover:text-ink"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {errorInfo?.requiresRelogin && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f3c5ca] bg-[#fff5f6] px-4 py-3 text-xs text-[#8f2631]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold">{errorInfo.title}:</strong> {errorInfo.message}
+            </span>
+          </div>
+          <Link
+            href="/login?next=/admin/candidates/entities"
+            className="font-semibold underline hover:text-[#141413]"
+          >
+            Sign in again
+          </Link>
         </div>
+      )}
 
-        {/* Dense Filter Bar */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
-          <div className="relative lg:col-span-4">
-            <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
+      {/* Status Section Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#e4dfd5] bg-[#faf8f5] p-1.5">
+        {(
+          [
+            { id: "PENDING", label: "Pending" },
+            { id: "APPROVED", label: "Approved" },
+            { id: "REJECTED", label: "Rejected" },
+            { id: "ALL", label: "All Candidates" },
+          ] as const
+        ).map((tab) => {
+          const active = statusTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setStatusTab(tab.id);
+                if (tab.id === "PENDING") setOutcomeFilter("");
+                setPage(1);
+              }}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? "bg-white text-[#141413] font-semibold shadow-xs border border-[#e4dfd5]"
+                  : "text-[#6b6979] hover:text-[#141413] hover:bg-white/60 border border-transparent"
+              }`}
+            >
+              <span>{tab.label}</span>
+              {tab.id === "PENDING" && pendingIndicatorLabel !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    active ? "bg-[#f4f1ff] text-[#4527d4]" : "bg-[#efebe3] text-[#4a4752]"
+                  }`}
+                >
+                  {pendingIndicatorLabel}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Paginated Candidate Entities Table */}
+      <DataTable
+        columns={columns}
+        rows={candidates}
+        getRowKey={(cand) => cand.candidate_entity_id}
+        isLoading={isLoading}
+        loadingMessage="Loading candidate entities..."
+        error={errorInfo ? `${errorInfo.title}: ${errorInfo.message}` : null}
+        errorTitle="Failed to Load Candidate Entities"
+        onRetry={() => void loadCandidates()}
+        emptyTitle={`No ${statusTab === "ALL" ? "" : statusTab.toLowerCase()} candidate entities found`}
+        emptyDescription="Try clearing your search or changing filters to view candidates from other sources or states."
+        emptyAction={
+          hasActiveFilters ? (
+            <Button type="button" variant="secondary" size="sm" onClick={handleResetFilters}>
+              Clear All Filters
+            </Button>
+          ) : undefined
+        }
+        onRowClick={(cand) => setSelectedCandidate(cand)}
+        selectedRowKey={selectedCandidate?.candidate_entity_id ?? null}
+        toolbar={
+          <FilterBar
+            hasActiveFilters={hasActiveFilters}
+            onReset={handleResetFilters}
+            resetLabel="Reset filters"
+          >
+            <SearchInput
               value={searchInput}
-              onChange={(e) => {
-                setSearchInput(e.target.value);
-                setPage(1);
-              }}
+              onChange={(val) => setSearchInput(val)}
               placeholder="Search name, canonical ID, or UUID..."
-              aria-label="Search candidate entities"
-              className="w-full rounded-lg border-2 border-ink bg-[#fff9f2] py-1.5 pl-8 pr-3 text-xs font-medium text-ink focus:outline-none"
+              ariaLabel="Search candidate entities"
             />
-          </div>
-
-          <div className="lg:col-span-2">
-            <select
+            <SelectFilter
               value={entityTypeFilter}
-              onChange={(e) => {
-                setEntityTypeFilter(e.target.value as "" | CandidateEntityType);
+              onChange={(val) => {
+                setEntityTypeFilter(val as "" | CandidateEntityType);
                 setPage(1);
               }}
-              aria-label="Filter by entity type"
-              className="w-full rounded-lg border-2 border-ink bg-white px-2.5 py-1.5 text-xs font-bold text-ink focus:outline-none cursor-pointer"
-            >
-              <option value="">All Types</option>
-              <option value="SKILL">SKILL</option>
-              <option value="ROLE">ROLE</option>
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
-            <select
+              options={ENTITY_TYPE_FILTER_OPTIONS}
+              ariaLabel="Filter by entity type"
+            />
+            <SelectFilter
               value={outcomeFilter}
-              onChange={(e) => {
-                setOutcomeFilter(e.target.value as "" | CandidateResolutionOutcome);
+              onChange={(val) => {
+                setOutcomeFilter(val as "" | CandidateResolutionOutcome);
                 setPage(1);
               }}
-              aria-label="Filter by resolution outcome"
-              className="w-full rounded-lg border-2 border-ink bg-white px-2.5 py-1.5 text-xs font-bold text-ink focus:outline-none cursor-pointer"
-            >
-              <option value="">All Resolutions</option>
-              <option value="NEW_CANONICAL">New Canonical</option>
-              <option value="MAPPED_EXISTING">Mapped Existing</option>
-              <option value="REJECTED">Rejected</option>
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
+              options={OUTCOME_FILTER_OPTIONS}
+              ariaLabel="Filter by resolution outcome"
+            />
             <input
               type="text"
               value={sourceFilter}
@@ -402,11 +624,8 @@ export function CandidateEntityReviewView({
               }}
               placeholder="Source (C01, C02...)"
               aria-label="Filter by source component"
-              className="w-full rounded-lg border-2 border-ink bg-white px-2.5 py-1.5 text-xs font-medium text-ink focus:outline-none"
+              className="h-9 rounded-lg border border-[#d8d3c8] bg-white px-3 text-xs text-[#141413] placeholder:text-[#8c8899] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
             />
-          </div>
-
-          <div className="lg:col-span-2 flex items-center gap-1.5">
             <input
               type="date"
               value={reviewedAfter}
@@ -416,260 +635,27 @@ export function CandidateEntityReviewView({
               }}
               title="Reviewed after date"
               aria-label="Reviewed after date"
-              className="w-full rounded-lg border-2 border-ink bg-white px-2 py-1.5 text-xs font-medium text-ink focus:outline-none"
+              className="h-9 rounded-lg border border-[#d8d3c8] bg-white px-2.5 text-xs text-[#141413] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
             />
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              title="Reset filters"
-              className="shrink-0 rounded-lg border-2 border-ink bg-[#fff9f2] px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-[#ffefdc] cursor-pointer"
-            >
-              <Filter className="size-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {notification && (
-          <div
-            className={`flex items-center justify-between gap-2 rounded-lg border-2 border-ink p-3 text-xs font-bold ${
-              notification.type === "success" ? "bg-[#d0ffa4] text-ink" : "bg-[#ffbaba] text-ink"
-            }`}
-          >
-            <span>{notification.message}</span>
-            <button
-              type="button"
-              onClick={() => setNotification(null)}
-              className="underline font-black cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {errorInfo && (
-          <div className="rounded-lg border-2 border-ink bg-[#ffbaba] p-3 text-xs text-ink">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" />
-                <div>
-                  <p className="font-black">{errorInfo.title}</p>
-                  <p className="font-medium">{errorInfo.message}</p>
-                  {errorInfo.requiresRelogin && (
-                    <Link
-                      href="/login?next=/admin/candidates/entities"
-                      className="mt-1 inline-block font-black underline"
-                    >
-                      Sign in again
-                    </Link>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadCandidates()}
-                className="rounded border border-ink bg-white px-2.5 py-1 font-bold text-ink cursor-pointer"
-              >
-                Retry
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* High-Density Queue Table */}
-      <div className="hard-shadow overflow-hidden rounded-xl border-2 border-ink bg-white">
-        {isLoading ? (
-          <div className="flex items-center justify-center gap-2 p-10 text-xs font-bold text-muted">
-            <Loader2 className="size-4 animate-spin text-ink" />
-            <span>Loading candidate entities...</span>
-          </div>
-        ) : errorInfo ? (
-          <div className="p-10 text-center space-y-2">
-            <p className="text-sm font-black text-ink">{errorInfo.title}</p>
-            <p className="text-xs text-muted">{errorInfo.message}</p>
-            <button
-              type="button"
-              onClick={() => void loadCandidates()}
-              className="mt-2 inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-[#fff9f2] px-3 py-1.5 text-xs font-bold text-ink hover:bg-[#ffefdc] cursor-pointer"
-            >
-              <RotateCcw className="size-3.5" />
-              Retry
-            </button>
-          </div>
-        ) : candidates.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <p className="text-sm font-black text-ink">
-              No {statusTab === "ALL" ? "" : statusTab.toLowerCase()} candidate entities found
-            </p>
-            <p className="text-xs text-muted">
-              Try clearing your search or changing filters to view candidates from other sources or states.
-            </p>
-            {(entityTypeFilter || outcomeFilter || sourceFilter || debouncedSearch || reviewedAfter) && (
-              <button
-                type="button"
-                onClick={handleResetFilters}
-                className="mt-2 inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-[#fff9f2] px-3 py-1.5 text-xs font-bold text-ink hover:bg-[#ffefdc] cursor-pointer"
-              >
-                Clear All Filters
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b-2 border-ink bg-[#FAF8F5] text-[11px] font-black uppercase tracking-wider text-muted">
-                  <th className="px-4 py-3">Submitted Name</th>
-                  <th className="px-3 py-3">Entity Type</th>
-                  <th className="px-3 py-3">Source</th>
-                  <th className="px-3 py-3 text-center">Submissions</th>
-                  <th className="px-3 py-3">Submitted Date</th>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3">Resolution</th>
-                  <th className="px-4 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-ink/10">
-                {candidates.map((cand) => {
-                  const normCtx = getNormalizationContext(cand.normalization_context);
-                  const hasSuggestions =
-                    Boolean(normCtx?.suggestions && normCtx.suggestions.length > 0);
-                  const hasRetiredNotice = Boolean(normCtx?.retired_canonical_match);
-
-                  return (
-                    <tr
-                      key={cand.candidate_entity_id}
-                      className="hover:bg-[#fff9f2] transition-colors"
-                    >
-                      <td className="px-4 py-2.5 align-top">
-                        <div className="font-black text-ink">{cand.submitted_name}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
-                          {cand.proposed_skill_type && (
-                            <span className="rounded bg-[#FAF8F5] px-1.5 py-0.5 border border-ink/15 font-bold">
-                              {cand.proposed_skill_type}
-                            </span>
-                          )}
-                          {hasSuggestions && (
-                            <span
-                              className="rounded bg-[#ffde4d]/60 px-1.5 py-0.5 border border-ink/20 font-bold text-ink"
-                              title="Non-authoritative normalization hints recorded"
-                            >
-                              {normCtx?.suggestions?.length} hint(s)
-                            </span>
-                          )}
-                          {hasRetiredNotice && (
-                            <span className="rounded bg-[#ffefdc] px-1.5 py-0.5 border border-ink/20 font-bold text-ink">
-                              Retired match context
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-2.5 align-top">
-                        <span className="inline-block rounded border border-ink bg-[#edddfc] px-2 py-0.5 text-[10px] font-black text-ink">
-                          {cand.entity_type}
-                        </span>
-                      </td>
-
-                      <td className="px-3 py-2.5 align-top">
-                        <span className="font-bold text-ink">
-                          {cand.source_component || "—"}
-                        </span>
-                        {cand.source_reference && (
-                          <span
-                            className="block max-w-[130px] truncate font-mono text-[10px] text-muted"
-                            title={cand.source_reference}
-                          >
-                            {cand.source_reference}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-2.5 text-center align-top">
-                        <span className="inline-flex min-w-6 items-center justify-center rounded-full border border-ink/30 bg-[#FAF8F5] px-1.5 py-0.5 font-mono text-[11px] font-black text-ink">
-                          {cand.submission_count}
-                        </span>
-                      </td>
-
-                      <td className="px-3 py-2.5 align-top whitespace-nowrap text-ink">
-                        {formatShortDate(cand.created_at)}
-                      </td>
-
-                      <td className="px-3 py-2.5 align-top">
-                        {renderStatusPill(cand.review_status)}
-                      </td>
-
-                      <td className="px-3 py-2.5 align-top">
-                        {cand.resolution_outcome ? (
-                          <div>
-                            <span className="font-bold text-ink block">
-                              {formatResolutionOutcomeLabel(cand.resolution_outcome)}
-                            </span>
-                            {(cand.canonical_id || cand.matched_entity_id) && (
-                              <span className="font-mono text-[10px] text-muted">
-                                {cand.canonical_id || cand.matched_entity_id}
-                                {cand.canonical_preferred_name
-                                  ? ` · ${cand.canonical_preferred_name}`
-                                  : ""}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-muted">
-                            {formatReviewStatusLabel(cand.review_status)}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-2.5 text-right align-top">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCandidate(cand)}
-                          className={`hard-shadow-sm inline-flex items-center gap-1 rounded-lg border-2 border-ink px-2.5 py-1 text-[11px] font-black text-ink cursor-pointer ${
-                            cand.review_status === "PENDING"
-                              ? "bg-[#FFE66D] hover:bg-[#ffde4d]"
-                              : "bg-white hover:bg-[#fff9f2]"
-                          }`}
-                        >
-                          <Eye className="size-3" />
-                          {cand.review_status === "PENDING" ? "Review" : "Inspect"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Pagination Footer */}
-        <div className="flex items-center justify-between border-t-2 border-ink bg-[#FAF8F5] px-4 py-3 text-xs">
-          <span className="font-semibold text-muted">
-            Page {page} · Showing {candidates.length} item(s)
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={page <= 1 || isLoading}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="hard-shadow-sm inline-flex items-center gap-1 rounded border-2 border-ink bg-white px-2.5 py-1 font-bold text-ink hover:bg-[#fff9f2] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronLeft className="size-3.5" />
-              Prev
-            </button>
-            <button
-              type="button"
-              disabled={!hasNextPage || isLoading}
-              onClick={() => setPage((p) => p + 1)}
-              className="hard-shadow-sm inline-flex items-center gap-1 rounded border-2 border-ink bg-white px-2.5 py-1 font-bold text-ink hover:bg-[#fff9f2] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-            >
-              Next
-              <ChevronRight className="size-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
+          </FilterBar>
+        }
+        footer={
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            totalCount={totalCount}
+            itemCount={candidates.length}
+            hasNextPage={hasNextPage}
+            isLoading={isLoading}
+            itemLabel="candidate entities"
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+          />
+        }
+      />
 
       {/* Slide-over Candidate Detail & Resolution Drawer */}
       <CandidateEntityDetailPanel

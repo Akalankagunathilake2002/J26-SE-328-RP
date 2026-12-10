@@ -1,587 +1,719 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import type {
-  CandidateEntityItem,
-  CandidateRelationshipItem,
-  DomainItem,
-  KnowledgeSourceItem,
-  SkillItem,
-} from "@/lib/ssksApi";
-import { fetchSsksCandidateRelationships, fetchSsksSkillsAll } from "@/lib/ssksApi";
-import { Clock, CheckCircle2, XCircle, ArrowRight, AlertCircle, Loader2, Filter, Search, RotateCcw, ChevronLeft, ChevronRight, ShieldCheck, ExternalLink, } from "lucide-react";
 import {
-  CandidateRefineModal, formatRelationshipType, getRelationshipBadgeColor,
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  FileText,
+  RotateCcw,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+
+import {
+  SsksApiError,
+  fetchSsksCandidateRelationshipsPage,
+  fetchSsksSkillById,
+  fetchSsksSources,
+  type CandidateRelationshipItem,
+  type CandidateReviewStatus,
+  type KnowledgeSourceItem,
+  type PaginatedListResult,
+  type SkillItem,
+} from "@/lib/ssksApi";
+import {
+  Button,
+  DEFAULT_ADMIN_PAGE_SIZE,
+  DataTable,
+  FilterBar,
+  PageHeader,
+  Pagination,
+  SelectFilter,
+  StatusBadge,
+  type DataTableColumn,
+} from "@/components/admin/ui";
+import { AsyncSkillCombobox } from "@/components/admin/knowledge/AsyncSkillCombobox";
+import {
+  CandidateRefineModal,
+  formatRelationshipType,
+  getRelationshipBadgeColor,
+  resolveRelationshipTypeTone,
 } from "./CandidateRefineModal";
-import { CandidateEntityReviewView } from "./CandidateEntityReviewView";
+import { CandidateRelationshipDetailDrawer } from "./CandidateRelationshipDetailDrawer";
+import { formatShortDate } from "./candidateEntityHelpers";
 
 export { formatRelationshipType, getRelationshipBadgeColor };
 
-interface AdminCandidatesViewProps {
-  initialCandidates: CandidateRelationshipItem[];
+export type RelationshipStatusTab = "PENDING" | "APPROVED" | "REJECTED" | "ALL";
+
+export interface AdminCandidatesViewProps {
+  initialPage?: PaginatedListResult<CandidateRelationshipItem>;
+  initialCandidates?: CandidateRelationshipItem[];
+  initialSkillNames?: Record<string, string>;
   initialSkills?: SkillItem[];
-  initialEntityCandidates?: CandidateEntityItem[];
-  initialEntityCandidatesError?: string | null;
-  initialDomains?: DomainItem[];
   initialSources?: KnowledgeSourceItem[];
-  initialTab?: CandidateTab;
+  initialError?: string | null;
   reviewerId?: string;
 }
 
-type CandidateTab = "RELATIONSHIPS" | "ENTITIES";
+const RELATIONSHIP_TYPE_FILTER_OPTIONS = [
+  { value: "", label: "All Relationship Types" },
+  { value: "EQUIVALENT_TO", label: "Equivalent To" },
+  { value: "BROADER_THAN", label: "Broader Than" },
+  { value: "NARROWER_THAN", label: "Narrower Than" },
+  { value: "PART_OF", label: "Part Of" },
+  { value: "PREREQUISITE_OF", label: "Prerequisite Of" },
+  { value: "RELATED_TO", label: "Related To" },
+];
 
-const ITEMS_PER_PAGE = 10;
-
-// In-memory module cache to avoid refetching skill catalogue repeatedly
-let cachedSkillsCatalogue: Map<string, string> | null = null;
-
-// Renders skill card displaying preferred_name prominently with canonical ID underneath
-function renderSkillBadge(skillId: string, skillsMap: Map<string, string>, isLoading: boolean) {
-  const hasSkill = skillsMap.has(skillId);
-  const skillName = hasSkill ? skillsMap.get(skillId)! : `Unknown skill (${skillId})`;
-
-  return (
-    <div className="hard-shadow-sm flex flex-col justify-center rounded-lg border-2 border-ink bg-[#fff9f2] px-3.5 py-1.5 min-w-[140px] sm:min-w-[170px] max-w-[280px]">
-      <div className="flex items-center gap-1.5">
-        {isLoading && !hasSkill ? (
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-muted animate-pulse">
-            <Loader2 className="size-3 animate-spin text-ink" />
-            <span>Loading skill...</span>
-          </span>
-        ) : (
-          <span
-            className={`text-xs sm:text-sm font-black truncate text-ink ${!hasSkill ? "italic text-ink/75" : ""
-              }`}
-            title={skillName}
-          >
-            {skillName}
-          </span>
-        )}
-      </div>
-      <span className="font-mono text-[10px] sm:text-[11px] font-bold text-muted mt-0.5 tracking-tight">
-        {skillId}
-      </span>
-    </div>
-  );
+function formatRelationshipLoadError(err: unknown): {
+  title: string;
+  message: string;
+  requiresRelogin: boolean;
+} {
+  if (err instanceof SsksApiError) {
+    if (err.status === 401) {
+      return {
+        title: "Authentication Required",
+        message: err.detail || "Your session has expired. Sign in again to continue.",
+        requiresRelogin: true,
+      };
+    }
+    if (err.status === 403) {
+      return {
+        title: "Permission Denied",
+        message:
+          err.detail ||
+          "Your signed-in account does not have permission to review candidate relationships.",
+        requiresRelogin: false,
+      };
+    }
+    return {
+      title: `Failed to Load Candidate Relationships (HTTP ${err.status || "Error"})`,
+      message: err.detail || err.message,
+      requiresRelogin: false,
+    };
+  }
+  return {
+    title: "Failed to Load Candidate Relationships",
+    message: err instanceof Error ? err.message : "Unable to load candidate relationships from SSKS.",
+    requiresRelogin: false,
+  };
 }
 
 export function AdminCandidatesView({
+  initialPage,
   initialCandidates,
+  initialSkillNames = {},
   initialSkills,
-  initialEntityCandidates,
-  initialEntityCandidatesError = null,
-  initialDomains,
-  initialSources,
-  initialTab = "RELATIONSHIPS",
+  initialSources = [],
+  initialError = null,
   reviewerId = "admin-reviewer",
 }: AdminCandidatesViewProps) {
-  const [activeTab, setActiveTab] = useState<CandidateTab>(initialTab);
-  const [candidates, setCandidates] = useState<CandidateRelationshipItem[]>(initialCandidates);
-  const [entityPendingCount, setEntityPendingCount] = useState<number>(
-    () => (initialEntityCandidates ?? []).filter((c) => c.review_status === "PENDING").length,
-  );
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [searchTerm, setSearchTerm] = useState("");
-  const [page, setPage] = useState(1);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const seedItems = initialPage?.items ?? initialCandidates ?? [];
+  const hasSeedData = Boolean(initialPage || initialCandidates !== undefined);
 
-  // Active candidate and mode for Refine & Verify modal
+  const [statusTab, setStatusTab] = useState<RelationshipStatusTab>("PENDING");
+  const [sourceSkillFilter, setSourceSkillFilter] = useState("");
+  const [sourceSkillLabel, setSourceSkillLabel] = useState("");
+  const [targetSkillFilter, setTargetSkillFilter] = useState("");
+  const [targetSkillLabel, setTargetSkillLabel] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_ADMIN_PAGE_SIZE);
+
+  const [candidates, setCandidates] = useState<CandidateRelationshipItem[]>(seedItems);
+  const [totalCount, setTotalCount] = useState<number | null>(initialPage?.totalCount ?? null);
+  const [hasNextPage, setHasNextPage] = useState<boolean>(initialPage?.hasNextPage ?? false);
+  const [isLoading, setIsLoading] = useState<boolean>(!hasSeedData && !initialError);
+  const [errorInfo, setErrorInfo] = useState<{
+    title: string;
+    message: string;
+    requiresRelogin?: boolean;
+  } | null>(() =>
+    initialError
+      ? {
+          title: "Failed to Load Candidate Relationships",
+          message: initialError,
+        }
+      : null,
+  );
+
+  const [sources, setSources] = useState<KnowledgeSourceItem[]>(initialSources);
+  const [skillNames, setSkillNames] = useState<Record<string, string>>(() => {
+    const merged: Record<string, string> = { ...initialSkillNames };
+    for (const skill of initialSkills ?? []) {
+      merged[skill.skill_id] = skill.preferred_name;
+    }
+    return merged;
+  });
+
+  const [inspectCandidate, setInspectCandidate] = useState<CandidateRelationshipItem | null>(null);
   const [activeCandidate, setActiveCandidate] = useState<CandidateRelationshipItem | null>(null);
   const [modalMode, setModalMode] = useState<"REFINE_AND_VERIFY" | "REJECT">("REFINE_AND_VERIFY");
-
-  // Notification toast state
   const [notification, setNotification] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
 
-  // Skill lookup map and fetch states
-  const [skillsMap, setSkillsMap] = useState<Map<string, string>>(() => {
-    if (initialSkills && initialSkills.length > 0) {
-      const map = new Map(initialSkills.map((s) => [s.skill_id, s.preferred_name]));
-      cachedSkillsCatalogue = map;
-      return map;
-    }
-    return cachedSkillsCatalogue || new Map();
-  });
-  const [isSkillsLoading, setIsSkillsLoading] = useState<boolean>(() => {
-    if (initialSkills && initialSkills.length > 0) return false;
-    return !cachedSkillsCatalogue || cachedSkillsCatalogue.size === 0;
-  });
-  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const skillNamesRef = useRef(skillNames);
+  const skipInitialFetchRef = useRef<boolean>(hasSeedData && !initialError);
+  const requestSeqRef = useRef(0);
 
-  // Retrieve canonical skills on mount when not preloaded
   useEffect(() => {
-    let isMounted = true;
+    skillNamesRef.current = skillNames;
+  }, [skillNames]);
 
-    if (skillsMap.size === 0) {
-      fetchSsksSkillsAll()
-        .then((skills) => {
-          if (isMounted) {
-            const map = new Map(skills.map((s) => [s.skill_id, s.preferred_name]));
-            cachedSkillsCatalogue = map;
-            setSkillsMap(map);
-            setIsSkillsLoading(false);
-          }
-        })
-        .catch((err: unknown) => {
-          if (isMounted) {
-            const msg = err instanceof Error ? err.message : "Failed to load canonical skills";
-            setSkillsError(msg);
-            setIsSkillsLoading(false);
-          }
-        });
-    }
+  const skillsMap = useMemo(() => new Map(Object.entries(skillNames)), [skillNames]);
+  const sourcesMap = useMemo(() => new Map(sources.map((s) => [s.source_id, s])), [sources]);
 
+  // Lazy-load knowledge sources if not provided by SSR.
+  useEffect(() => {
+    if (initialSources.length > 0) return;
+    let active = true;
+    fetchSsksSources({ limit: 100 })
+      .then((res) => {
+        if (active) setSources(res);
+      })
+      .catch(() => {});
     return () => {
-      isMounted = false;
+      active = false;
     };
-  }, [skillsMap.size]);
+  }, [initialSources]);
 
-  const pendingCount = useMemo(() => {
-    return candidates.filter((c) => c.review_status === "PENDING").length;
+  // Targeted lookup of preferred names only for canonical skill IDs visible on the current page.
+  useEffect(() => {
+    const missingIds = Array.from(
+      new Set(
+        candidates.flatMap((rel) => [
+          rel.source_skill_id,
+          rel.target_skill_id,
+          ...(rel.canonical_relationship
+            ? [
+                rel.canonical_relationship.source_skill_id,
+                rel.canonical_relationship.target_skill_id,
+              ]
+            : []),
+        ]),
+      ),
+    ).filter((id) => id && !skillNamesRef.current[id]);
+
+    if (missingIds.length === 0) return;
+
+    let active = true;
+    const resolveMissing = async () => {
+      const results = await Promise.allSettled(
+        missingIds.slice(0, 30).map((id) => fetchSsksSkillById(id)),
+      );
+      if (!active) return;
+      const additions: Record<string, string> = {};
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") {
+          additions[missingIds[idx]] = res.value.preferred_name;
+        }
+      });
+      if (Object.keys(additions).length > 0) {
+        setSkillNames((prev) => ({ ...prev, ...additions }));
+      }
+    };
+
+    void resolveMissing();
+    return () => {
+      active = false;
+    };
   }, [candidates]);
 
-  // Refresh candidate relationships and canonical skills from API
-  const handleRefresh = async () => {
-    setIsRefreshing(true);
-    setNotification(null);
+  const fetchQueue = useCallback(async () => {
+    const reviewStatus: CandidateReviewStatus | undefined =
+      statusTab === "ALL" ? undefined : statusTab;
+
+    return fetchSsksCandidateRelationshipsPage({
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+      review_status: reviewStatus,
+      source_skill_id: sourceSkillFilter || undefined,
+      target_skill_id: targetSkillFilter || undefined,
+      relationship_type: typeFilter || undefined,
+    });
+  }, [statusTab, page, pageSize, sourceSkillFilter, targetSkillFilter, typeFilter]);
+
+  const loadCandidates = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setIsLoading(true);
+    setErrorInfo(null);
     try {
-      const [candsResult, skillsResult] = await Promise.allSettled([
-        fetchSsksCandidateRelationships({ limit: 500 }),
-        fetchSsksSkillsAll(),
-      ]);
-
-      if (candsResult.status === "fulfilled") {
-        setCandidates(candsResult.value);
-      } else {
-        const msg =
-          candsResult.reason instanceof Error
-            ? candsResult.reason.message
-            : "Failed to refresh candidates";
-        setNotification({ type: "error", message: msg });
-      }
-
-      if (skillsResult.status === "fulfilled") {
-        const map = new Map(skillsResult.value.map((s) => [s.skill_id, s.preferred_name]));
-        cachedSkillsCatalogue = map;
-        setSkillsMap(map);
-        setSkillsError(null);
-      } else {
-        const msg =
-          skillsResult.reason instanceof Error
-            ? skillsResult.reason.message
-            : "Failed to refresh canonical skills";
-        setSkillsError(msg);
-      }
+      const res = await fetchQueue();
+      if (seq !== requestSeqRef.current) return;
+      setCandidates(res.items);
+      setTotalCount(res.totalCount);
+      setHasNextPage(res.hasNextPage);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      const formatted = formatRelationshipLoadError(err);
+      setCandidates([]);
+      setTotalCount(null);
+      setHasNextPage(false);
+      setErrorInfo(formatted);
     } finally {
-      setIsRefreshing(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
+  }, [fetchQueue]);
+
+  useEffect(() => {
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
+
+    let active = true;
+    const seq = ++requestSeqRef.current;
+    const run = async () => {
+      await Promise.resolve();
+      if (!active || seq !== requestSeqRef.current) return;
+      setIsLoading(true);
+      setErrorInfo(null);
+      try {
+        const res = await fetchQueue();
+        if (!active || seq !== requestSeqRef.current) return;
+        setCandidates(res.items);
+        setTotalCount(res.totalCount);
+        setHasNextPage(res.hasNextPage);
+      } catch (err) {
+        if (!active || seq !== requestSeqRef.current) return;
+        const formatted = formatRelationshipLoadError(err);
+        setCandidates([]);
+        setTotalCount(null);
+        setHasNextPage(false);
+        setErrorInfo(formatted);
+      } finally {
+        if (active && seq === requestSeqRef.current) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      active = false;
+    };
+  }, [fetchQueue]);
+
+  const handleResetFilters = () => {
+    setSourceSkillFilter("");
+    setSourceSkillLabel("");
+    setTargetSkillFilter("");
+    setTargetSkillLabel("");
+    setTypeFilter("");
+    setPage(1);
   };
 
-  const filteredCandidates = useMemo(() => {
-    return candidates.filter((item) => {
-      const matchesStatus =
-        statusFilter === "ALL" ? true : item.review_status === statusFilter;
+  const handleModalSuccess = (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => {
+    const srcName = skillNames[updated.source_skill_id] || updated.source_skill_id;
+    const tgtName = skillNames[updated.target_skill_id] || updated.target_skill_id;
 
-      const q = searchTerm.toLowerCase().trim();
-      const sourceName = (skillsMap.get(item.source_skill_id) || "").toLowerCase();
-      const targetName = (skillsMap.get(item.target_skill_id) || "").toLowerCase();
+    if (action === "APPROVE") {
+      setNotification({
+        type: "success",
+        message: `Candidate relationship between "${srcName}" and "${tgtName}" was successfully verified, promoted to canonical, and published into active knowledge.`,
+      });
+    } else {
+      setNotification({
+        type: "success",
+        message: `Candidate relationship between "${srcName}" and "${tgtName}" was rejected.`,
+      });
+    }
 
-      const matchesSearch =
-        !q ||
-        sourceName.includes(q) ||
-        targetName.includes(q) ||
-        item.source_skill_id.toLowerCase().includes(q) ||
-        item.target_skill_id.toLowerCase().includes(q) ||
-        item.proposed_relationship_type.toLowerCase().includes(q) ||
-        item.candidate_relationship_id.toLowerCase().includes(q) ||
-        (item.review_note && item.review_note.toLowerCase().includes(q)) ||
-        (item.evidence_description && item.evidence_description.toLowerCase().includes(q));
-
-      return matchesStatus && matchesSearch;
-    });
-  }, [candidates, statusFilter, searchTerm, skillsMap]);
-
-  // Pagination
-  const totalPages = Math.ceil(filteredCandidates.length / ITEMS_PER_PAGE) || 1;
-  const paginatedCandidates = useMemo(() => {
-    const start = (page - 1) * ITEMS_PER_PAGE;
-    return filteredCandidates.slice(start, start + ITEMS_PER_PAGE);
-  }, [filteredCandidates, page]);
-
-  // Open Refine & Verify Workbench modal
-  const handleOpenWorkbench = (
-    candidate: CandidateRelationshipItem,
-    mode: "REFINE_AND_VERIFY" | "REJECT" = "REFINE_AND_VERIFY",
-  ) => {
-    setActiveCandidate(candidate);
-    setModalMode(mode);
+    if (inspectCandidate?.candidate_relationship_id === updated.candidate_relationship_id) {
+      setInspectCandidate(updated);
+    }
+    void loadCandidates();
   };
 
-  // Handle successful approval or rejection from modal
-  const handleModalSuccess = (
-    updated: CandidateRelationshipItem,
-    action: "APPROVE" | "REJECT",
-  ) => {
-    setCandidates((prev) =>
-      prev.map((c) =>
-        c.candidate_relationship_id === updated.candidate_relationship_id ? updated : c,
-      ),
+  const hasActiveFilters = Boolean(sourceSkillFilter || targetSkillFilter || typeFilter);
+  const isUnfilteredPending = statusTab === "PENDING" && !hasActiveFilters;
+  const pendingIndicatorLabel =
+    isUnfilteredPending && !errorInfo
+      ? totalCount !== null
+        ? `${totalCount}`
+        : hasNextPage
+          ? `${candidates.length}+`
+          : `${candidates.length}`
+      : null;
+
+  const renderSkillCell = (skillId: string) => {
+    const name = skillNames[skillId];
+    return (
+      <div className="min-w-[140px] max-w-[210px]">
+        <p className="truncate font-semibold text-[#141413]" title={name || skillId}>
+          {name || skillId}
+        </p>
+        <p className="mt-0.5 font-mono text-[11px] text-[#6b6979]">{skillId}</p>
+      </div>
     );
-
-    setNotification({
-      type: "success",
-      message:
-        action === "APPROVE"
-          ? `Candidate ${updated.candidate_relationship_id} was successfully verified, promoted to canonical, and published into active knowledge.`
-          : `Candidate relationship ${updated.candidate_relationship_id} was rejected.`,
-    });
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "APPROVED":
+  const columns: DataTableColumn<CandidateRelationshipItem>[] = [
+    {
+      key: "source",
+      header: "Source Skill",
+      render: (cand) => renderSkillCell(cand.source_skill_id),
+    },
+    {
+      key: "relationship",
+      header: "Proposed Relationship",
+      render: (cand) => (
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <StatusBadge
+              tone={resolveRelationshipTypeTone(cand.proposed_relationship_type)}
+              label={formatRelationshipType(cand.proposed_relationship_type)}
+            />
+            <ArrowRight className="size-3.5 text-[#8c8899]" aria-hidden="true" />
+          </div>
+          {cand.confidence_score !== null && (
+            <p className="text-[11px] text-[#6b6979]">
+              Confidence: {Math.round(cand.confidence_score * 100)}%
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "target",
+      header: "Target Skill",
+      render: (cand) => renderSkillCell(cand.target_skill_id),
+    },
+    {
+      key: "evidence",
+      header: "Evidence & Source",
+      render: (cand) => {
+        const src = cand.source_id ? sourcesMap.get(cand.source_id) : undefined;
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#d0ffa4] px-2.5 py-0.5 text-xs font-black uppercase text-ink">
-            <CheckCircle2 className="size-3.5" />
-            Approved &amp; Verified
-          </span>
+          <div className="min-w-[140px] max-w-[220px] space-y-1">
+            {cand.evidence_description ? (
+              <p
+                className="line-clamp-2 text-xs text-[#4a4752]"
+                title={cand.evidence_description}
+              >
+                {cand.evidence_description}
+              </p>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] italic text-[#8c8899]">
+                <FileText className="size-3" aria-hidden="true" />
+                No evidence excerpt
+              </span>
+            )}
+            <p className="font-mono text-[10px] text-[#6b6979] truncate">
+              {src ? `${src.source_code}` : cand.source_id || "No source"}
+            </p>
+          </div>
         );
-      case "REJECTED":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#ffbaba] px-2.5 py-0.5 text-xs font-black uppercase text-ink">
-            <XCircle className="size-3.5" />
-            Rejected
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink bg-[#ffde4d] px-2.5 py-0.5 text-xs font-black uppercase text-ink">
-            <Clock className="size-3.5" />
-            Pending Review
-          </span>
-        );
-    }
-  };
+      },
+    },
+    {
+      key: "submitted",
+      header: "Created",
+      render: (cand) => (
+        <span className="whitespace-nowrap text-xs text-[#4a4752]">
+          {formatShortDate(cand.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      render: (cand) => (
+        <div className="space-y-1">
+          <StatusBadge status={cand.review_status} dot />
+          {cand.canonical_relationship_id && (
+            <p className="font-mono text-[10px] text-[#6b6979] truncate max-w-[120px]">
+              {cand.canonical_relationship_id}
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      align: "right",
+      render: (cand) => (
+        <div
+          className="flex flex-wrap items-center justify-end gap-1.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setInspectCandidate(cand)}
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            Inspect
+          </Button>
+          {cand.review_status === "PENDING" && (
+            <>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setActiveCandidate(cand);
+                  setModalMode("REFINE_AND_VERIFY");
+                }}
+              >
+                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                Refine &amp; Verify
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  setActiveCandidate(cand);
+                  setModalMode("REJECT");
+                }}
+              >
+                <XCircle className="size-3.5" aria-hidden="true" />
+                Reject
+              </Button>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="hard-shadow rounded-xl border-2 border-ink bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-ink bg-[#ffde4d] px-2.5 py-0.5 text-xs font-black uppercase tracking-wider text-ink">
-              <ShieldCheck className="size-3.5" />
-              SSKS Admin Workbench
-            </div>
-            <h1 className="mt-2 text-2xl font-black text-ink sm:text-3xl">
-              {activeTab === "ENTITIES"
-                ? "Candidate Entity Review"
-                : "Refine & Verify Candidate Relationships"}
-            </h1>
-            <p className="mt-1 text-xs text-muted sm:text-sm">
-              {activeTab === "ENTITIES"
-                ? "Inspect unknown skill and role submissions, provenance, and resolve them as new canonical concepts, mappings, or rejections."
-                : "Inspect candidate relationships, refine types and directional hierarchy, record supporting evidence, and publish canonical ontology records."}
-            </p>
-          </div>
-
-          {activeTab === "RELATIONSHIPS" ? (
-            <button onClick={handleRefresh} disabled={isRefreshing} className="hard-shadow-sm flex shrink-0 items-center justify-center gap-2 whitespace-nowrap self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-4 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] disabled:opacity-50 cursor-pointer sm:self-auto">
-              <RotateCcw className={`size-3.5 shrink-0 ${isRefreshing ? "animate-spin" : ""}`} />
-              Refresh Queue
-            </button>
-          ) : (
+      <PageHeader
+        breadcrumbs={[
+          { label: "Admin", href: "/admin" },
+          { label: "Candidate Reviews" },
+          { label: "Candidate Relationships" },
+        ]}
+        title="Refine & Verify Candidate Relationships"
+        description="Inspect supporting evidence, adjust relationship direction and ontology type, and publish verified relationships to SSKS."
+        actions={
+          <>
             <Link
               href="/admin/candidates/entities"
-              className="hard-shadow-sm flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap self-start rounded-lg border-2 border-ink bg-[#fff9f2] px-3.5 py-2 text-xs font-bold text-ink hover:bg-[#ffefdc] sm:self-auto"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs font-medium text-[#141413] transition-colors hover:bg-[#faf8f5]"
             >
-              <span>Dedicated Entity View</span>
-              <ArrowRight className="size-3.5" />
+              Entity Reviews
+              <ArrowRight className="size-3.5 text-[#6b6979]" aria-hidden="true" />
             </Link>
-          )}
-        </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void loadCandidates()}
+              disabled={isLoading}
+            >
+              <RotateCcw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+              Refresh Queue
+            </Button>
+          </>
+        }
+      />
 
-        {/* Tab Switcher */}
-        <div className="mt-6 flex flex-wrap gap-2 border-b-2 border-ink/10 pb-1">
-          <button
-            onClick={() => setActiveTab("RELATIONSHIPS")}
-            className={`hard-shadow-sm flex items-center gap-2 rounded-lg border-2 px-4 py-2 text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${activeTab === "RELATIONSHIPS"
-              ? "border-ink bg-[#7df9ff] text-ink translate-y-0.5"
-              : "border-ink/20 bg-[#fff9f2] text-muted hover:border-ink hover:bg-white hover:text-ink"
-              }`}
-          >
-            <span>Relationship Candidates</span>
-            <span className="rounded-full bg-white/80 px-2 py-0.2 text-[10px] font-bold border border-ink/20">
-              {candidates.length}
-            </span>
-            {pendingCount > 0 && (
-              <span className="rounded-full bg-[#eba0ff] px-1.5 py-0.2 text-[10px] font-extrabold text-ink border border-ink/30">
-                {pendingCount} Pending
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab("ENTITIES")}
-            className={`hard-shadow-sm flex items-center gap-2 rounded-lg border-2 px-4 py-2 text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${activeTab === "ENTITIES"
-              ? "border-ink bg-[#7df9ff] text-ink translate-y-0.5"
-              : "border-ink/20 bg-[#fff9f2] text-muted hover:border-ink hover:bg-white hover:text-ink"
-              }`}
-          >
-            <span>Entity Candidates</span>
-            {entityPendingCount > 0 && (
-              <span className="rounded-full bg-[#eba0ff] px-1.5 py-0.2 text-[10px] font-extrabold text-ink border border-ink/30">
-                {entityPendingCount} Pending
-              </span>
-            )}
-          </button>
-        </div>
-
-        {/* Search & Status Filters for Relationship Candidates */}
-        {activeTab === "RELATIONSHIPS" && (
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-              <input
-                type="text"
-                placeholder="Search candidates by skill name, ID, relationship type, or evidence..."
-                value={searchTerm}
-                onChange={(e) => {
-                  setSearchTerm(e.target.value);
-                  setPage(1);
-                }}
-                className="hard-shadow-sm w-full rounded-lg border-2 border-ink bg-[#fff9f2] py-2 pl-9 pr-3 text-xs font-medium text-ink placeholder:text-muted focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Filter className="size-4 text-muted" />
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="hard-shadow-sm rounded-lg border-2 border-ink bg-white px-3 py-2 text-xs font-bold text-ink focus:outline-none cursor-pointer"
-              >
-                <option value="ALL">All Review Statuses ({candidates.length})</option>
-                <option value="PENDING">Pending Only ({pendingCount})</option>
-                <option value="APPROVED">Approved</option>
-                <option value="REJECTED">Rejected</option>
-              </select>
-            </div>
-          </div>
-        )}
-
-        {notification && (
-          <div
-            className={`mt-4 flex items-center justify-between rounded-lg border-2 border-ink p-3 text-xs font-bold ${notification.type === "success" ? "bg-[#d0ffa4] text-ink" : "bg-[#ffbaba] text-ink"
-              }`}
-          >
+      {notification && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+            notification.type === "success"
+              ? "border-[#cce4d8] bg-[#f4fbf7] text-[#1f6246]"
+              : "border-[#f3c5ca] bg-[#fff5f6] text-[#8f2631]"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
             <span>{notification.message}</span>
-            <button
-              onClick={() => setNotification(null)}
-              className="ml-2 underline text-xs cursor-pointer font-black"
-            >
-              Dismiss
-            </button>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => setNotification(null)}
+            className="font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
-        {skillsError && (
-          <div className="mt-4 flex items-center justify-between rounded-lg border-2 border-ink bg-[#ffbaba] p-3 text-xs font-bold text-ink">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="size-4 text-ink shrink-0" />
-              <span>Skill catalogue error: {skillsError}. Displaying canonical IDs.</span>
-            </div>
-            <button
-              onClick={() => setSkillsError(null)}
-              className="ml-2 underline text-xs cursor-pointer font-black"
-            >
-              Dismiss
-            </button>
+      {errorInfo?.requiresRelogin && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f3c5ca] bg-[#fff5f6] px-4 py-3 text-xs text-[#8f2631]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold">{errorInfo.title}:</strong> {errorInfo.message}
+            </span>
           </div>
-        )}
+          <Link
+            href="/login?next=/admin/candidates"
+            className="font-semibold underline hover:text-[#141413]"
+          >
+            Sign in again
+          </Link>
+        </div>
+      )}
+
+      {/* Status Section Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#e4dfd5] bg-[#faf8f5] p-1.5">
+        {(
+          [
+            { id: "PENDING", label: "Pending" },
+            { id: "APPROVED", label: "Approved" },
+            { id: "REJECTED", label: "Rejected" },
+            { id: "ALL", label: "All Relationships" },
+          ] as const
+        ).map((tab) => {
+          const active = statusTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setStatusTab(tab.id);
+                setPage(1);
+              }}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? "bg-white text-[#141413] font-semibold shadow-xs border border-[#e4dfd5]"
+                  : "text-[#6b6979] hover:text-[#141413] hover:bg-white/60 border border-transparent"
+              }`}
+            >
+              <span>{tab.label}</span>
+              {tab.id === "PENDING" && pendingIndicatorLabel !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    active ? "bg-[#f4f1ff] text-[#4527d4]" : "bg-[#efebe3] text-[#4a4752]"
+                  }`}
+                >
+                  {pendingIndicatorLabel}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* TAB 1: RELATIONSHIP CANDIDATES */}
-      {activeTab === "RELATIONSHIPS" && (
-        <div className="space-y-4">
-          {paginatedCandidates.length === 0 ? (
-            <div className="hard-shadow rounded-xl border-2 border-ink bg-white p-8 text-center text-muted">
-              <p className="font-bold">No candidate relationships found matching your filters</p>
-            </div>
-          ) : (
-            paginatedCandidates.map((cand) => {
-              const isPending = cand.review_status === "PENDING";
+      {/* Server-Side Paginated Candidate Relationships Table */}
+      <DataTable
+        columns={columns}
+        rows={candidates}
+        getRowKey={(cand) => cand.candidate_relationship_id}
+        isLoading={isLoading}
+        loadingMessage="Loading candidate relationships..."
+        error={errorInfo ? `${errorInfo.title}: ${errorInfo.message}` : null}
+        errorTitle="Failed to Load Candidate Relationships"
+        onRetry={() => void loadCandidates()}
+        emptyTitle={`No ${statusTab === "ALL" ? "" : statusTab.toLowerCase()} candidate relationships found`}
+        emptyDescription="Select a source skill, target skill, or relationship type filter, or switch queue status tabs."
+        emptyAction={
+          hasActiveFilters ? (
+            <Button type="button" variant="secondary" size="sm" onClick={handleResetFilters}>
+              Clear All Filters
+            </Button>
+          ) : undefined
+        }
+        onRowClick={(cand) => setInspectCandidate(cand)}
+        selectedRowKey={inspectCandidate?.candidate_relationship_id ?? null}
+        toolbar={
+          <FilterBar
+            hasActiveFilters={hasActiveFilters}
+            onReset={handleResetFilters}
+            resetLabel="Reset filters"
+          >
+            <AsyncSkillCombobox
+              value={sourceSkillFilter}
+              selectedLabel={sourceSkillLabel}
+              onChange={(skill) => {
+                setSourceSkillFilter(skill?.skill_id ?? "");
+                setSourceSkillLabel(skill?.preferred_name ?? "");
+                if (skill) {
+                  setSkillNames((prev) => ({
+                    ...prev,
+                    [skill.skill_id]: skill.preferred_name,
+                  }));
+                }
+                setPage(1);
+              }}
+              placeholder="Filter by source skill…"
+              ariaLabel="Filter by source skill"
+              className="min-w-[200px]"
+            />
+            <AsyncSkillCombobox
+              value={targetSkillFilter}
+              selectedLabel={targetSkillLabel}
+              onChange={(skill) => {
+                setTargetSkillFilter(skill?.skill_id ?? "");
+                setTargetSkillLabel(skill?.preferred_name ?? "");
+                if (skill) {
+                  setSkillNames((prev) => ({
+                    ...prev,
+                    [skill.skill_id]: skill.preferred_name,
+                  }));
+                }
+                setPage(1);
+              }}
+              placeholder="Filter by target skill…"
+              ariaLabel="Filter by target skill"
+              className="min-w-[200px]"
+            />
+            <SelectFilter
+              value={typeFilter}
+              onChange={(val) => {
+                setTypeFilter(val);
+                setPage(1);
+              }}
+              options={RELATIONSHIP_TYPE_FILTER_OPTIONS}
+              ariaLabel="Filter by proposed relationship type"
+            />
+          </FilterBar>
+        }
+        footer={
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            totalCount={totalCount}
+            itemCount={candidates.length}
+            hasNextPage={hasNextPage}
+            isLoading={isLoading}
+            itemLabel="candidate relationships"
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+          />
+        }
+      />
 
-              return (
-                <div
-                  key={cand.candidate_relationship_id}
-                  className="hard-shadow rounded-xl border-2 border-ink bg-white p-5 transition-transform hover:-translate-y-0.5"
-                >
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-black text-ink">
-                          {cand.candidate_relationship_id}
-                        </span>
-                        {getStatusBadge(cand.review_status)}
+      {/* Evidence & Audit Inspection Drawer */}
+      <CandidateRelationshipDetailDrawer
+        candidate={inspectCandidate}
+        skillsMap={skillsMap}
+        sources={sources}
+        onClose={() => setInspectCandidate(null)}
+        onOpenRefine={(cand) => {
+          setInspectCandidate(null);
+          setActiveCandidate(cand);
+          setModalMode("REFINE_AND_VERIFY");
+        }}
+        onOpenReject={(cand) => {
+          setInspectCandidate(null);
+          setActiveCandidate(cand);
+          setModalMode("REJECT");
+        }}
+      />
 
-                        {cand.canonical_relationship_id && (
-                          <span className="hard-shadow-sm rounded bg-[#edddfc] border border-ink px-2 py-0.5 text-[10px] font-black uppercase text-ink">
-                            Canonical: {cand.canonical_relationship_id}
-                          </span>
-                        )}
-
-                        {cand.confidence_score !== null && (
-                          <span className="hard-shadow-sm rounded bg-[#fff9f2] border border-ink px-2 py-0.5 text-[11px] font-bold text-ink">
-                            Confidence: {Math.round(cand.confidence_score * 100)}%
-                          </span>
-                        )}
-
-                        {cand.source_id && (
-                          <span className="text-[11px] text-muted">
-                            Source: {cand.source_id}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Relationship Visual Representation: Source Skill → Readable Relation → Target Skill */}
-                      <div className="flex flex-wrap items-center gap-2.5 pt-1.5">
-                        {renderSkillBadge(cand.source_skill_id, skillsMap, isSkillsLoading)}
-
-                        <span
-                          className={`hard-shadow-sm flex items-center gap-1.5 rounded-lg border-2 border-ink px-3 py-1.5 text-xs font-black uppercase text-ink ${getRelationshipBadgeColor(
-                            cand.proposed_relationship_type,
-                          )}`}
-                          title={`Relationship type: ${cand.proposed_relationship_type}`}
-                        >
-                          <span>{formatRelationshipType(cand.proposed_relationship_type)}</span>
-                          <ArrowRight className="size-3.5 stroke-[2.5]" />
-                        </span>
-
-                        {renderSkillBadge(cand.target_skill_id, skillsMap, isSkillsLoading)}
-                      </div>
-
-                      {/* Evidence & Provenance Details if Available */}
-                      {(cand.evidence_description || cand.evidence_url || cand.review_note) && (
-                        <div className="mt-2 space-y-1 text-xs">
-                          {cand.evidence_description && (
-                            <p className="text-ink/90 font-medium">
-                              <span className="font-bold text-ink">Evidence:</span> {cand.evidence_description}
-                            </p>
-                          )}
-                          {cand.evidence_url && (
-                            <p className="flex items-center gap-1 text-blue-700">
-                              <span className="font-bold text-ink">Documentation:</span>
-                              <a
-                                href={cand.evidence_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 underline hover:text-blue-900 font-bold"
-                              >
-                                {cand.evidence_url}
-                                <ExternalLink className="size-3" />
-                              </a>
-                            </p>
-                          )}
-                          {cand.review_note && (
-                            <p className="text-muted italic">
-                              <span className="font-semibold not-italic">Review Comment:</span> &ldquo;{cand.review_note}&rdquo;
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Review Actions */}
-                    <div className="flex items-center gap-2 self-end lg:self-auto shrink-0">
-                      {isPending ? (
-                        <>
-                          <button
-                            onClick={() => handleOpenWorkbench(cand, "REFINE_AND_VERIFY")}
-                            className="hard-shadow-sm flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#d0ffa4] px-4 py-2 text-xs font-black text-ink transition-transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
-                          >
-                            <ShieldCheck className="size-3.5" />
-                            Refine &amp; Verify
-                          </button>
-                          <button
-                            onClick={() => handleOpenWorkbench(cand, "REJECT")}
-                            className="hard-shadow-sm flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#ffbaba] px-3.5 py-2 text-xs font-black text-ink transition-transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
-                          >
-                            <XCircle className="size-3.5" />
-                            Reject
-                          </button>
-                        </>
-                      ) : (
-                        <div className="text-right text-xs">
-                          <span className="font-bold text-muted block">
-                            Reviewed {cand.reviewed_at ? new Date(cand.reviewed_at).toLocaleDateString() : ""}
-                          </span>
-                          {cand.reviewed_by && (
-                            <span className="text-[11px] text-muted block">
-                              by {cand.reviewed_by}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-
-          {/* Pagination Controls */}
-          <div className="flex items-center justify-between border-t-2 border-ink bg-white p-4 rounded-xl hard-shadow text-xs">
-            <span className="font-semibold text-muted">
-              Showing {filteredCandidates.length === 0 ? 0 : (page - 1) * ITEMS_PER_PAGE + 1}–
-              {Math.min(page * ITEMS_PER_PAGE, filteredCandidates.length)} of {filteredCandidates.length} candidate relationships
-            </span>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page <= 1}
-                className="hard-shadow-sm flex items-center gap-1 rounded border-2 border-ink bg-white px-2.5 py-1 font-bold text-ink hover:bg-[#fff9f2] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-              >
-                <ChevronLeft className="size-3.5" />
-                Prev
-              </button>
-              <span className="font-bold text-ink">
-                Page {page} of {totalPages}
-              </span>
-              <button
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page >= totalPages}
-                className="hard-shadow-sm flex items-center gap-1 rounded border-2 border-ink bg-white px-2.5 py-1 font-bold text-ink hover:bg-[#fff9f2] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-              >
-                Next
-                <ChevronRight className="size-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: ENTITY CANDIDATES */}
-      {activeTab === "ENTITIES" && (
-        <CandidateEntityReviewView
-          initialCandidates={initialEntityCandidates}
-          initialDomains={initialDomains}
-          initialSources={initialSources}
-          initialError={initialEntityCandidatesError}
-          onPendingCountChange={setEntityPendingCount}
-        />
-      )}
-
-      {/* EXTRACTED MODAL COMPONENT (Separation of Concerns) */}
+      {/* Refine & Verify / Reject Modal */}
       <CandidateRefineModal
-        isOpen={activeCandidate !== null}
+        isOpen={Boolean(activeCandidate)}
         candidate={activeCandidate}
         initialMode={modalMode}
         skillsMap={skillsMap}

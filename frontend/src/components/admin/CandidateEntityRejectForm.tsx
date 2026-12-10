@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { AlertCircle, Loader2, XCircle } from "lucide-react";
+import { AlertCircle, XCircle } from "lucide-react";
 
 import { reviewCandidateEntity, type CandidateEntityItem } from "@/lib/ssksApi";
+import { Button, ConfirmationModal, StatusBadge } from "@/components/admin/ui";
 import {
   buildRejectPayload,
   formatSsksReviewError,
@@ -42,6 +43,7 @@ export function CandidateEntityRejectForm({
   };
 
   const handleConfirmReject = async () => {
+    if (isSubmitting) return;
     const err = validateRejectForm(reviewNote);
     if (err) {
       setErrorInfo({ title: "Rejection Reason Required", message: err });
@@ -56,6 +58,7 @@ export function CandidateEntityRejectForm({
         candidate.candidate_entity_id,
         buildRejectPayload(reviewNote),
       );
+      setConfirming(false);
       onSuccess(updated);
     } catch (caught) {
       const formatted = formatSsksReviewError(caught);
@@ -71,15 +74,14 @@ export function CandidateEntityRejectForm({
   };
 
   return (
-    <div className="space-y-4 rounded-xl border-2 border-ink bg-[#fff5f5] p-4 hard-shadow-sm">
-      <div className="flex items-start justify-between gap-2 border-b border-ink/15 pb-3">
-        <div>
-          <span className="inline-flex items-center gap-1 rounded-md border border-ink bg-[#ffbaba] px-2 py-0.5 text-[10px] font-black uppercase text-ink">
-            <XCircle className="size-3" />
-            Reject Proposal
-          </span>
-          <h4 className="mt-1.5 text-sm font-black text-ink">Reject Candidate</h4>
-          <p className="text-xs text-muted">
+    <div className="space-y-4 rounded-xl border border-[#f5c7cb] bg-[#fff8f8] p-4 shadow-xs">
+      <div className="flex items-start justify-between gap-2 border-b border-[#f0dce0] pb-3">
+        <div className="space-y-1">
+          <StatusBadge tone="danger" label="Reject Proposal" />
+          <h4 className="pt-1 font-editorial text-base font-semibold text-[#141413]">
+            Reject Candidate
+          </h4>
+          <p className="text-xs text-[#6b6979]">
             Rejecting marks this candidate as REJECTED without creating canonical entities or aliases. The candidate and all submission provenance remain preserved in the audit log.
           </p>
         </div>
@@ -87,23 +89,23 @@ export function CandidateEntityRejectForm({
           type="button"
           onClick={onCancel}
           disabled={isSubmitting}
-          className="text-xs font-bold text-muted underline hover:text-ink cursor-pointer"
+          className="text-xs font-medium text-[#6b6979] hover:text-[#141413] underline cursor-pointer disabled:opacity-50"
         >
           Back
         </button>
       </div>
 
       {errorInfo && (
-        <div className="rounded-lg border-2 border-ink bg-[#ffbaba] p-3 text-xs text-ink">
+        <div className="rounded-lg border border-[#f3c5ca] bg-white p-3 text-xs text-[#8f2631]">
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-1">
-              <p className="font-black">{errorInfo.title}</p>
-              <p className="font-medium">{errorInfo.message}</p>
+              <p className="font-semibold">{errorInfo.title}</p>
+              <p>{errorInfo.message}</p>
               {errorInfo.requiresRelogin && (
                 <Link
                   href="/login?next=/admin/candidates/entities"
-                  className="inline-block font-black underline"
+                  className="inline-block font-semibold underline"
                 >
                   Sign in again
                 </Link>
@@ -114,8 +116,8 @@ export function CandidateEntityRejectForm({
       )}
 
       <div>
-        <label className="block text-xs font-black text-ink">
-          Rejection Reason <span className="text-red-600">*</span>
+        <label className="block text-xs font-semibold text-[#141413]">
+          Rejection Reason <span className="text-[#c82d3d]">*</span>
         </label>
         <textarea
           rows={3}
@@ -127,66 +129,41 @@ export function CandidateEntityRejectForm({
             setConfirming(false);
           }}
           placeholder="Explain why this term should not enter the canonical taxonomy (e.g. non-skill modifier, workplace trait, ambiguous noise)..."
-          className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-xs text-ink focus:outline-none"
+          className="mt-1.5 w-full rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs text-[#141413] placeholder:text-[#8c8899] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
         />
       </div>
 
-      {confirming ? (
-        <div className="rounded-xl border-2 border-ink bg-[#ffefdc] p-3.5 space-y-2 text-xs">
-          <p className="font-black text-ink uppercase tracking-wide text-[11px]">
-            Confirm Candidate Rejection
-          </p>
-          <p className="text-ink">
-            <strong>Candidate:</strong> {candidate.submitted_name} ({candidate.entity_type})
-          </p>
-          <p className="text-ink">
-            <strong>Reason:</strong> {reviewNote.trim()}
-          </p>
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => setConfirming(false)}
-              className="rounded-lg border-2 border-ink bg-white px-3 py-1.5 text-xs font-bold text-ink cursor-pointer"
-            >
-              Edit Reason
-            </button>
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={handleConfirmReject}
-              className="inline-flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#ffbaba] px-4 py-1.5 text-xs font-black text-ink hover:bg-[#fa9c9c] disabled:opacity-50 cursor-pointer"
-            >
-              {isSubmitting ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <XCircle className="size-3.5" />
-              )}
-              Confirm Rejection
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="flex items-center justify-end gap-2 border-t border-ink/15 pt-3">
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={onCancel}
-            className="rounded-lg border-2 border-ink bg-white px-3.5 py-2 text-xs font-bold text-ink cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={handleReviewBeforeSubmit}
-            className="inline-flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#ffbaba] px-4 py-2 text-xs font-black text-ink hover:bg-[#fa9c9c] disabled:opacity-50 cursor-pointer"
-          >
-            <XCircle className="size-3.5" />
-            Review &amp; Reject
-          </button>
-        </div>
-      )}
+      <div className="flex items-center justify-end gap-2 border-t border-[#f0dce0] pt-3">
+        <Button type="button" variant="secondary" size="sm" disabled={isSubmitting} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          variant="danger"
+          size="sm"
+          disabled={isSubmitting}
+          onClick={handleReviewBeforeSubmit}
+        >
+          <XCircle className="size-3.5" aria-hidden="true" />
+          Review &amp; Reject
+        </Button>
+      </div>
+
+      <ConfirmationModal
+        open={confirming}
+        title="Confirm Candidate Rejection"
+        description={`Reject "${candidate.submitted_name}" (${candidate.entity_type}) with reason: "${reviewNote.trim()}"? Submission provenance will be preserved.`}
+        confirmLabel="Confirm Rejection"
+        cancelLabel="Edit Reason"
+        variant="destructive"
+        isLoading={isSubmitting}
+        disabled={isSubmitting}
+        error={errorInfo?.message ?? null}
+        onCancel={() => {
+          if (!isSubmitting) setConfirming(false);
+        }}
+        onConfirm={() => void handleConfirmReject()}
+      />
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
   type CandidateEntityItem,
   type CandidateEntityListParams,
   type CandidateRelationshipItem,
+  type CandidateRelationshipListParams,
   type DomainItem,
   type KnowledgeSourceItem,
   type PaginatedListResult,
@@ -248,6 +249,66 @@ export async function fetchServerSsksRelationshipsPage(params?: {
   }
   const totalCount = parseXTotalCount(res.headers);
   const rows = (await res.json()) as SkillRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches one server-side paginated slice of candidate entities during SSR without loading the full queue.
+export async function fetchServerSsksCandidateEntitiesPage(
+  params?: CandidateEntityListParams,
+): Promise<PaginatedListResult<CandidateEntityItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.entity_type) searchParams.set("entity_type", params.entity_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+  if (params?.resolution_outcome) searchParams.set("resolution_outcome", params.resolution_outcome);
+  if (params?.source_component && params.source_component.trim()) {
+    searchParams.set("source_component", params.source_component.trim());
+  }
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+  if (params?.reviewed_after && params.reviewed_after.trim()) {
+    searchParams.set("reviewed_after", params.reviewed_after.trim());
+  }
+
+  const path = `/ssks/candidates/entities?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateEntityItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches one server-side paginated slice of candidate relationships during SSR without loading the full queue.
+export async function fetchServerSsksCandidateRelationshipsPage(
+  params?: CandidateRelationshipListParams,
+): Promise<PaginatedListResult<CandidateRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+
+  const path = `/ssks/candidates/relationships?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateRelationshipItem[];
   return {
     items: rows.slice(0, pageSize),
     totalCount,

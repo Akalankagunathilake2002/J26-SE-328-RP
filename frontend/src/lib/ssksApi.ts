@@ -623,15 +623,19 @@ export async function createSsksRelationship(
   return res.json();
 }
 
-// Fetches candidate relationships proposed for verification.
-export async function fetchSsksCandidateRelationships(params?: {
+export interface CandidateRelationshipListParams {
   limit?: number;
   offset?: number;
   source_skill_id?: string;
   target_skill_id?: string;
   relationship_type?: string;
   review_status?: string;
-}): Promise<CandidateRelationshipItem[]> {
+}
+
+// Fetches candidate relationships proposed for verification.
+export async function fetchSsksCandidateRelationships(
+  params?: CandidateRelationshipListParams,
+): Promise<CandidateRelationshipItem[]> {
   const searchParams = new URLSearchParams();
   if (params?.limit) searchParams.set("limit", String(params.limit));
   if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
@@ -646,6 +650,47 @@ export async function fetchSsksCandidateRelationships(params?: {
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
     await handleApiError(res, `Failed to fetch candidate relationships (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches one server-side paginated slice of candidate relationships using limit+1 lookahead.
+export async function fetchSsksCandidateRelationshipsPage(
+  params?: CandidateRelationshipListParams,
+): Promise<PaginatedListResult<CandidateRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+
+  const url = resolveSsksUrl(`/ssks/candidates/relationships?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate relationships (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches full details and evidence for a single candidate relationship.
+export async function fetchSsksCandidateRelationshipById(
+  candidateRelationshipId: string,
+): Promise<CandidateRelationshipItem> {
+  const cleanId = encodeURIComponent(candidateRelationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/candidates/relationships/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate relationship details (${res.status})`);
   }
   return res.json();
 }
@@ -723,6 +768,41 @@ export async function fetchSsksCandidateEntities(
     await handleApiError(res, `Failed to fetch candidate entities (${res.status})`);
   }
   return res.json();
+}
+
+// Fetches one server-side paginated slice of candidate entities using limit+1 lookahead.
+export async function fetchSsksCandidateEntitiesPage(
+  params?: CandidateEntityListParams,
+): Promise<PaginatedListResult<CandidateEntityItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.entity_type) searchParams.set("entity_type", params.entity_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+  if (params?.resolution_outcome) searchParams.set("resolution_outcome", params.resolution_outcome);
+  if (params?.source_component && params.source_component.trim()) {
+    searchParams.set("source_component", params.source_component.trim());
+  }
+  if (params?.search && params.search.trim()) {
+    searchParams.set("search", params.search.trim());
+  }
+  if (params?.reviewed_after && params.reviewed_after.trim()) {
+    searchParams.set("reviewed_after", params.reviewed_after.trim());
+  }
+
+  const url = resolveSsksUrl(`/ssks/candidates/entities?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate entities (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateEntityItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
 }
 
 // Fetches full administrator detail and submission provenance for one candidate entity.

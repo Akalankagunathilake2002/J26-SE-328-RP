@@ -20,6 +20,7 @@ import {
   type RoleItem,
   type SkillItem,
 } from "@/lib/ssksApi";
+import { Button, StatusBadge } from "@/components/admin/ui";
 import {
   buildMapExistingPayload,
   formatSsksReviewError,
@@ -199,17 +200,14 @@ export function CandidateEntityMapExistingForm({
   };
 
   return (
-    <div className="space-y-4 rounded-xl border-2 border-ink bg-[#f2fcff] p-4 hard-shadow-sm">
-      <div className="flex items-start justify-between gap-2 border-b border-ink/15 pb-3">
-        <div>
-          <span className="inline-flex items-center gap-1 rounded-md border border-ink bg-[#7df9ff] px-2 py-0.5 text-[10px] font-black uppercase text-ink">
-            <GitMerge className="size-3" />
-            Map to Existing {candidate.entity_type}
-          </span>
-          <h4 className="mt-1.5 text-sm font-black text-ink">
+    <div className="space-y-4 rounded-xl border border-[#d6cef7] bg-[#f8f6ff] p-4 shadow-xs">
+      <div className="flex items-start justify-between gap-2 border-b border-[#e6e0f8] pb-3">
+        <div className="space-y-1">
+          <StatusBadge tone="violet" label={`Map to Existing ${candidate.entity_type}`} />
+          <h4 className="pt-1 font-editorial text-base font-semibold text-[#141413]">
             Map to Existing Canonical Entity
           </h4>
-          <p className="text-xs text-muted">
+          <p className="text-xs text-[#6b6979]">
             Links this candidate to an active {candidate.entity_type.toLowerCase()} without renaming or modifying the target concept. Mapping alone never creates an alias.
           </p>
         </div>
@@ -217,23 +215,23 @@ export function CandidateEntityMapExistingForm({
           type="button"
           onClick={onCancel}
           disabled={isSubmitting}
-          className="text-xs font-bold text-muted underline hover:text-ink cursor-pointer"
+          className="text-xs font-medium text-[#6b6979] hover:text-[#141413] underline cursor-pointer disabled:opacity-50"
         >
           Back
         </button>
       </div>
 
       {errorInfo && (
-        <div className="rounded-lg border-2 border-ink bg-[#ffbaba] p-3 text-xs text-ink">
+        <div className="rounded-lg border border-[#f3c5ca] bg-[#fff5f6] p-3 text-xs text-[#8f2631]">
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-1">
-              <p className="font-black">{errorInfo.title}</p>
-              <p className="font-medium">{errorInfo.message}</p>
+              <p className="font-semibold">{errorInfo.title}</p>
+              <p>{errorInfo.message}</p>
               {errorInfo.requiresRelogin && (
                 <Link
                   href="/login?next=/admin/candidates/entities"
-                  className="inline-block font-black underline"
+                  className="inline-block font-semibold underline"
                 >
                   Sign in again
                 </Link>
@@ -245,11 +243,11 @@ export function CandidateEntityMapExistingForm({
 
       {/* Server-Backed Same-Type Canonical Search */}
       <div className="space-y-2">
-        <label className="block text-xs font-black text-ink">
-          Search Active Canonical {candidate.entity_type}s <span className="text-red-600">*</span>
+        <label className="block text-xs font-semibold text-[#141413]">
+          Search Active Canonical {candidate.entity_type}s <span className="text-[#c82d3d]">*</span>
         </label>
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
+          <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#736f7e]" />
           <input
             type="text"
             value={searchQuery}
@@ -259,49 +257,50 @@ export function CandidateEntityMapExistingForm({
               setErrorInfo(null);
             }}
             placeholder={`Search active ${candidate.entity_type.toLowerCase()} by preferred name or ID...`}
-            className="w-full rounded-lg border-2 border-ink bg-white py-2 pl-9 pr-8 text-xs font-medium text-ink focus:outline-none"
+            className="w-full rounded-lg border border-[#d8d3c8] bg-white py-2 pl-9 pr-8 text-xs font-medium text-[#141413] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
           />
           {isSearching && (
-            <Loader2 className="absolute right-3 top-1/2 size-3.5 -translate-y-1/2 animate-spin text-muted" />
+            <Loader2 className="absolute right-3 top-1/2 size-3.5 -translate-y-1/2 animate-spin text-[#5b3df5]" />
           )}
         </div>
 
-        <div className="max-h-48 overflow-y-auto rounded-lg border-2 border-ink/20 bg-white divide-y divide-ink/10">
+        <div className="max-h-48 overflow-y-auto rounded-lg border border-[#e4dfd5] bg-white divide-y divide-[#f0ece3]">
           {isSearching ? (
-            <p className="p-3 text-xs text-muted text-center">
+            <p className="p-3 text-xs text-[#6b6979] text-center">
               Searching canonical entities...
             </p>
           ) : searchError ? (
-            <div className="bg-[#ffbaba]/60 p-3 text-xs text-ink">
+            <div className="bg-[#fff5f6] p-3 text-xs text-[#8f2631]">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-700" />
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" />
                   <div className="space-y-1">
-                    <p className="font-black">Unable to search SSKS canonical entities. Please retry.</p>
-                    <p className="font-medium text-ink/90">{searchError.message}</p>
+                    <p className="font-semibold">Unable to search SSKS canonical entities. Please retry.</p>
+                    <p>{searchError.message}</p>
                     {searchError.requiresRelogin && (
                       <Link
                         href="/login?next=/admin/candidates/entities"
-                        className="inline-block font-black underline"
+                        className="inline-block font-semibold underline"
                       >
                         Sign in again
                       </Link>
                     )}
                   </div>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   disabled={isSubmitting}
                   onClick={() => void runCanonicalSearch(searchQuery)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-ink bg-white px-2.5 py-1 text-xs font-bold text-ink hover:bg-[#fff9f2] cursor-pointer"
                 >
                   <RotateCcw className="size-3" />
                   Retry
-                </button>
+                </Button>
               </div>
             </div>
           ) : searchResults.length === 0 ? (
-            <p className="p-3 text-xs text-muted text-center">
+            <p className="p-3 text-xs text-[#6b6979] text-center">
               No active canonical {candidate.entity_type.toLowerCase()}s matched &quot;{searchQuery}&quot;.
             </p>
           ) : (
@@ -319,20 +318,16 @@ export function CandidateEntityMapExistingForm({
                     setConfirming(false);
                   }}
                   className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
-                    isSelected ? "bg-[#7df9ff]/40 font-black" : "hover:bg-[#fff9f2]"
+                    isSelected ? "bg-[#f4f1ff] font-semibold" : "hover:bg-[#faf8f5]"
                   }`}
                 >
                   <div className="min-w-0">
-                    <p className="truncate font-bold text-ink">{entry.item.preferred_name}</p>
-                    <p className="font-mono text-[11px] text-muted">{id}</p>
+                    <p className="truncate font-semibold text-[#141413]">{entry.item.preferred_name}</p>
+                    <p className="font-mono text-[11px] text-[#6b6979]">{id}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="rounded border border-ink/30 bg-[#fff9f2] px-1.5 py-0.5 text-[10px] font-bold text-ink">
-                      {entry.kind}
-                    </span>
-                    <span className="rounded border border-ink/30 bg-[#d0ffa4] px-1.5 py-0.5 text-[10px] font-black text-ink">
-                      {entry.item.status}
-                    </span>
+                    <StatusBadge tone="neutral" label={entry.kind} />
+                    <StatusBadge status={entry.item.status} />
                   </div>
                 </button>
               );
@@ -341,25 +336,23 @@ export function CandidateEntityMapExistingForm({
         </div>
 
         {selectedTarget && (
-          <div className="rounded-lg border-2 border-ink bg-white p-2.5 text-xs flex items-center justify-between gap-2">
+          <div className="rounded-lg border border-[#d6cef7] bg-white p-2.5 text-xs flex items-center justify-between gap-2">
             <div>
-              <span className="text-[10px] font-black uppercase text-muted block">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6b6979] block">
                 Selected Target Canonical Entity
               </span>
-              <span className="font-black text-ink">{selectedTarget.item.preferred_name}</span>{" "}
-              <span className="font-mono text-[11px] text-muted">
+              <span className="font-semibold text-[#141413]">{selectedTarget.item.preferred_name}</span>{" "}
+              <span className="font-mono text-[11px] text-[#6b6979]">
                 ({getCanonicalTargetId(selectedTarget)})
               </span>
             </div>
-            <span className="rounded border border-ink bg-[#d0ffa4] px-2 py-0.5 text-[10px] font-black text-ink">
-              {selectedTarget.kind} · {selectedTarget.item.status}
-            </span>
+            <StatusBadge tone="success" label={`${selectedTarget.kind} · ${selectedTarget.item.status}`} />
           </div>
         )}
       </div>
 
       {/* Explicit Alias Opt-In */}
-      <div className="space-y-2 rounded-lg border border-ink/25 bg-white p-3">
+      <div className="space-y-2 rounded-lg border border-[#e4dfd5] bg-white p-3">
         <label className="flex items-start gap-2 text-xs cursor-pointer">
           <input
             type="checkbox"
@@ -370,13 +363,13 @@ export function CandidateEntityMapExistingForm({
               setErrorInfo(null);
               setConfirming(false);
             }}
-            className="mt-0.5 size-4 accent-ink"
+            className="mt-0.5 size-4 accent-[#5b3df5]"
           />
           <span>
-            <strong className="font-black text-ink">
+            <strong className="font-semibold text-[#141413]">
               Create submitted name as a verified alias
             </strong>
-            <span className="block text-[11px] text-muted">
+            <span className="block text-[11px] text-[#6b6979]">
               Check this only if the term is a genuine synonym or alternative name — never for broader, narrower, or related concepts.
             </span>
           </span>
@@ -385,8 +378,8 @@ export function CandidateEntityMapExistingForm({
         {createAlias && (
           <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-12">
             <div className="sm:col-span-8">
-              <label className="block text-[11px] font-black text-ink">
-                Explicit Alias Name <span className="text-red-600">*</span>
+              <label className="block text-[11px] font-semibold text-[#141413]">
+                Explicit Alias Name <span className="text-[#c82d3d]">*</span>
               </label>
               <input
                 type="text"
@@ -398,11 +391,11 @@ export function CandidateEntityMapExistingForm({
                   setConfirming(false);
                 }}
                 placeholder="Exact synonym to add..."
-                className="mt-1 w-full rounded-lg border-2 border-ink bg-[#fff9f2] px-2.5 py-1.5 text-xs font-bold text-ink focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-[#d8d3c8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] focus:border-[#5b3df5] focus:outline-none"
               />
             </div>
             <div className="sm:col-span-4">
-              <label className="block text-[11px] font-black text-ink">Status</label>
+              <label className="block text-[11px] font-semibold text-[#141413]">Status</label>
               <select
                 value={aliasVerificationStatus}
                 disabled={isSubmitting}
@@ -410,7 +403,7 @@ export function CandidateEntityMapExistingForm({
                   setAliasVerificationStatus(e.target.value as "VERIFIED" | "UNVERIFIED");
                   setConfirming(false);
                 }}
-                className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2 py-1.5 text-xs font-bold text-ink focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-[#d8d3c8] bg-white px-2 py-1.5 text-xs font-medium text-[#141413] focus:border-[#5b3df5] focus:outline-none"
               >
                 <option value="VERIFIED">VERIFIED</option>
                 <option value="UNVERIFIED">UNVERIFIED</option>
@@ -423,12 +416,12 @@ export function CandidateEntityMapExistingForm({
       {/* Domain Association Control */}
       {activeDomains.length > 0 && (
         <div>
-          <label className="block text-xs font-black text-ink">
+          <label className="block text-xs font-semibold text-[#141413]">
             {candidate.entity_type === "ROLE"
               ? "Canonical Domain Update (Optional)"
               : "Additive Domain Associations (Optional)"}
           </label>
-          <p className="text-[11px] text-muted">
+          <p className="text-[11px] text-[#6b6979]">
             {candidate.entity_type === "ROLE"
               ? "Optionally assign or replace the target role's single canonical domain."
               : "Selected domains are added to the target entity without removing its existing domain associations."}
@@ -442,7 +435,7 @@ export function CandidateEntityMapExistingForm({
                 setConfirming(false);
                 setSelectedDomains(val ? [val] : []);
               }}
-              className="mt-1.5 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-xs font-bold text-ink focus:outline-none cursor-pointer"
+              className="mt-1.5 w-full rounded-lg border border-[#d8d3c8] bg-white px-2.5 py-2 text-xs font-medium text-[#141413] focus:border-[#5b3df5] focus:outline-none cursor-pointer"
             >
               <option value="">Keep existing role domain</option>
               {activeDomains.map((dom) => (
@@ -461,10 +454,10 @@ export function CandidateEntityMapExistingForm({
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => toggleDomain(dom.domain_id)}
-                    className={`rounded-lg border-2 px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                       isSelected
-                        ? "border-ink bg-[#7df9ff] text-ink"
-                        : "border-ink/25 bg-white text-muted hover:border-ink hover:text-ink"
+                        ? "border-[#5b3df5] bg-[#f4f1ff] text-[#4527d4] font-semibold"
+                        : "border-[#d8d3c8] bg-white text-[#5a5663] hover:border-[#b7b0a2] hover:text-[#141413]"
                     }`}
                   >
                     {dom.name} ({dom.domain_id})
@@ -477,7 +470,7 @@ export function CandidateEntityMapExistingForm({
       )}
 
       <div>
-        <label className="block text-xs font-black text-ink">Review Note (Optional)</label>
+        <label className="block text-xs font-semibold text-[#141413]">Review Note (Optional)</label>
         <textarea
           rows={2}
           value={reviewNote}
@@ -487,48 +480,50 @@ export function CandidateEntityMapExistingForm({
             setConfirming(false);
           }}
           placeholder="Optional audit note explaining why this candidate maps here..."
-          className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-xs text-ink focus:outline-none"
+          className="mt-1.5 w-full rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs text-[#141413] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
         />
       </div>
 
       {confirming && selectedTarget ? (
-        <div className="rounded-xl border-2 border-ink bg-[#ffefdc] p-3.5 space-y-2 text-xs">
-          <p className="font-black text-ink uppercase tracking-wide text-[11px]">
+        <div className="rounded-xl border border-[#e2d4b7] bg-[#fffbf2] p-3.5 space-y-2 text-xs">
+          <p className="font-semibold text-[#141413] uppercase tracking-wider text-[11px]">
             Confirm Mapping to Existing Canonical Entity
           </p>
-          <ul className="space-y-1 text-ink">
+          <ul className="space-y-1 text-[#4a4752]">
             <li>
-              <strong>Candidate:</strong> {candidate.submitted_name} ({candidate.entity_type})
+              <strong className="text-[#141413]">Candidate:</strong> {candidate.submitted_name} ({candidate.entity_type})
             </li>
             <li>
-              <strong>Selected Canonical Target:</strong> {selectedTarget.item.preferred_name} (
+              <strong className="text-[#141413]">Selected Canonical Target:</strong> {selectedTarget.item.preferred_name} (
               <span className="font-mono">{getCanonicalTargetId(selectedTarget)}</span>)
             </li>
             <li>
-              <strong>Alias Creation:</strong>{" "}
+              <strong className="text-[#141413]">Alias Creation:</strong>{" "}
               {createAlias
                 ? `Yes — "${aliasName.trim()}" (${aliasVerificationStatus})`
                 : "No alias will be created"}
             </li>
             <li>
-              <strong>Additive Domains:</strong>{" "}
+              <strong className="text-[#141413]">Additive Domains:</strong>{" "}
               {selectedDomains.length > 0 ? selectedDomains.join(", ") : "None"}
             </li>
           </ul>
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               disabled={isSubmitting}
               onClick={() => setConfirming(false)}
-              className="rounded-lg border-2 border-ink bg-white px-3 py-1.5 text-xs font-bold text-ink cursor-pointer"
             >
               Edit Selection
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               disabled={isSubmitting}
               onClick={handleConfirmSubmit}
-              className="inline-flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#7df9ff] px-4 py-1.5 text-xs font-black text-ink hover:bg-[#5aeff7] disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -536,28 +531,24 @@ export function CandidateEntityMapExistingForm({
                 <CheckCircle2 className="size-3.5" />
               )}
               Confirm &amp; Map Candidate
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-end gap-2 border-t border-ink/15 pt-3">
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={onCancel}
-            className="rounded-lg border-2 border-ink bg-white px-3.5 py-2 text-xs font-bold text-ink cursor-pointer"
-          >
+        <div className="flex items-center justify-end gap-2 border-t border-[#e6e0f8] pt-3">
+          <Button type="button" variant="secondary" size="sm" disabled={isSubmitting} onClick={onCancel}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
             disabled={isSubmitting}
             onClick={handleReviewBeforeSubmit}
-            className="inline-flex items-center gap-1.5 rounded-lg border-2 border-ink bg-[#7df9ff] px-4 py-2 text-xs font-black text-ink hover:bg-[#5aeff7] disabled:opacity-50 cursor-pointer"
           >
             <GitMerge className="size-3.5" />
             Review Mapping
-          </button>
+          </Button>
         </div>
       )}
     </div>
