@@ -54,6 +54,21 @@ function compileAndLoadModules() {
   const filesToCompile = [
     "lib/ssksProxy.ts",
     "lib/ssksApi.ts",
+    "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
+    "components/admin/ui/Button.tsx",
+    "components/admin/ui/StatusBadge.tsx",
+    "components/admin/ui/PageHeader.tsx",
+    "components/admin/ui/SectionHeader.tsx",
+    "components/admin/ui/LoadingState.tsx",
+    "components/admin/ui/EmptyState.tsx",
+    "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
+    "components/admin/ui/Pagination.tsx",
+    "components/admin/ui/SearchFilterBar.tsx",
+    "components/admin/ui/DataTable.tsx",
+    "components/admin/ui/ConfirmationModal.tsx",
+    "components/admin/ui/index.ts",
     "components/admin/candidateEntityHelpers.ts",
     "components/admin/CandidateEntityApproveNewForm.tsx",
     "components/admin/CandidateEntityMapExistingForm.tsx",
@@ -554,7 +569,7 @@ test("CandidateEntityReviewView renders queue table rows, empty state, and Pendi
       initialSources: SAMPLE_SOURCES,
     }),
   );
-  assert.match(htmlPopulated, /Candidate Entity Review/);
+  assert.match(htmlPopulated, /Candidate <em class="text-\[#5b3df5\]">Entity Review<\/em>/);
   assert.match(htmlPopulated, /Pending/);
   assert.match(htmlPopulated, /Approved/);
   assert.match(htmlPopulated, /Rejected/);
@@ -738,6 +753,6 @@ test("ReviewView error states format 500/503 cleanly and suppress false empty-st
   );
   assert.match(errorViewHtml, /Failed to Load Candidate Entities/);
   assert.match(errorViewHtml, /SSKS SSR request failed \(500\)/);
-  assert.match(errorViewHtml, /Retry/);
+  assert.match(errorViewHtml, /Try again/);
   assert.doesNotMatch(errorViewHtml, /No pending candidate entities found/);
 });

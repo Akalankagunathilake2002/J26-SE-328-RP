@@ -3,14 +3,24 @@ import {
   fetchServerSsksCandidateEntities,
   fetchServerSsksCandidateRelationships,
 } from "@/lib/ssksServer";
-import { AdminSidebar } from "@/components/admin/AdminSidebar";
-import { AdminHeader } from "@/components/admin/AdminHeader";
 import { jobsJson, type Company } from "@/lib/jobs";
+import { AdminShell } from "@/components/admin/AdminShell";
+import type { AdminCountBadge, AdminNavBadgeCounts } from "@/components/admin/navigation";
 
 export const metadata = {
-  title: "Admin Portal — Skillaro SSKS Knowledge Management",
-  description: "Administrative console for managing canonical skills, roles, and verified relationships in Skillaro.",
+  title: "Admin Control Centre — Skillaro",
+  description:
+    "Administrative control centre for managing canonical skills, roles, candidate reviews, and readiness operations in Skillaro.",
 };
+
+const PENDING_COUNT_CAP = 100;
+
+function toCountBadge(length: number): AdminCountBadge {
+  return {
+    count: Math.min(length, PENDING_COUNT_CAP),
+    capped: length > PENDING_COUNT_CAP,
+  };
+}
 
 export default async function AdminLayout({
   children,
@@ -20,33 +30,33 @@ export default async function AdminLayout({
   // Enforces authenticated session with role 'admin'
   const user = await requireAdmin("/admin");
 
-  // Fetch pending relationship and entity candidates using the server session JWT
-  let pendingCount = 0;
-  try {
-    const [relRes, entRes] = await Promise.allSettled([
-      fetchServerSsksCandidateRelationships({ review_status: "PENDING", limit: 100 }),
-      fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: 100 }),
-    ]);
-    if (relRes.status === "fulfilled") pendingCount += relRes.value.length;
-    if (entRes.status === "fulfilled") pendingCount += entRes.value.length;
-  } catch {
-    pendingCount = 0;
+  const badgeCounts: AdminNavBadgeCounts = {
+    candidateEntities: null,
+    candidateRelationships: null,
+    companies: null,
+  };
+
+  // Fetch pending candidate and company counts only from verified backend endpoints
+  const [relRes, entRes, companiesRes] = await Promise.allSettled([
+    fetchServerSsksCandidateRelationships({ review_status: "PENDING", limit: PENDING_COUNT_CAP + 1 }),
+    fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: PENDING_COUNT_CAP + 1 }),
+    jobsJson<Company[]>("/admin/companies"),
+  ]);
+
+  if (relRes.status === "fulfilled") {
+    badgeCounts.candidateRelationships = toCountBadge(relRes.value.length);
+  }
+  if (entRes.status === "fulfilled") {
+    badgeCounts.candidateEntities = toCountBadge(entRes.value.length);
+  }
+  if (companiesRes.status === "fulfilled") {
+    const pendingCompanies = companiesRes.value.filter((c) => c.status === "PENDING").length;
+    badgeCounts.companies = { count: pendingCompanies };
   }
 
-  // Companies waiting for verification (company job posts), for the Companies badge
-  const companyPendingCount = await jobsJson<Company[]>("/admin/companies")
-    .then((companies) => companies.filter((c) => c.status === "PENDING").length)
-    .catch(() => 0);
-
   return (
-    <div className="flex min-h-screen flex-col bg-[#FAF8F5] text-ink md:h-screen md:flex-row md:overflow-hidden">
-      <AdminSidebar pendingCount={pendingCount} companyPendingCount={companyPendingCount} />
-      <div className="flex flex-1 flex-col min-w-0 md:h-screen">
-        <AdminHeader user={user} />
-        <main className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6">
-          <div className="mx-auto max-w-5xl">{children}</div>
-        </main>
-      </div>
-    </div>
+    <AdminShell user={user} badgeCounts={badgeCounts}>
+      {children}
+    </AdminShell>
   );
 }

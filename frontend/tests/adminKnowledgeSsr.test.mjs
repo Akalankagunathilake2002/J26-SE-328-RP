@@ -52,6 +52,14 @@ function compileModules() {
       }),
     };`,
   );
+  fs.writeFileSync(
+    path.join(nextDir, "link.js"),
+    `const React = require("react");
+     module.exports = function Link(props) {
+       return React.createElement("a", { href: props.href, className: props.className }, props.children);
+     };
+     module.exports.default = module.exports;`,
+  );
 
   const authOut = path.join(tmpBuildDir, "lib", "auth.js");
   fs.mkdirSync(path.dirname(authOut), { recursive: true });
@@ -67,6 +75,21 @@ function compileModules() {
     "lib/ssksProxy.ts",
     "lib/ssksApi.ts",
     "lib/ssksServer.ts",
+    "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
+    "components/admin/ui/Button.tsx",
+    "components/admin/ui/StatusBadge.tsx",
+    "components/admin/ui/PageHeader.tsx",
+    "components/admin/ui/SectionHeader.tsx",
+    "components/admin/ui/LoadingState.tsx",
+    "components/admin/ui/EmptyState.tsx",
+    "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
+    "components/admin/ui/Pagination.tsx",
+    "components/admin/ui/SearchFilterBar.tsx",
+    "components/admin/ui/DataTable.tsx",
+    "components/admin/ui/ConfirmationModal.tsx",
+    "components/admin/ui/index.ts",
     "components/admin/SharedKnowledgeView.tsx",
     "app/admin/knowledge/page.tsx",
   ];
@@ -273,47 +296,65 @@ test("AdminKnowledgePage preserves successful sections when one fails and report
     if (parsed.pathname === "/ssks/relationships") {
       return Response.json(makeRelationships(2));
     }
+    if (parsed.pathname === "/ssks/candidates/entities") {
+      return Response.json([{ candidate_entity_id: "ce-1" }]);
+    }
+    if (parsed.pathname === "/ssks/candidates/relationships") {
+      return Response.json([{ candidate_relationship_id: "cr-1" }, { candidate_relationship_id: "cr-2" }]);
+    }
     return new Response("Not found", { status: 404 });
   };
 
   const element = await mods.AdminKnowledgePage();
   const html = ReactDOMServer.renderToStaticMarkup(element);
 
-  // Active DOMAINS tab shows authentication error + Retry, NOT the empty-state message.
-  assert.match(html, /Authentication failed while loading domains/);
-  assert.match(html, /Retry/);
-  assert.doesNotMatch(html, /No domains found in the SSKS knowledge base/);
+  // Errored domains card shows Unavailable + authentication error, NOT fabricated zero.
+  assert.match(html, /Unavailable/);
+  assert.match(html, /Authentication failed while loading SSKS overview data/);
 
-  // Successful sections retain their counts in tab badges.
-  assert.equal(element.props.initialRoles.length, 3);
-  assert.equal(element.props.initialSkills.length, 4);
-  assert.equal(element.props.initialRelationships.length, 2);
-  assert.match(element.props.initialErrors.DOMAINS, /Authentication failed/);
-  assert.equal(element.props.initialErrors.ROLES, undefined);
+  // Healthy metrics retain real backend counts without inventing fallback numbers.
+  const metrics = element.props.initialMetrics;
+  assert.equal(metrics.domains.count, null);
+  assert.equal(metrics.roles.count, 3);
+  assert.equal(metrics.skills.count, 4);
+  assert.equal(metrics.relationships.count, 2);
+  assert.equal(metrics.pendingCandidateEntities.count, 1);
+  assert.equal(metrics.pendingCandidateRelationships.count, 2);
 });
 
-test("SharedKnowledgeView renders loaded records and distinguishes empty dataset from errored state", () => {
+test("SharedKnowledgeView renders overview metrics, zero counts cleanly, and management navigation cards", () => {
   const populatedHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.SharedKnowledgeView, {
-      initialDomains: makeDomains(),
-      initialRoles: makeRoles(2),
-      initialSkills: makeSkills(2),
-      initialRelationships: makeRelationships(1),
+      initialMetrics: {
+        domains: { count: 2, secondaryLabel: "2 active domain(s)" },
+        roles: { count: 2, secondaryLabel: "2 active role(s)" },
+        skills: { count: 4, secondaryLabel: "4 active skill(s)" },
+        relationships: { count: 1, secondaryLabel: "1 total recorded link(s)" },
+        pendingCandidateEntities: { count: 3, secondaryLabel: "Awaiting admin entity triage" },
+        pendingCandidateRelationships: { count: 2, secondaryLabel: "Awaiting ontology verification" },
+      },
     }),
   );
-  assert.match(populatedHtml, /DOM-IT/);
-  assert.match(populatedHtml, /Information Technology/);
+  assert.match(populatedHtml, /Shared <em class="text-\[#5b3df5\]">Knowledge<\/em>/);
+  assert.match(populatedHtml, /Manage Domains/);
+  assert.match(populatedHtml, /Manage Skills/);
+  assert.match(populatedHtml, /Manage Roles/);
+  assert.match(populatedHtml, /Manage Relationships/);
 
-  const emptyHtml = ReactDOMServer.renderToStaticMarkup(
+  const zeroHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.SharedKnowledgeView, {
-      initialDomains: [],
-      initialRoles: [],
-      initialSkills: [],
-      initialRelationships: [],
+      initialMetrics: {
+        domains: { count: 0, secondaryLabel: "0 active domain(s)" },
+        roles: { count: 0, secondaryLabel: "0 active role(s)" },
+        skills: { count: 0, secondaryLabel: "0 active skill(s)" },
+        relationships: { count: 0, secondaryLabel: "0 total recorded link(s)" },
+        pendingCandidateEntities: { count: 0, secondaryLabel: "Awaiting admin entity triage" },
+        pendingCandidateRelationships: { count: 0, secondaryLabel: "Awaiting ontology verification" },
+      },
     }),
   );
-  assert.match(emptyHtml, /No domains found in the SSKS knowledge base\./);
-  assert.doesNotMatch(emptyHtml, /matching &ldquo;&rdquo;/);
+  assert.match(zeroHtml, /0 domain\(s\)/);
+  assert.doesNotMatch(zeroHtml, /hard-shadow/);
 });
 
 test("createSsksDomain routes browser requests through /api/ssks/domains/ and forwards auth via proxy", async () => {
@@ -405,14 +446,14 @@ test("createSsksDomain surfaces 401 authentication errors and 409 duplicate doma
   }
 });
 
-test("Create Domain form uses Domain Code AGR terminology without manual canonical ID entry", () => {
+test("DomainsManagementView Create Domain form uses Domain Code AGR terminology without manual canonical ID entry", () => {
   const viewSource = fs.readFileSync(
-    path.join(SRC_DIR, "components/admin/SharedKnowledgeView.tsx"),
+    path.join(SRC_DIR, "components/admin/knowledge/DomainsManagementView.tsx"),
     "utf8",
   );
   assert.match(viewSource, /placeholder="e\.g\. Agriculture"/);
   assert.match(viewSource, /placeholder="e\.g\. AGR"/);
-  assert.match(viewSource, /The backend automatically generates the canonical ID from this code/);
+  assert.match(viewSource, /SSKS automatically assigns the canonical domain ID from the domain code/);
   assert.doesNotMatch(viewSource, /DOM-DATA/);
   assert.doesNotMatch(viewSource, /DOM-\{CODE\}/);
 });

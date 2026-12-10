@@ -1,74 +1,82 @@
 import { requireAdmin } from "@/lib/auth";
 import type {
-  CandidateEntityItem,
   CandidateRelationshipItem,
-  DomainItem,
   KnowledgeSourceItem,
-  SkillItem,
+  PaginatedListResult,
 } from "@/lib/ssksApi";
 import {
-  fetchServerSsksCandidateEntities,
-  fetchServerSsksCandidateRelationships,
-  fetchServerSsksDomains,
-  fetchServerSsksSkillsAll,
+  fetchServerSsksCandidateRelationshipsPage,
+  fetchServerSsksSkillById,
   fetchServerSsksSources,
 } from "@/lib/ssksServer";
+import { DEFAULT_ADMIN_PAGE_SIZE } from "@/components/admin/ui";
 import { AdminCandidatesView } from "@/components/admin/AdminCandidatesView";
 
 export const metadata = {
-  title: "Candidate Management — Skillaro Admin",
-  description: "Review, approve, and reject proposed skill relationships and entity submissions.",
+  title: "Candidate Relationship Reviews — Skillaro Admin",
+  description: "Review, refine, approve, and reject proposed canonical skill relationships.",
 };
 
-type SearchParams = Promise<{ [key: string]: string | string[] | undefined }>;
+function formatSsrError(reason: unknown): string {
+  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
+  if (raw.includes("(401)")) {
+    return "SSKS SSR request failed (401): authentication required. Please log in again.";
+  }
+  if (raw.includes("(403)")) {
+    return "SSKS SSR request failed (403): permission denied to inspect candidate relationships.";
+  }
+  return raw || "Failed to load candidate relationships from SSKS.";
+}
 
-export default async function AdminCandidatesPage({
-  searchParams,
-}: {
-  searchParams?: SearchParams;
-}) {
+export default async function AdminCandidatesPage() {
   const user = await requireAdmin("/admin/candidates");
-  const params = searchParams ? await searchParams : {};
-  const tabParam = Array.isArray(params.tab) ? params.tab[0] : params.tab;
-  const initialTab = tabParam === "entities" ? "ENTITIES" : "RELATIONSHIPS";
 
-  let candidates: CandidateRelationshipItem[] = [];
-  let skills: SkillItem[] = [];
-  let entityCandidates: CandidateEntityItem[] | undefined = undefined;
-  let entityCandidatesError: string | null = null;
-  let domains: DomainItem[] = [];
-  let sources: KnowledgeSourceItem[] = [];
+  let initialPage: PaginatedListResult<CandidateRelationshipItem> | undefined = undefined;
+  let initialSources: KnowledgeSourceItem[] = [];
+  let initialError: string | null = null;
+  const initialSkillNames: Record<string, string> = {};
 
-  const [relRes, skillsRes, entRes, domRes, srcRes] = await Promise.allSettled([
-    fetchServerSsksCandidateRelationships({ limit: 500 }),
-    fetchServerSsksSkillsAll(),
-    fetchServerSsksCandidateEntities({ review_status: "PENDING", limit: 25, offset: 0 }),
-    fetchServerSsksDomains("ACTIVE"),
+  const [relRes, srcRes] = await Promise.allSettled([
+    fetchServerSsksCandidateRelationshipsPage({
+      review_status: "PENDING",
+      limit: DEFAULT_ADMIN_PAGE_SIZE,
+      offset: 0,
+    }),
     fetchServerSsksSources(),
   ]);
 
-  if (relRes.status === "fulfilled") candidates = relRes.value;
-  if (skillsRes.status === "fulfilled") skills = skillsRes.value;
-  if (entRes.status === "fulfilled") {
-    entityCandidates = entRes.value;
+  if (relRes.status === "fulfilled") {
+    initialPage = relRes.value;
+    const uniqueSkillIds = Array.from(
+      new Set(
+        relRes.value.items.flatMap((rel) => [rel.source_skill_id, rel.target_skill_id]),
+      ),
+    ).slice(0, 30);
+
+    if (uniqueSkillIds.length > 0) {
+      const skillLookups = await Promise.allSettled(
+        uniqueSkillIds.map((id) => fetchServerSsksSkillById(id)),
+      );
+      skillLookups.forEach((res, idx) => {
+        if (res.status === "fulfilled" && res.value) {
+          initialSkillNames[uniqueSkillIds[idx]] = res.value.preferred_name;
+        }
+      });
+    }
   } else {
-    entityCandidatesError =
-      entRes.reason instanceof Error
-        ? entRes.reason.message
-        : "Failed to load candidate entities from SSKS.";
+    initialError = formatSsrError(relRes.reason);
   }
-  if (domRes.status === "fulfilled") domains = domRes.value;
-  if (srcRes.status === "fulfilled") sources = srcRes.value;
+
+  if (srcRes.status === "fulfilled") {
+    initialSources = srcRes.value;
+  }
 
   return (
     <AdminCandidatesView
-      initialCandidates={candidates}
-      initialSkills={skills}
-      initialEntityCandidates={entityCandidates}
-      initialEntityCandidatesError={entityCandidatesError}
-      initialDomains={domains}
-      initialSources={sources}
-      initialTab={initialTab}
+      initialPage={initialPage}
+      initialSkillNames={initialSkillNames}
+      initialSources={initialSources}
+      initialError={initialError}
       reviewerId={user.id || user.email || "admin-reviewer"}
     />
   );

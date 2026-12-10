@@ -73,12 +73,25 @@ function compileModules() {
   const filesToCompile = [
     "lib/ssksApi.ts",
     "lib/ssksServer.ts",
+    "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
+    "components/admin/ui/Button.tsx",
+    "components/admin/ui/StatusBadge.tsx",
+    "components/admin/ui/PageHeader.tsx",
+    "components/admin/ui/SectionHeader.tsx",
+    "components/admin/ui/LoadingState.tsx",
+    "components/admin/ui/EmptyState.tsx",
+    "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
+    "components/admin/ui/Pagination.tsx",
+    "components/admin/ui/SearchFilterBar.tsx",
+    "components/admin/ui/DataTable.tsx",
+    "components/admin/ui/ConfirmationModal.tsx",
+    "components/admin/ui/index.ts",
+    "components/admin/knowledge/knowledgeHelpers.ts",
+    "components/admin/knowledge/AsyncSkillCombobox.tsx",
     "components/admin/candidateEntityHelpers.ts",
-    "components/admin/CandidateEntityApproveNewForm.tsx",
-    "components/admin/CandidateEntityMapExistingForm.tsx",
-    "components/admin/CandidateEntityRejectForm.tsx",
-    "components/admin/CandidateEntityDetailPanel.tsx",
-    "components/admin/CandidateEntityReviewView.tsx",
+    "components/admin/CandidateRelationshipDetailDrawer.tsx",
     "components/admin/CandidateRefineModal.tsx",
     "components/admin/AdminCandidatesView.tsx",
     "app/admin/candidates/page.tsx",
@@ -173,13 +186,16 @@ after(() => {
   }
 });
 
-test("AdminCandidatesPage uses fetchServerSsksSkillsAll and resolves page 1, page 2, and page 4 (SK-001847) skill names", async () => {
+test("AdminCandidatesPage uses targeted server-side skill lookups without loading the full skill catalogue", async () => {
   const pageSource = fs.readFileSync(path.join(SRC_DIR, "app/admin/candidates/page.tsx"), "utf8");
-  assert.match(pageSource, /fetchServerSsksSkillsAll/);
-  assert.doesNotMatch(pageSource, /fetchServerSsksSkillsBatch/);
+  assert.match(pageSource, /fetchServerSsksCandidateRelationshipsPage/);
+  assert.match(pageSource, /fetchServerSsksSkillById/);
+  assert.doesNotMatch(pageSource, /fetchServerSsksSkillsAll/);
 
   const allSkills = makeSkills(1847);
-  const skillPageOffsets = [];
+  const skillsById = new Map(allSkills.map((s) => [s.skill_id, s]));
+  const lookedUpIds = [];
+  let requestedFullCatalogue = false;
   const candidateRels = [
     makeCandidateRel("SK-000001", "SK-000501", "cand-rel-p1-p2"),
     makeCandidateRel("SK-000501", "SK-001847", "cand-rel-p2-p4"),
@@ -187,20 +203,18 @@ test("AdminCandidatesPage uses fetchServerSsksSkillsAll and resolves page 1, pag
 
   globalThis.fetch = async (url) => {
     const parsed = new URL(String(url));
-    if (parsed.pathname === "/ssks/skills/") {
-      const limit = Number(parsed.searchParams.get("limit") ?? "500");
-      const offset = Number(parsed.searchParams.get("offset") ?? "0");
-      skillPageOffsets.push(offset);
-      return Response.json(allSkills.slice(offset, offset + limit));
+    if (parsed.pathname === "/ssks/skills/" || parsed.pathname === "/ssks/skills") {
+      requestedFullCatalogue = true;
+      return Response.json([]);
+    }
+    if (parsed.pathname.startsWith("/ssks/skills/SK-")) {
+      const id = decodeURIComponent(parsed.pathname.replace("/ssks/skills/", ""));
+      lookedUpIds.push(id);
+      const found = skillsById.get(id);
+      return found ? Response.json(found) : new Response("Not found", { status: 404 });
     }
     if (parsed.pathname === "/ssks/candidates/relationships") {
       return Response.json(candidateRels);
-    }
-    if (parsed.pathname === "/ssks/candidates/entities") {
-      return Response.json([]);
-    }
-    if (parsed.pathname === "/ssks/domains/") {
-      return Response.json([]);
     }
     if (parsed.pathname === "/ssks/sources") {
       return Response.json([]);
@@ -209,11 +223,11 @@ test("AdminCandidatesPage uses fetchServerSsksSkillsAll and resolves page 1, pag
   };
 
   const element = await mods.AdminCandidatesPage({});
-  assert.deepEqual(skillPageOffsets, [0, 500, 1000, 1500]);
-  assert.equal(element.props.initialSkills.length, 1847);
-  assert.equal(element.props.initialCandidates.length, 2);
+  assert.equal(requestedFullCatalogue, false);
+  assert.deepEqual(lookedUpIds.sort(), ["SK-000001", "SK-000501", "SK-001847"]);
+  assert.equal(element.props.initialPage.items.length, 2);
+  assert.equal(element.props.initialSkillNames["SK-001847"], "Agricultural Biotechnology");
 
-  // Render AdminCandidatesView with SSR props; no client fetch occurs on mount.
   const html = ReactDOMServer.renderToStaticMarkup(element);
   assert.match(html, /First Page Skill/);
   assert.match(html, /Second Page Skill/);
@@ -222,33 +236,37 @@ test("AdminCandidatesPage uses fetchServerSsksSkillsAll and resolves page 1, pag
   assert.doesNotMatch(html, /Unknown skill \(SK-000501\)/);
   assert.doesNotMatch(html, /Loading skill\.\.\./);
 
-  // Verify AdminCandidatesView skips client-side catalogue refetch when initialSkills is populated.
   const viewSource = fs.readFileSync(
     path.join(SRC_DIR, "components/admin/AdminCandidatesView.tsx"),
     "utf8",
   );
-  assert.match(viewSource, /if \(skillsMap\.size === 0\)/);
+  assert.doesNotMatch(viewSource, /fetchSsksSkillsAll/);
+  assert.match(viewSource, /fetchSsksSkillById/);
 });
 
-test("AdminCandidatesPage and AdminCandidatesView handle an empty skill catalogue safely", async () => {
+test("AdminCandidatesPage and AdminCandidatesView handle missing targeted skill lookups safely", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(String(url));
     if (parsed.pathname === "/ssks/candidates/relationships") {
       return Response.json([makeCandidateRel("SK-000001", "SK-001847", "cand-rel-missing")]);
     }
+    if (parsed.pathname.startsWith("/ssks/skills/")) {
+      return new Response("Not found", { status: 404 });
+    }
     return Response.json([]);
   };
 
   const element = await mods.AdminCandidatesPage({});
-  assert.equal(element.props.initialSkills.length, 0);
+  assert.deepEqual(element.props.initialSkillNames, {});
 
-  // When rendered directly with empty initialSkills, the component safely shows loading/fallback without throwing.
   const html = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.AdminCandidatesView, {
-      initialCandidates: [makeCandidateRel("SK-000001", "SK-009999")],
-      initialSkills: [],
-      initialEntityCandidates: [],
-      initialDomains: [],
+      initialPage: {
+        items: [makeCandidateRel("SK-000001", "SK-009999")],
+        totalCount: null,
+        hasNextPage: false,
+      },
+      initialSkillNames: {},
       initialSources: [],
     }),
   );

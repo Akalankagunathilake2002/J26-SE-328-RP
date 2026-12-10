@@ -50,12 +50,25 @@ function compileModules() {
 
   const filesToCompile = [
     "lib/ssksApi.ts",
+    "components/admin/ui/tokens.ts",
+    "components/admin/ui/buttonStyles.ts",
+    "components/admin/ui/Button.tsx",
+    "components/admin/ui/StatusBadge.tsx",
+    "components/admin/ui/PageHeader.tsx",
+    "components/admin/ui/SectionHeader.tsx",
+    "components/admin/ui/LoadingState.tsx",
+    "components/admin/ui/EmptyState.tsx",
+    "components/admin/ui/ErrorState.tsx",
+    "components/admin/ui/paginationUtils.ts",
+    "components/admin/ui/Pagination.tsx",
+    "components/admin/ui/SearchFilterBar.tsx",
+    "components/admin/ui/DataTable.tsx",
+    "components/admin/ui/ConfirmationModal.tsx",
+    "components/admin/ui/index.ts",
+    "components/admin/knowledge/knowledgeHelpers.ts",
+    "components/admin/knowledge/AsyncSkillCombobox.tsx",
     "components/admin/candidateEntityHelpers.ts",
-    "components/admin/CandidateEntityApproveNewForm.tsx",
-    "components/admin/CandidateEntityMapExistingForm.tsx",
-    "components/admin/CandidateEntityRejectForm.tsx",
-    "components/admin/CandidateEntityDetailPanel.tsx",
-    "components/admin/CandidateEntityReviewView.tsx",
+    "components/admin/CandidateRelationshipDetailDrawer.tsx",
     "components/admin/CandidateRefineModal.tsx",
     "components/admin/AdminCandidatesView.tsx",
   ];
@@ -185,7 +198,7 @@ test("AdminCandidatesView and CandidateRefineModal render cleanly and preserve a
       initialSources: [],
     }),
   );
-  assert.match(html, /Refine &amp; Verify Candidate Relationships/);
+  assert.match(html, /Candidate <em class="text-\[#5b3df5\]">Relationship Review<\/em>/);
   assert.match(html, /Python/);
   assert.match(html, /FastAPI/);
   assert.match(html, /Refresh Queue/);

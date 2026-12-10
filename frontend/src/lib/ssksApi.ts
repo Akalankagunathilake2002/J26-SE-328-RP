@@ -291,8 +291,10 @@ export interface CreateRelationshipPayload {
   target_skill_id: string;
   relationship_type: SkillRelationshipType;
   verification_status?: string;
-  source_id?: string;
-  evidence_note?: string;
+  source_id?: string | null;
+  evidence_note?: string | null;
+  evidence_description?: string | null;
+  evidence_url?: string | null;
   relationship_id?: string;
 }
 
@@ -621,15 +623,19 @@ export async function createSsksRelationship(
   return res.json();
 }
 
-// Fetches candidate relationships proposed for verification.
-export async function fetchSsksCandidateRelationships(params?: {
+export interface CandidateRelationshipListParams {
   limit?: number;
   offset?: number;
   source_skill_id?: string;
   target_skill_id?: string;
   relationship_type?: string;
   review_status?: string;
-}): Promise<CandidateRelationshipItem[]> {
+}
+
+// Fetches candidate relationships proposed for verification.
+export async function fetchSsksCandidateRelationships(
+  params?: CandidateRelationshipListParams,
+): Promise<CandidateRelationshipItem[]> {
   const searchParams = new URLSearchParams();
   if (params?.limit) searchParams.set("limit", String(params.limit));
   if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
@@ -644,6 +650,47 @@ export async function fetchSsksCandidateRelationships(params?: {
   const res = await safeFetch(url, { cache: "no-store" });
   if (!res.ok) {
     await handleApiError(res, `Failed to fetch candidate relationships (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches one server-side paginated slice of candidate relationships using limit+1 lookahead.
+export async function fetchSsksCandidateRelationshipsPage(
+  params?: CandidateRelationshipListParams,
+): Promise<PaginatedListResult<CandidateRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+
+  const url = resolveSsksUrl(`/ssks/candidates/relationships?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate relationships (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches full details and evidence for a single candidate relationship.
+export async function fetchSsksCandidateRelationshipById(
+  candidateRelationshipId: string,
+): Promise<CandidateRelationshipItem> {
+  const cleanId = encodeURIComponent(candidateRelationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/candidates/relationships/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate relationship details (${res.status})`);
   }
   return res.json();
 }
@@ -723,6 +770,41 @@ export async function fetchSsksCandidateEntities(
   return res.json();
 }
 
+// Fetches one server-side paginated slice of candidate entities using limit+1 lookahead.
+export async function fetchSsksCandidateEntitiesPage(
+  params?: CandidateEntityListParams,
+): Promise<PaginatedListResult<CandidateEntityItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.entity_type) searchParams.set("entity_type", params.entity_type);
+  if (params?.review_status) searchParams.set("review_status", params.review_status);
+  if (params?.resolution_outcome) searchParams.set("resolution_outcome", params.resolution_outcome);
+  if (params?.source_component && params.source_component.trim()) {
+    searchParams.set("source_component", params.source_component.trim());
+  }
+  if (params?.search && params.search.trim()) {
+    searchParams.set("search", params.search.trim());
+  }
+  if (params?.reviewed_after && params.reviewed_after.trim()) {
+    searchParams.set("reviewed_after", params.reviewed_after.trim());
+  }
+
+  const url = resolveSsksUrl(`/ssks/candidates/entities?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate entities (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as CandidateEntityItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
 // Fetches full administrator detail and submission provenance for one candidate entity.
 export async function fetchSsksCandidateEntityById(
   candidateEntityId: string,
@@ -738,6 +820,84 @@ export async function fetchSsksCandidateEntityById(
 }
 
 // Submits an admin-only Phase 3 review decision (APPROVE_NEW, MAP_EXISTING, or REJECT).
+export const SKILL_TYPES = [
+  "PROGRAMMING_LANGUAGE",
+  "PROGRAMMING_SKILL",
+  "PROGRAMMING_PARADIGM",
+  "SOFTWARE_OR_TOOL",
+  "KNOWLEDGE",
+  "OTHER_SKILL",
+] as const;
+export type SkillType = (typeof SKILL_TYPES)[number];
+
+export const SKILL_NATURES = ["TECHNICAL", "BEHAVIOURAL", "OTHER"] as const;
+export type SkillNature = (typeof SKILL_NATURES)[number];
+
+export const ENTITY_STATUSES = ["ACTIVE", "INACTIVE", "RETIRED"] as const;
+export type EntityStatus = (typeof ENTITY_STATUSES)[number];
+
+export type AliasVerificationStatus = "VERIFIED" | "UNVERIFIED";
+
+export interface PaginatedListResult<T> {
+  items: T[];
+  totalCount: number | null;
+  hasNextPage: boolean;
+}
+
+export interface SkillUpdatePayload {
+  preferred_name?: string;
+  description?: string | null;
+  skill_type?: SkillType;
+  skill_nature?: SkillNature | null;
+  status?: EntityStatus;
+}
+
+export interface RoleUpdatePayload {
+  preferred_name?: string;
+  description?: string | null;
+  domain_id?: string | null;
+  status?: EntityStatus;
+}
+
+export interface SkillAliasItem {
+  alias_id: string;
+  skill_id: string;
+  alias_text: string;
+  normalized_alias: string;
+  source_id: string | null;
+  verification_status: AliasVerificationStatus;
+}
+
+export interface RoleAliasItem {
+  alias_id: string;
+  role_id: string;
+  alias_text: string;
+  normalized_alias: string;
+  source_id: string | null;
+  verification_status: AliasVerificationStatus;
+}
+
+export interface SkillExternalIdItem {
+  external_id: string;
+  skill_id: string;
+  source_id: string;
+  external_identifier: string;
+}
+
+export interface RoleExternalIdItem {
+  external_id: string;
+  role_id: string;
+  source_id: string;
+  external_identifier: string;
+}
+
+export function parseXTotalCount(headers: Headers): number | null {
+  const raw = headers.get("x-total-count");
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export async function reviewCandidateEntity(
   candidateEntityId: string,
   payload: CandidateEntityReviewPayload,
@@ -750,6 +910,551 @@ export async function reviewCandidateEntity(
   });
   if (!res.ok) {
     await handleApiError(res, `Failed to review candidate entity (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches a single server-side paginated slice of skills using limit+1 lookahead and optional X-Total-Count.
+export async function fetchSsksSkillsPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  skill_type?: string;
+  skill_nature?: string;
+  domain_id?: string;
+  search?: string;
+}): Promise<PaginatedListResult<SkillItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.status) searchParams.set("status", params.status);
+  if (params?.skill_type) searchParams.set("skill_type", params.skill_type);
+  if (params?.skill_nature) searchParams.set("skill_nature", params.skill_nature);
+  if (params?.domain_id) searchParams.set("domain_id", params.domain_id);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const url = resolveSsksUrl(`/ssks/skills?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch skills (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillItem[];
+  const hasNextPage = rows.length > pageSize;
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage,
+  };
+}
+
+// Fetches one canonical skill by ID.
+export async function fetchSsksSkillById(skillId: string): Promise<SkillItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}`), { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch skill ${skillId} (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates editable metadata fields on a canonical skill (PATCH /ssks/skills/{skill_id}).
+export async function updateSsksSkill(
+  skillId: string,
+  payload: SkillUpdatePayload,
+): Promise<SkillItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update skill (${res.status})`);
+  }
+  return res.json();
+}
+
+// Soft-retires a canonical skill while preserving historical references (POST /ssks/skills/{skill_id}/retire).
+export async function retireSsksSkill(skillId: string): Promise<SkillItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to retire skill (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches domains associated with a canonical skill.
+export async function fetchSsksSkillDomains(skillId: string): Promise<DomainItem[]> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}/domains`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch domains for skill (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches aliases attached to a canonical skill.
+export async function fetchSsksSkillAliases(
+  skillId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<SkillAliasItem[]> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${cleanId}/aliases${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch skill aliases (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches external source identifiers linked to a canonical skill.
+export async function fetchSsksSkillExternalIds(
+  skillId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<SkillExternalIdItem[]> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/skills/${cleanId}/external-ids${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch skill external IDs (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches relationships where the given skill is either the source or the target.
+export async function fetchSsksRelationshipsForSkill(
+  skillId: string,
+  limit: number = 100,
+): Promise<SkillRelationshipItem[]> {
+  const [outgoing, incoming] = await Promise.all([
+    fetchSsksRelationships({ source_skill_id: skillId, limit, offset: 0 }),
+    fetchSsksRelationships({ target_skill_id: skillId, limit, offset: 0 }),
+  ]);
+  const deduped = new Map<string, SkillRelationshipItem>();
+  for (const rel of [...outgoing, ...incoming]) {
+    deduped.set(rel.relationship_id, rel);
+  }
+  return Array.from(deduped.values());
+}
+
+// Fetches a single server-side paginated slice of roles using limit+1 lookahead and optional X-Total-Count.
+export async function fetchSsksRolesPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  domain_id?: string;
+  search?: string;
+}): Promise<PaginatedListResult<RoleItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.status) searchParams.set("status", params.status);
+  if (params?.domain_id) searchParams.set("domain_id", params.domain_id);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const url = resolveSsksUrl(`/ssks/roles?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch roles (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as RoleItem[];
+  const hasNextPage = rows.length > pageSize;
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage,
+  };
+}
+
+// Fetches one canonical role by ID.
+export async function fetchSsksRoleById(roleId: string): Promise<RoleItem> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${cleanId}`), { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch role ${roleId} (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates editable metadata fields on a canonical role (PATCH /ssks/roles/{role_id}).
+export async function updateSsksRole(
+  roleId: string,
+  payload: RoleUpdatePayload,
+): Promise<RoleItem> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update role (${res.status})`);
+  }
+  return res.json();
+}
+
+// Soft-retires a canonical role while preserving historical references (POST /ssks/roles/{role_id}/retire).
+export async function retireSsksRole(roleId: string): Promise<RoleItem> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${cleanId}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to retire role (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches aliases attached to a canonical role.
+export async function fetchSsksRoleAliases(
+  roleId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<RoleAliasItem[]> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${cleanId}/aliases${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch role aliases (${res.status})`);
+  }
+  return res.json();
+}
+
+// Fetches external source identifiers linked to a canonical role.
+export async function fetchSsksRoleExternalIds(
+  roleId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<RoleExternalIdItem[]> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/roles/${cleanId}/external-ids${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch role external IDs (${res.status})`);
+  }
+  return res.json();
+}
+
+export const SKILL_RELATIONSHIP_TYPES: readonly SkillRelationshipType[] = [
+  "EQUIVALENT_TO",
+  "BROADER_THAN",
+  "NARROWER_THAN",
+  "PART_OF",
+  "PREREQUISITE_OF",
+  "RELATED_TO",
+] as const;
+
+export const VERIFICATION_STATUSES = ["VERIFIED", "UNVERIFIED"] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export interface UpdateRelationshipPayload {
+  relationship_type?: SkillRelationshipType;
+  verification_status?: VerificationStatus;
+  source_id?: string | null;
+  evidence_note?: string | null;
+  evidence_description?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface CreateAliasPayload {
+  alias_text: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
+}
+
+export interface UpdateAliasPayload {
+  alias_text?: string;
+  source_id?: string | null;
+  verification_status?: AliasVerificationStatus;
+}
+
+export interface UpdateDomainPayload {
+  name?: string;
+  code?: string;
+  description?: string | null;
+  status?: EntityStatus;
+}
+
+// Fetches a single server-side paginated slice of relationships using limit+1 lookahead and optional X-Total-Count.
+export async function fetchSsksRelationshipsPage(params?: {
+  limit?: number;
+  offset?: number;
+  source_skill_id?: string;
+  target_skill_id?: string;
+  relationship_type?: string;
+  verification_status?: string;
+  search?: string;
+}): Promise<PaginatedListResult<SkillRelationshipItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.source_skill_id) searchParams.set("source_skill_id", params.source_skill_id);
+  if (params?.target_skill_id) searchParams.set("target_skill_id", params.target_skill_id);
+  if (params?.relationship_type) searchParams.set("relationship_type", params.relationship_type);
+  if (params?.verification_status) searchParams.set("verification_status", params.verification_status);
+  if (params?.search && params.search.trim()) searchParams.set("search", params.search.trim());
+
+  const url = resolveSsksUrl(`/ssks/relationships?${searchParams.toString()}`);
+  const res = await safeFetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationships (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillRelationshipItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+// Fetches a single skill relationship by UUID.
+export async function fetchSsksRelationshipById(
+  relationshipId: string,
+): Promise<SkillRelationshipItem> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationship (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields of an existing canonical skill relationship.
+export async function updateSsksRelationship(
+  relationshipId: string,
+  payload: UpdateRelationshipPayload,
+): Promise<SkillRelationshipItem> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update relationship (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a canonical skill relationship.
+export async function deleteSsksRelationship(relationshipId: string): Promise<void> {
+  const cleanId = encodeURIComponent(relationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/relationships/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete relationship (${res.status})`);
+  }
+}
+
+// Creates a new alias associated with a canonical skill.
+export async function createSsksSkillAlias(
+  skillId: string,
+  payload: CreateAliasPayload,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanId}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to create skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields on a skill alias.
+export async function updateSsksSkillAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates the verification status of a skill alias.
+export async function verifySsksSkillAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<SkillAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to verify skill alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a skill alias.
+export async function deleteSsksSkillAlias(aliasId: string): Promise<void> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/skills/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete skill alias (${res.status})`);
+  }
+}
+
+// Creates a new alias associated with a canonical role.
+export async function createSsksRoleAlias(
+  roleId: string,
+  payload: CreateAliasPayload,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(roleId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/roles/${cleanId}/aliases`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to create role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted fields on a role alias.
+export async function updateSsksRoleAlias(
+  aliasId: string,
+  payload: UpdateAliasPayload,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates the verification status of a role alias.
+export async function verifySsksRoleAlias(
+  aliasId: string,
+  verificationStatus: AliasVerificationStatus,
+): Promise<RoleAliasItem> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}/verify`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verification_status: verificationStatus }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to verify role alias (${res.status})`);
+  }
+  return res.json();
+}
+
+// Deletes a role alias.
+export async function deleteSsksRoleAlias(aliasId: string): Promise<void> {
+  const cleanId = encodeURIComponent(aliasId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/aliases/roles/${cleanId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to delete role alias (${res.status})`);
+  }
+}
+
+// Removes a domain association from a canonical skill.
+export async function removeSsksSkillDomain(skillId: string, domainId: string): Promise<void> {
+  const cleanSkill = encodeURIComponent(skillId.trim());
+  const cleanDomain = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/skills/${cleanSkill}/domains/${cleanDomain}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to remove domain association (${res.status})`);
+  }
+}
+
+// Fetches one domain by ID.
+export async function fetchSsksDomainById(domainId: string): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch domain (${res.status})`);
+  }
+  return res.json();
+}
+
+// Updates permitted metadata fields on a canonical domain.
+export async function updateSsksDomain(
+  domainId: string,
+  payload: UpdateDomainPayload,
+): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update domain (${res.status})`);
+  }
+  return res.json();
+}
+
+// Soft-retires a canonical domain while preserving historical references.
+export async function retireSsksDomain(domainId: string): Promise<DomainItem> {
+  const cleanId = encodeURIComponent(domainId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/domains/${cleanId}/retire`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to retire domain (${res.status})`);
   }
   return res.json();
 }
