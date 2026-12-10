@@ -1,4 +1,4 @@
-"""Phase 6 comprehensive validation tests covering hardening fixes, edge cases, lifecycle, and consistency."""
+"""Validation tests covering matching exclusions, unassessed edge cases, education/experience checks, and analysis lifecycle."""
 
 from __future__ import annotations
 

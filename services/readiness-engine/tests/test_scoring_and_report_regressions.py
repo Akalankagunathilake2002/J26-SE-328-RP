@@ -1,4 +1,4 @@
-"""Phase 5E defect remediation tests covering Fixes 1-5 and regression invariants."""
+"""Regression tests for proficiency normalization, nullable requirement flags, reports, and snapshot integrity."""
 
 from __future__ import annotations
 

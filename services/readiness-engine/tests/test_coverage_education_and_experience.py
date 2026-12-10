@@ -1,4 +1,4 @@
-"""Phase 5B tests: practical coverage scoring, education/experience assessment, persistence, and migration 003."""
+"""Tests for practical coverage scoring, education/experience assessment, persistence, and nullable-proficiency guards."""
 
 from __future__ import annotations
 

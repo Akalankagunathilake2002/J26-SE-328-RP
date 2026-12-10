@@ -1,4 +1,4 @@
-"""Phase 4C tests for manual admin industry-profile synchronization and versioned catalogue."""
+"""Tests for manual admin industry-profile synchronization, catalogue separation, sync status, and persistent settings."""
 
 from __future__ import annotations
 

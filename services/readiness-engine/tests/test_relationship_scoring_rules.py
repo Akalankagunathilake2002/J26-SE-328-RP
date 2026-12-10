@@ -1,4 +1,4 @@
-"""Phase 6C.3 validation tests covering relationship directions, exclusions, and math propagation."""
+"""Validation tests for relationship directionality, exclusions, coverage coefficients, and readiness score propagation."""
 
 from __future__ import annotations
 

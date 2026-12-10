@@ -1,4 +1,4 @@
-"""Phase 6C.2 regression tests for deterministic evidence-aware candidate selection."""
+"""Regression tests for deterministic evidence-aware candidate selection and alias tie-breaking."""
 
 from __future__ import annotations
 
