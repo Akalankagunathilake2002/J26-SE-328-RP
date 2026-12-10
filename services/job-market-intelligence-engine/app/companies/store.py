@@ -229,6 +229,65 @@ def review_company(conn: Connection, company_id: uuid.UUID, action: str, admin_i
         raise NotFound("No such company")
 
 
+def set_role_profile_publication(conn: Connection, profile_id: uuid.UUID, publish: bool, now: datetime) -> dict:
+    """Publish or unpublish a C01 industry role or vacancy profile version without altering history."""
+    row = conn.execute(select(role_profiles).where(role_profiles.c.profile_id == profile_id)).first()
+    if row is None:
+        raise NotFound("No such industry profile")
+
+    if publish and row.profile_status == "PUBLISHED":
+        raise Conflict("This profile version is already published")
+    if not publish and row.profile_status != "PUBLISHED":
+        raise Conflict("Only published profiles can be unpublished")
+
+    archived_siblings = 0
+    if publish:
+        # Archive any other currently published version sharing the same logical profile identity.
+        sibling_filter = [
+            role_profiles.c.profile_id != profile_id,
+            role_profiles.c.profile_type == row.profile_type,
+            role_profiles.c.profile_status == "PUBLISHED",
+        ]
+        if row.profile_type == "VACANCY":
+            sibling_filter.append(role_profiles.c.vacancy_id == row.vacancy_id)
+        else:
+            sibling_filter.append(role_profiles.c.career_level == row.career_level)
+            if row.role_id is not None:
+                sibling_filter.append(role_profiles.c.role_id == row.role_id)
+            else:
+                sibling_filter.append(role_profiles.c.candidate_role_id == row.candidate_role_id)
+
+        archived_siblings = conn.execute(
+            update(role_profiles).where(*sibling_filter).values(profile_status="ARCHIVED")
+        ).rowcount
+        published_at = row.published_at or now
+        next_status = "PUBLISHED"
+        conn.execute(
+            update(role_profiles)
+            .where(role_profiles.c.profile_id == profile_id)
+            .values(profile_status=next_status, published_at=published_at)
+        )
+    else:
+        # Unpublishing uses DRAFT under chk_role_profiles_status while preserving published_at and requirements.
+        next_status = "DRAFT"
+        published_at = row.published_at
+        conn.execute(
+            update(role_profiles)
+            .where(role_profiles.c.profile_id == profile_id)
+            .values(profile_status=next_status)
+        )
+
+    return {
+        "profile_id": row.profile_id,
+        "profile_type": row.profile_type,
+        "profile_version": row.profile_version,
+        "profile_status": next_status,
+        "previous_status": row.profile_status,
+        "archived_sibling_count": archived_siblings,
+        "published_at": published_at,
+    }
+
+
 def all_companies(conn: Connection) -> list[dict]:
     """Every company with its job counts, newest first (for the admin)."""
     rows = conn.execute(select(companies).order_by(companies.c.created_at.desc())).all()

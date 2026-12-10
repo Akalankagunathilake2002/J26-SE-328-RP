@@ -42,8 +42,8 @@ _sync_service = IndustryProfileSyncService(
 )
 
 _MISSING_C01_GOVERNANCE_CONTRACTS = [
-    "Job Market Intelligence (C01) does not currently expose admin endpoints to publish, unpublish, archive, edit metadata, or recover historical role/vacancy versions in job_market.role_profiles.",
-    "Career Readiness Engine (C03) holds read-only access to Job Market Intelligence (C01) and stores immutable snapshots, so lifecycle mutations must be implemented on C01 before triggering them from the admin portal.",
+    "Job Market Intelligence (C01) does not currently expose admin endpoints to edit profile metadata or recover/clone historical versions in job_market.role_profiles.",
+    "Career Readiness Engine (C03) holds read-only access to Job Market Intelligence (C01) and stores immutable snapshots, so metadata editing or version recovery must remain in C01.",
 ]
 
 
@@ -420,8 +420,8 @@ async def get_industry_profile(
         governance_capabilities=ProfileGovernanceCapabilitiesOut(
             owner_component="Job Market Intelligence (C01)",
             snapshot_immutable=True,
-            can_publish=False,
-            can_unpublish_or_archive=False,
+            can_publish=True,
+            can_unpublish_or_archive=True,
             can_edit_metadata=False,
             can_recover_version=False,
             can_inspect_history=True,

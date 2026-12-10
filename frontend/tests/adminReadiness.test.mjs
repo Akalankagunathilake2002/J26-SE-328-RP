@@ -79,6 +79,7 @@ function compileModules() {
     "lib/readinessProxy.ts",
     "lib/readinessSyncProxy.ts",
     "lib/readinessSettingsProxy.ts",
+    "lib/jobsAdminProxy.ts",
     "lib/readinessAdminApi.ts",
     "lib/readinessServer.ts",
     "components/admin/ui/tokens.ts",
@@ -144,6 +145,7 @@ function compileModules() {
     readinessProxy: cjsRequire("./lib/readinessProxy.js"),
     readinessSyncProxy: cjsRequire("./lib/readinessSyncProxy.js"),
     readinessSettingsProxy: cjsRequire("./lib/readinessSettingsProxy.js"),
+    jobsAdminProxy: cjsRequire("./lib/jobsAdminProxy.js"),
     readinessAdminApi: cjsRequire("./lib/readinessAdminApi.js"),
     ReadinessOverviewView: cjsRequire("./components/admin/readiness/ReadinessOverviewView.js").ReadinessOverviewView,
     ReadinessProfilesView: cjsRequire("./components/admin/readiness/ReadinessProfilesView.js").ReadinessProfilesView,
@@ -481,6 +483,66 @@ test("readinessProxy and readinessSettingsProxy enforce auth, HTTP methods, trav
   assert.equal(snapBadVersion.status, 400);
   const snapUnauth = await forwardReadinessSettingSnapshotGet("1.0", { token: null });
   assert.equal(snapUnauth.status, 401);
+
+  const { forwardC01ProfilePublicationRequest } = mods.jobsAdminProxy;
+  assert.equal(
+    (
+      await forwardC01ProfilePublicationRequest({
+        token: null,
+        profileId: "22222222-2222-2222-2222-222222222222",
+        action: "unpublish",
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await forwardC01ProfilePublicationRequest({
+        token: "admin-jwt",
+        profileId: "../bad",
+        action: "unpublish",
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await forwardC01ProfilePublicationRequest({
+        token: "admin-jwt",
+        profileId: "22222222-2222-2222-2222-222222222222",
+        action: "delete",
+      })
+    ).status,
+    400,
+  );
+
+  let pubUrl = "";
+  let pubAuth = "";
+  const pubRes = await forwardC01ProfilePublicationRequest({
+    token: "admin-jwt",
+    profileId: "22222222-2222-2222-2222-222222222222",
+    action: "unpublish",
+    gatewayUrl: "http://gateway.local:8080",
+    fetchImpl: async (url, init) => {
+      pubUrl = String(url);
+      pubAuth = init.headers.Authorization;
+      return Response.json({
+        profile_id: "22222222-2222-2222-2222-222222222222",
+        profile_type: "ROLE",
+        profile_version: "2026-12-10",
+        profile_status: "DRAFT",
+        previous_status: "PUBLISHED",
+        archived_sibling_count: 0,
+        published_at: "2026-12-10T00:00:00Z",
+      });
+    },
+  });
+  assert.equal(pubRes.status, 200);
+  assert.equal(
+    pubUrl,
+    "http://gateway.local:8080/jobs/admin/role-profiles/22222222-2222-2222-2222-222222222222/unpublish",
+  );
+  assert.equal(pubAuth, "Bearer admin-jwt");
 });
 
 test("readinessAdminApi formats 401/403/503 failures cleanly", async () => {
@@ -510,6 +572,35 @@ test("readinessAdminApi formats 401/403/503 failures cleanly", async () => {
         return true;
       },
     );
+
+    let callUrl = "";
+    let callMethod = "";
+    globalThis.fetch = async (url, init) => {
+      callUrl = String(url);
+      callMethod = init.method;
+      return new Response(
+        JSON.stringify({
+          profile_id: "22222222-2222-2222-2222-222222222222",
+          profile_type: "ROLE",
+          profile_version: "2026-12-10",
+          profile_status: "DRAFT",
+          previous_status: "PUBLISHED",
+          archived_sibling_count: 0,
+          published_at: "2026-12-10T00:00:00Z",
+        }),
+        { status: 200 },
+      );
+    };
+    const updatedPub = await mods.readinessAdminApi.updateAdminIndustryProfilePublication(
+      "22222222-2222-2222-2222-222222222222",
+      "unpublish",
+    );
+    assert.equal(callMethod, "POST");
+    assert.equal(
+      callUrl,
+      "/api/jobs/admin/role-profiles/22222222-2222-2222-2222-222222222222/unpublish",
+    );
+    assert.equal(updatedPub.profile_status, "DRAFT");
   } finally {
     globalThis.window = prevWindow;
   }
@@ -608,7 +699,25 @@ test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Lev
   assert.match(rolesHtml, /Software Engineer/);
   assert.match(rolesHtml, /Eligible/);
   assert.match(rolesHtml, /Ineligible/);
+  assert.match(rolesHtml, />Unpublish</);
+  assert.match(rolesHtml, />Publish</);
   assert.match(rolesHtml, /Showing 1.*of 2 role profiles/);
+
+  const draftRoleHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessProfilesView, {
+      profileType: "ROLE",
+      initialProfiles: [
+        {
+          ...SAMPLE_ROLE_PROFILE,
+          profile_status: "DRAFT",
+          is_eligible_for_readiness: false,
+        },
+      ],
+      initialDomains: [{ domain_id: "DOM-IT", name: "Information Technology", code: "IT", status: "ACTIVE" }],
+    }),
+  );
+  assert.match(draftRoleHtml, /UNPUBLISHED/);
+  assert.match(draftRoleHtml, />Publish</);
 
   const vacanciesHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(mods.ReadinessProfilesView, {
@@ -674,12 +783,12 @@ test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Lev
     governance_capabilities: {
       owner_component: "Job Market Intelligence (C01)",
       snapshot_immutable: true,
-      can_publish: false,
-      can_unpublish_or_archive: false,
+      can_publish: true,
+      can_unpublish_or_archive: true,
       can_edit_metadata: false,
       can_recover_version: false,
       can_inspect_history: true,
-      missing_upstream_contracts: ["C01 lacks admin role profile mutation endpoints."],
+      missing_upstream_contracts: ["C01 lacks metadata edit and version recovery endpoints."],
     },
   };
 
@@ -688,12 +797,15 @@ test("ReadinessProfilesView separates Role & Vacancy catalogues, puts Career Lev
       profile: richDetailProfile,
       domainMap,
       onClose: () => {},
+      onRequestPublicationChange: () => {},
     }),
   );
   assert.match(drawerHtml, /Python/);
   assert.match(drawerHtml, /Not specified \(NULL\)/);
   assert.match(drawerHtml, /Version History \(1\)/);
   assert.match(drawerHtml, /Job Market Intelligence \(C01\)/);
+  assert.match(drawerHtml, /Supported via Job Market Intelligence \(C01\)/);
+  assert.match(drawerHtml, />Unpublish</);
   assert.match(drawerHtml, /Missing Upstream Governance Contracts/);
 });
 

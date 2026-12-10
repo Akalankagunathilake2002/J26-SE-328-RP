@@ -292,3 +292,46 @@ export async function fetchAdminCandidateDiscoveryRuns(
 export async function triggerAdminProfileSync(): Promise<IndustryProfileSyncSummary> {
   return readinessApi.syncIndustryProfiles();
 }
+
+export interface C01ProfilePublicationResult {
+  profile_id: string;
+  profile_type: "ROLE" | "VACANCY";
+  profile_version: string;
+  profile_status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
+  previous_status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
+  archived_sibling_count: number;
+  published_at: string | null;
+}
+
+/** Updates upstream C01 publication status for an industry role or vacancy profile version. */
+export async function updateAdminIndustryProfilePublication(
+  sourceProfileId: string,
+  action: "publish" | "unpublish",
+): Promise<C01ProfilePublicationResult> {
+  const cleanId = encodeURIComponent(sourceProfileId.trim());
+  const url =
+    typeof window !== "undefined"
+      ? `/api/jobs/admin/role-profiles/${cleanId}/${action}`
+      : `${(process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "")}/jobs/admin/role-profiles/${cleanId}/${action}`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+  } catch (err) {
+    throw new ReadinessApiError(
+      err instanceof Error
+        ? `Unable to reach Job Market Intelligence (C01): ${err.message}`
+        : "Failed to update profile publication status.",
+      { statusCode: 0, errorCode: "NETWORK_ERROR" },
+    );
+  }
+
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Failed to update profile publication status");
+  }
+  return res.json() as Promise<C01ProfilePublicationResult>;
+}

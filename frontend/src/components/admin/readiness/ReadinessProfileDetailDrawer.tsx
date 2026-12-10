@@ -30,6 +30,12 @@ export interface ReadinessProfileDetailDrawerProps {
   profile: IndustryProfileItem | null;
   domainMap: Map<string, string>;
   onClose: () => void;
+  onRequestPublicationChange?: (
+    profile: IndustryProfileItem,
+    action: "publish" | "unpublish",
+  ) => void;
+  isUpdatingPublication?: boolean;
+  refreshToken?: number;
 }
 
 function formatDateTime(raw: string | null | undefined): string {
@@ -64,6 +70,9 @@ export function ReadinessProfileDetailDrawer({
   profile,
   domainMap,
   onClose,
+  onRequestPublicationChange,
+  isUpdatingPublication = false,
+  refreshToken = 0,
 }: ReadinessProfileDetailDrawerProps) {
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     profile?.industry_profile_id ?? null,
@@ -125,7 +134,7 @@ export function ReadinessProfileDetailDrawer({
     return () => {
       signal.active = false;
     };
-  }, [profile, loadDetailById]);
+  }, [profile, refreshToken, loadDetailById]);
 
   useEffect(() => {
     if (!profile) return;
@@ -207,7 +216,12 @@ export function ReadinessProfileDetailDrawer({
                   {current.profile_version}
                 </span>
               )}
-              {current.profile_status && <StatusBadge status={current.profile_status} />}
+              {current.profile_status && (
+                <StatusBadge
+                  status={current.profile_status}
+                  label={current.profile_status === "DRAFT" ? "UNPUBLISHED" : undefined}
+                />
+              )}
               {current.is_eligible_for_readiness === true && (
                 <StatusBadge status="ELIGIBLE" tone="success" />
               )}
@@ -228,15 +242,33 @@ export function ReadinessProfileDetailDrawer({
                 </p>
               )}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onClose}
-            aria-label="Close profile detail drawer"
-          >
-            <X className="h-4 w-4" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {onRequestPublicationChange && current.source_profile_id && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={isUpdatingPublication}
+                onClick={() =>
+                  onRequestPublicationChange(
+                    current,
+                    current.profile_status === "PUBLISHED" ? "unpublish" : "publish",
+                  )
+                }
+              >
+                {current.profile_status === "PUBLISHED" ? "Unpublish" : "Publish"}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onClose}
+              aria-label="Close profile detail drawer"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
@@ -588,7 +620,10 @@ export function ReadinessProfileDetailDrawer({
                           <span className="font-mono font-semibold text-[#17141f]">
                             {ver.profile_version}
                           </span>
-                          <StatusBadge status={ver.profile_status} />
+                          <StatusBadge
+                            status={ver.profile_status}
+                            label={ver.profile_status === "DRAFT" ? "UNPUBLISHED" : undefined}
+                          />
                           {ver.is_current && (
                             <span className="rounded-md bg-[#ede8fd] px-2 py-0.5 text-[11px] font-medium text-[#5b3df5]">
                               Viewing
@@ -639,9 +674,11 @@ export function ReadinessProfileDetailDrawer({
                   </div>
                   <div className="rounded-lg border border-[#e4dfd5] bg-white px-3 py-2">
                     <span className="font-medium text-[#17141f]">Publish / Unpublish Profile</span>
-                    <p className="mt-0.5 text-[#6f687a]">
+                    <p
+                      className={`mt-0.5 ${governance?.can_publish ? "text-[#146c43]" : "text-[#6f687a]"}`}
+                    >
                       {governance?.can_publish
-                        ? "Supported"
+                        ? "Supported via Job Market Intelligence (C01)"
                         : "Requires Job Market Intelligence (C01) governance contract"}
                     </p>
                   </div>

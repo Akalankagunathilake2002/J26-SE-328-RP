@@ -872,7 +872,8 @@ def test_13_role_vacancy_separation_latest_version_and_detail_payload(sync_sessi
     assert detail["experience_requirements"][0]["relevant_experience_required"] is None
     assert [v["profile_version"] for v in detail["version_history"]] == ["2026-12-08", "2026-11-01"]
     assert detail["governance_capabilities"]["owner_component"] == "Job Market Intelligence (C01)"
-    assert detail["governance_capabilities"]["can_publish"] is False
+    assert detail["governance_capabilities"]["can_publish"] is True
+    assert detail["governance_capabilities"]["can_unpublish_or_archive"] is True
     assert detail["governance_capabilities"]["can_inspect_history"] is True
 
 
