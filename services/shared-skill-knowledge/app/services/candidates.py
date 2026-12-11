@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import logging
 from typing import Sequence
 import uuid
 from fastapi import HTTPException
@@ -32,6 +33,8 @@ from app.schemas.candidates import (
     CandidateReviewExternalIdItem,
     CandidateServiceReadOut,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class CandidateService:
@@ -310,6 +313,7 @@ class CandidateService:
         self, data: CandidateEntityCreate, *, caller: Principal | None = None
     ) -> CandidateEntityOut:
         await self._ensure_candidate_pipeline_schema_ready()
+        data = await self._sanitize_proposed_domains(data)
         if caller is None:
             if not data.source_component:
                 raise HTTPException(
@@ -470,6 +474,41 @@ class CandidateService:
                     detail=f"Domain '{did}' is not ACTIVE (current status: {dom.status})",
                 )
         return list(domain_ids)
+
+    async def _filter_valid_domains(self, domain_ids: Sequence[str]) -> list[str]:
+        """Keep only the domain ids that exist and are ACTIVE in the catalogue (fixed 11 Dec 2026, Salma's
+        review: a *proposed* domain on a candidate submission used to be format-checked only, so an unknown
+        or retired domain id could reach the catalogue). An unknown or inactive id is dropped and logged, not
+        rejected: a proposed domain is a suggestion a submitter made from its own context, not a fact SSKS is
+        asserting, so a bad guess should not block an otherwise valid candidate from being proposed at all."""
+        if not domain_ids:
+            return []
+        found = await self.domain_repo.get_by_ids(list(dict.fromkeys(domain_ids)))
+        valid: list[str] = []
+        for did in dict.fromkeys(domain_ids):
+            dom = found.get(did)
+            if dom is None:
+                logger.warning("Candidate submission proposed unknown domain '%s'; dropped", did)
+            elif dom.status != "ACTIVE":
+                logger.warning(
+                    "Candidate submission proposed domain '%s', which is %s (not ACTIVE); dropped", did, dom.status
+                )
+            else:
+                valid.append(did)
+        return valid
+
+    async def _sanitize_proposed_domains(self, data: CandidateEntityCreate) -> CandidateEntityCreate:
+        """``data`` with any proposed domain id that isn't an active SSKS domain removed, for both a fresh
+        submission and a repeat one (see ``_filter_valid_domains`` and the merge in ``append_submission_if_new``).
+        Keeps the existing single-domain (ROLE) / multiple-domain (SKILL) rule: a filtered ROLE id is dropped
+        from both ``proposed_domain_id`` and ``proposed_domain_ids`` together."""
+        if not data.proposed_domain_ids:
+            return data
+        valid_ids = await self._filter_valid_domains(data.proposed_domain_ids)
+        if valid_ids == data.proposed_domain_ids:
+            return data
+        proposed_domain_id = valid_ids[0] if data.entity_type == "ROLE" and valid_ids else None
+        return data.model_copy(update={"proposed_domain_ids": valid_ids, "proposed_domain_id": proposed_domain_id})
 
     async def _validate_external_ids(
         self,

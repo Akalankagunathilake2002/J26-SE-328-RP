@@ -136,3 +136,41 @@ def test_the_preview_writes_nothing(engine, tmp_path):
     assert "topjobs:1 topjobs:2 topjobs:3" in excel  # every detection, not only the INTERMEDIATE ones
     assert "INTERMEDIATE:2" in excel
     assert "ADVANCED:1" in excel
+
+
+def test_years_alone_never_produce_a_published_level(tmp_path):
+    """Experience independence, tested at the profile-building level too (Salma's review, 11 Dec 2026): a
+    bare year count next to a skill, in ads from two different companies, must not give it a level, even
+    though two ads would otherwise be enough."""
+    years_ads = [  # 3 ads (MIN_ADS_WITH_TEXT), so the profile is PUBLISHED, not left as a DRAFT
+        ("1", "Delta Systems",
+         "Requirements:\n5 years in Java is wanted for a small friendly team that meets weekly and enjoys "
+         "working together closely on a wide range of different tasks every single week without any trouble."),
+        ("2", "Epsilon Software",
+         "Requirements:\n5 years in Java is wanted for a small friendly team that enjoys working together "
+         "closely on a wide range of different tasks every single week without any trouble at all please."),
+        ("3", "Zeta Technologies",
+         "Requirements:\n5 years in Java is wanted for a small friendly team that enjoys working together "
+         "closely on a wide range of different tasks every single week without facing any trouble at all."),
+    ]
+    storage = Storage(tmp_path / "data")
+    for job_id, _, _ in years_ads:
+        storage.save_raw(ListingEntry("topjobs", job_id, f"https://www.topjobs.lk/ad?jc={job_id}", "IT", "SD"),
+                         "<html></html>", SEEN)
+    storage.write_jsonl("topjobs", [
+        clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["IT"],
+                       job_title="Software Developer", company=company, description_text=text, collected_at=SEEN,
+                       last_seen_at=SEEN))
+        for job_id, company, text in years_ads
+    ])
+    storage.append_sync_log({"synced_at": SEEN, "site": "topjobs", "live_on_homepage": 1, "listed": 3, "new_ads": 3,
+                             "active": 3, "expired": 0, "removed": 0, "reactivated": 0, "unconfirmed": 0})
+    write_profile(storage, ["topjobs"])
+    engine = create_engine(f"sqlite:///{tmp_path / 'skillaro.db'}")
+    load(engine, storage, ["topjobs"])
+    metadata.create_all(engine)
+
+    publish_role_profiles(engine, ["topjobs"], now=NOW, levels=True)
+    levels, evidence = requirements(engine)
+    assert levels["Java"] == (None, None)  # three ads, but none states a level in words
+    assert [job for job, _ in evidence["Java"]] == ["1", "2", "3"]  # the evidence is still kept

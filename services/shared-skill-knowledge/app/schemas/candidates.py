@@ -376,15 +376,14 @@ class CandidateServiceReadOut(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    # Fixed 11 Dec 2026 (Salma's review): this minimal contract carries no domain fields at all, unlike
+    # CandidateEntityOut below, so the ROLE-only domain-sync block that used to live here (copied from there)
+    # read undeclared attributes and raised AttributeError for every ROLE candidate. Removed, not added to,
+    # since widening what a service can see here is a contract change of its own.
     @model_validator(mode="after")
     def _sync_canonical_id(self):
         if self.canonical_id is None and self.matched_entity_id is not None:
             self.canonical_id = self.matched_entity_id
-        if self.entity_type == "ROLE":
-            if self.proposed_domain_id is None and self.proposed_domain_ids:
-                self.proposed_domain_id = self.proposed_domain_ids[0]
-            if self.assigned_domain_id is None and self.assigned_domain_ids:
-                self.assigned_domain_id = self.assigned_domain_ids[0]
         return self
 
 

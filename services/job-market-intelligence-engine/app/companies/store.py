@@ -764,12 +764,14 @@ def vacancy_proposals(conn: Connection, known: Known, client: SSKSClient | None,
     for r in rows:
         reference = f"job_market.company_vacancies:{r.vacancy_id}"
         where = f"a job post by a verified company on Skillaro ({r.company_name}, {r.sector or 'no sector'})"
-        # The job's sector, suggested as the candidate's domain (a suggestion for the reviewer, not a fact;
-        # none for "Other", same as a published vacancy profile's own domain fallback).
-        domain = sector_domain(r.sector)
-        domain_ids = (domain,) if domain else ()
         role = job_role(r.job_title, r.sector, r.role_name)
         mapping, match = role_mapping(role, known, client)
+        # The candidate's suggested domain (a suggestion for the reviewer, not a fact), same order as the
+        # vacancy's own profile: the role's verified SSKS domain, else the domain the company explicitly
+        # picked in the job form, else its sector's (none for "Other"). Fixed 11 Dec 2026 (Salma's review):
+        # this used to fall back to the sector alone, losing an explicit pick or a verified role domain.
+        domain = vacancy_domain(mapping, r.sector, client, r.domain_id)
+        domain_ids = (domain,) if domain else ()
         if mapping.status == "UNMAPPED" and match.match_type != NOT_LOOKED_UP.match_type and not is_vague(role):
             proposals.append(Proposal(ROLE, role, reference, f"Job role of {where}; title: {r.job_title}.",
                                       [str(r.vacancy_id)], match, domain_ids=domain_ids))

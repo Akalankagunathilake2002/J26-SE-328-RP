@@ -397,6 +397,21 @@ class CandidateRepository:
         )
         candidate.submission_count = (candidate.submission_count or 1) + 1
         candidate.updated_at = now
+        # Fixed 11 Dec 2026 (Salma's review): a repeat submission's proposed domain(s) used to be recorded
+        # only on the new CandidateEntitySubmission row, never merged onto the candidate itself, so they
+        # never reached the reviewer. ``data`` is already filtered to active SSKS domains by the caller.
+        # SKILL can carry several: the union of what's already there and what this submission adds, in
+        # order, capped the same way a fresh submission is. ROLE allows at most one: a submission can fill
+        # in a domain the candidate doesn't have yet, but never silently overwrites one already proposed.
+        new_ids = data.proposed_domain_ids or []
+        if new_ids:
+            existing_ids = candidate.proposed_domain_ids or []
+            if candidate.entity_type == "ROLE":
+                merged = existing_ids or new_ids[:1]
+            else:
+                merged = list(dict.fromkeys([*existing_ids, *new_ids]))[:20]
+            if merged != existing_ids:
+                candidate.proposed_domain_ids = merged
         self.session.add(submission)
         self.session.add(candidate)
         try:
