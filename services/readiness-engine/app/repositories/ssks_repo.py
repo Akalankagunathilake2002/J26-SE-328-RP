@@ -146,10 +146,21 @@ skill_embeddings_table = Table(
     ssks_metadata,
     Column("skill_id", String(50), primary_key=True),
     Column("embedding_model", String(150), primary_key=True),
+    Column("model_revision", String(64), nullable=False),
     Column("embedding_dimension", SmallInteger, nullable=False),
     Column("embedding_text_hash", CHAR(64), nullable=False),
     Column("embedding", _ReadOnlyVectorType(384), nullable=False),
     Column("generated_at", DateTime(timezone=True), nullable=False),
+)
+
+skill_embedding_status_table = Table(
+    "skill_embedding_status",
+    ssks_metadata,
+    Column("skill_id", String(50), primary_key=True),
+    Column("embedding_model", String(150), primary_key=True),
+    Column("model_revision", String(64), nullable=False),
+    Column("sync_status", String(30), nullable=False),
+    Column("expected_text_hash", CHAR(64)),
 )
 
 
@@ -214,6 +225,7 @@ class SSKSRelationshipRecord:
 class SSKSEmbeddingRecord:
     skill_id: str
     embedding_model: str
+    model_revision: str
     embedding_dimension: int
     embedding_text_hash: str
     embedding: tuple[float, ...]
@@ -484,15 +496,23 @@ class SSKSRepository:
             return []
         e = skill_embeddings_table.c
         s = skills_table.c
+        st = skill_embedding_status_table.c
         stmt = (
             select(skill_embeddings_table)
             .select_from(
-                skill_embeddings_table.join(skills_table, e.skill_id == s.skill_id)
+                skill_embeddings_table.join(skills_table, e.skill_id == s.skill_id).join(
+                    skill_embedding_status_table,
+                    (e.skill_id == st.skill_id) & (e.embedding_model == st.embedding_model),
+                )
             )
             .where(
                 e.skill_id.in_(clean_ids),
                 e.embedding_model == embedding_model,
                 s.status == "ACTIVE",
+                st.sync_status == "READY",
+                e.model_revision == st.model_revision,
+                e.embedding_text_hash == st.expected_text_hash,
+                e.embedding_dimension == 384,
             )
             .order_by(e.skill_id)
         )
@@ -507,6 +527,7 @@ class SSKSRepository:
             SSKSEmbeddingRecord(
                 skill_id=r.skill_id,
                 embedding_model=r.embedding_model,
+                model_revision=r.model_revision,
                 embedding_dimension=int(r.embedding_dimension),
                 embedding_text_hash=r.embedding_text_hash,
                 embedding=tuple(float(v) for v in (r.embedding or ())),
@@ -514,3 +535,82 @@ class SSKSRepository:
             )
             for r in rows
         ]
+
+    async def get_skill_embedding_diagnostics(
+        self,
+        session: AsyncSession,
+        *,
+        skill_ids: Sequence[str],
+        embedding_model: str,
+    ) -> dict[str, int]:
+        """Return mutually exclusive requested/ready/missing/unready counts for discovery telemetry."""
+        clean_ids = sorted({sid.strip() for sid in skill_ids if sid and sid.strip()})
+        if not clean_ids:
+            return {
+                "skills_requested_count": 0,
+                "skills_ready_count": 0,
+                "skills_missing_embedding_count": 0,
+                "skills_unready_embedding_count": 0,
+            }
+
+        s = skills_table.c
+        st = skill_embedding_status_table.c
+        e = skill_embeddings_table.c
+        stmt = (
+            select(
+                s.skill_id,
+                s.status.label("skill_status"),
+                st.sync_status,
+                st.model_revision.label("status_revision"),
+                st.expected_text_hash,
+                e.model_revision.label("emb_revision"),
+                e.embedding_text_hash,
+                e.embedding_dimension,
+            )
+            .select_from(
+                skills_table.outerjoin(
+                    skill_embedding_status_table,
+                    (s.skill_id == st.skill_id) & (st.embedding_model == embedding_model),
+                ).outerjoin(
+                    skill_embeddings_table,
+                    (s.skill_id == e.skill_id) & (e.embedding_model == embedding_model),
+                )
+            )
+            .where(s.skill_id.in_(clean_ids))
+        )
+        try:
+            rows = (await session.execute(stmt)).all()
+        except SQLAlchemyError as exc:
+            raise UpstreamQueryError(
+                "ssks", "Failed to query skill embedding diagnostics", exc
+            ) from exc
+
+        by_id = {r.skill_id: r for r in rows}
+        ready_count = 0
+        missing_count = 0
+        unready_count = 0
+        for sid in clean_ids:
+            row = by_id.get(sid)
+            if row is None or row.skill_status != "ACTIVE":
+                unready_count += 1
+                continue
+            if row.sync_status is None or (row.sync_status == "READY" and row.embedding_text_hash is None):
+                missing_count += 1
+                continue
+            is_ready = (
+                row.sync_status == "READY"
+                and row.emb_revision == row.status_revision
+                and row.embedding_text_hash == row.expected_text_hash
+                and row.embedding_dimension == 384
+            )
+            if is_ready:
+                ready_count += 1
+            else:
+                unready_count += 1
+
+        return {
+            "skills_requested_count": len(clean_ids),
+            "skills_ready_count": ready_count,
+            "skills_missing_embedding_count": missing_count,
+            "skills_unready_embedding_count": unready_count,
+        }

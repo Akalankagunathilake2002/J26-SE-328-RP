@@ -347,6 +347,7 @@ class CandidateRelationshipService:
         target_skill_id: str | None = None,
         proposed_relationship_type: str | None = None,
         review_status: str | None = None,
+        source_reference: str | None = None,
     ) -> Sequence[CandidateSkillRelationship]:
         return await self.candidate_repo.get_all(
             limit=limit,
@@ -355,6 +356,7 @@ class CandidateRelationshipService:
             target_skill_id=target_skill_id,
             proposed_relationship_type=proposed_relationship_type,
             review_status=review_status,
+            source_reference=source_reference,
         )
 
     async def get_candidate(self, candidate_relationship_id: uuid.UUID) -> CandidateSkillRelationship:
@@ -392,23 +394,26 @@ class CandidateRelationshipService:
                 detail="An equivalent or inverse canonical relationship between these skills already exists",
             )
 
-        existing_pending = await self.candidate_repo.get_pending_duplicate(
+        blocking = await self.candidate_repo.get_blocking_prior_candidate(
             data.source_skill_id, data.target_skill_id, data.proposed_relationship_type
         )
-        if existing_pending:
-            raise HTTPException(
-                status_code=409,
-                detail=f"A pending candidate relationship already exists for this pair and relationship type (ID: {existing_pending.candidate_relationship_id})",
-            )
-
-        inverse_pending = await self.candidate_repo.get_pending_symmetric_or_inverse(
-            data.source_skill_id, data.target_skill_id, data.proposed_relationship_type
-        )
-        if inverse_pending:
-            raise HTTPException(
-                status_code=409,
-                detail=f"A pending symmetric or inverse candidate relationship already exists (ID: {inverse_pending.candidate_relationship_id})",
-            )
+        if blocking:
+            if blocking.review_status == "PENDING":
+                detail = (
+                    "A pending candidate relationship already exists for this pair "
+                    f"(ID: {blocking.candidate_relationship_id})"
+                )
+            elif blocking.review_status == "REJECTED":
+                detail = (
+                    "This candidate relationship pair was previously rejected and cannot be "
+                    f"automatically resubmitted (ID: {blocking.candidate_relationship_id})"
+                )
+            else:
+                detail = (
+                    "This candidate relationship pair was previously assessed as NO_RELATION "
+                    f"and cannot be automatically resubmitted (ID: {blocking.candidate_relationship_id})"
+                )
+            raise HTTPException(status_code=409, detail=detail)
 
         try:
             return await self.candidate_repo.create(data)

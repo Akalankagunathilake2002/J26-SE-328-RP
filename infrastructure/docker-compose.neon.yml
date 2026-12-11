@@ -22,6 +22,11 @@ services:
       # Shared credential (>=32 chars) for internal callers (C01/C02) via X-Internal-Service-Key.
       INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
 
+  ssks-embedding-worker:
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ssks_svc:${NEON_SSKS_PASSWORD:?Set NEON_SSKS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+      DB_SCHEMA: ssks
+
   evidence-based-skill-profile:
     environment:
       DATABASE_URL: postgresql+asyncpg://skill_profile_svc:${NEON_SKILL_PROFILE_PASSWORD:?Set NEON_SKILL_PROFILE_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require

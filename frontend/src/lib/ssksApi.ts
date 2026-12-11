@@ -1460,3 +1460,104 @@ export async function retireSsksDomain(domainId: string): Promise<DomainItem> {
   return res.json();
 }
 
+export type EmbeddingSyncStatus = "PENDING" | "STALE" | "READY" | "FAILED" | "NOT_REQUIRED";
+
+export interface SkillEmbeddingLifecycleSummary {
+  embedding_model: string;
+  model_revision: string;
+  embedding_dimension: number;
+  total_active_skills: number;
+  ready_count: number;
+  pending_count: number;
+  stale_count: number;
+  failed_count: number;
+  not_required_count: number;
+  missing_status_count: number;
+  last_synced_at: string | null;
+  last_failure_at: string | null;
+}
+
+export interface SkillEmbeddingStatusItem {
+  skill_id: string;
+  embedding_model: string;
+  model_revision: string;
+  sync_status: EmbeddingSyncStatus | string;
+  expected_text_hash: string | null;
+  retry_count: number;
+  next_retry_at: string | null;
+  last_error: string | null;
+  requested_at: string;
+  synced_at: string | null;
+}
+
+export interface SkillEmbeddingStatusListParams {
+  limit?: number;
+  offset?: number;
+  sync_status?: string;
+  skill_id?: string;
+}
+
+export interface SkillEmbeddingRegenerateResult {
+  requeued_count: number;
+  skill_ids: string[];
+}
+
+export async function fetchSsksEmbeddingSummary(): Promise<SkillEmbeddingLifecycleSummary> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/embeddings/skills/summary"), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load embedding lifecycle summary (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchSsksEmbeddingStatusesPage(
+  params?: SkillEmbeddingStatusListParams,
+): Promise<PaginatedListResult<SkillEmbeddingStatusItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.sync_status) searchParams.set("sync_status", params.sync_status);
+  if (params?.skill_id) searchParams.set("skill_id", params.skill_id);
+
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/embeddings/skills/status?${searchParams.toString()}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load embedding statuses (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillEmbeddingStatusItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
+}
+
+export async function regenerateSsksSkillEmbedding(
+  skillId: string,
+): Promise<SkillEmbeddingStatusItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/embeddings/skills/${cleanId}/regenerate`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to requeue skill embedding (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function regenerateFailedSsksEmbeddings(): Promise<SkillEmbeddingRegenerateResult> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/embeddings/skills/regenerate-failed"), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to requeue failed embeddings (${res.status})`);
+  }
+  return res.json();
+}
+

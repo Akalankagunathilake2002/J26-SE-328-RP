@@ -470,10 +470,31 @@ class CandidateDiscoveryRun(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    skills_requested_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    skills_missing_embedding_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    skills_unready_embedding_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    pairs_evaluated_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    pairs_above_threshold_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    already_exists_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    failed_submissions_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING','PROCESSING','COMPLETED','FAILED')",
+            "status IN ('PENDING','PROCESSING','COMPLETED','PARTIAL','FAILED')",
             name="chk_discovery_status",
         ),
         CheckConstraint(
@@ -483,6 +504,13 @@ class CandidateDiscoveryRun(Base):
         CheckConstraint(
             "max_submissions >= 0 AND candidates_submitted_count >= 0",
             name="chk_discovery_counts",
+        ),
+        CheckConstraint(
+            "skills_requested_count >= 0 AND skills_missing_embedding_count >= 0 "
+            "AND skills_unready_embedding_count >= 0 AND pairs_evaluated_count >= 0 "
+            "AND pairs_above_threshold_count >= 0 AND already_exists_count >= 0 "
+            "AND failed_submissions_count >= 0",
+            name="chk_discovery_telemetry_counts",
         ),
         CheckConstraint(
             "completed_at IS NULL OR completed_at >= started_at",

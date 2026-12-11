@@ -242,6 +242,7 @@ CREATE TABLE IF NOT EXISTS ssks.role_external_ids (
 CREATE TABLE IF NOT EXISTS ssks.skill_embeddings (
     skill_id varchar(50) NOT NULL,
     embedding_model varchar(150) NOT NULL,
+    model_revision varchar(64) DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41' NOT NULL,
     embedding_dimension smallint DEFAULT 384 NOT NULL,
     embedding_text_hash char(64) NOT NULL,
     embedding vector(384) NOT NULL,
@@ -254,16 +255,23 @@ CREATE TABLE IF NOT EXISTS ssks.skill_embeddings (
 CREATE TABLE IF NOT EXISTS ssks.skill_embedding_status (
     skill_id varchar(50) NOT NULL,
     embedding_model varchar(150) DEFAULT 'sentence-transformers/all-MiniLM-L6-v2' NOT NULL,
+    model_revision varchar(64) DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41' NOT NULL,
     sync_status varchar(30) DEFAULT 'PENDING' NOT NULL,
     expected_text_hash char(64),
+    retry_count integer DEFAULT 0 NOT NULL,
+    next_retry_at timestamptz,
+    locked_until timestamptz,
+    locked_by varchar(100),
     last_error text,
     requested_at timestamptz DEFAULT now() NOT NULL,
     synced_at timestamptz,
-    CONSTRAINT pk_skill_embedding_status PRIMARY KEY (skill_id),
+    CONSTRAINT pk_skill_embedding_status PRIMARY KEY (skill_id, embedding_model),
     CONSTRAINT fk_skill_embedding_status_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
-    CONSTRAINT chk_skill_embedding_sync_status CHECK (sync_status IN ('PENDING', 'STALE', 'READY', 'NOT_REQUIRED'))
+    CONSTRAINT chk_skill_embedding_sync_status CHECK (sync_status IN ('PENDING', 'STALE', 'READY', 'FAILED', 'NOT_REQUIRED')),
+    CONSTRAINT chk_skill_embedding_retry_count CHECK (retry_count >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_skill_embedding_status_sync_status ON ssks.skill_embedding_status (sync_status);
+CREATE INDEX IF NOT EXISTS idx_skill_embedding_status_due ON ssks.skill_embedding_status (next_retry_at, requested_at) WHERE sync_status IN ('PENDING', 'STALE');
 
 CREATE TABLE IF NOT EXISTS ssks.skill_aliases (
     alias_id uuid NOT NULL,
@@ -327,6 +335,8 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_skill_relationships (
     review_status varchar(50) NOT NULL,
     assessment_outcome varchar(50),
     source_id uuid,
+    source_component varchar(50),
+    source_reference varchar(255),
     review_note text,
     evidence_description text,
     evidence_url varchar(500),
@@ -344,6 +354,9 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_skill_relationships (
     CONSTRAINT check_valid_review_status CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED', 'ASSESSED')),
     CONSTRAINT check_valid_candidate_assessment_outcome CHECK (assessment_outcome IN ('RELATED_TO', 'NO_RELATION', 'INSUFFICIENT_EVIDENCE') OR assessment_outcome IS NULL)
 );
+CREATE INDEX IF NOT EXISTS ix_candidate_skill_relationships_source_ref ON ssks.candidate_skill_relationships (source_reference) WHERE source_reference IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cand_rel_pending_symmetric ON ssks.candidate_skill_relationships (LEAST(source_skill_id, target_skill_id), GREATEST(source_skill_id, target_skill_id), proposed_relationship_type) WHERE review_status = 'PENDING' AND proposed_relationship_type IN ('RELATED_TO', 'EQUIVALENT_TO');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cand_rel_pending_directional ON ssks.candidate_skill_relationships (source_skill_id, target_skill_id, proposed_relationship_type) WHERE review_status = 'PENDING' AND proposed_relationship_type NOT IN ('RELATED_TO', 'EQUIVALENT_TO');
 
 CREATE INDEX IF NOT EXISTS idx_skill_embeddings_model ON ssks.skill_embeddings (embedding_model);
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_normalized_name ON ssks.candidate_entities (normalized_name);
@@ -705,6 +718,7 @@ SET ROLE readiness_svc;
 \ir ../../services/readiness-engine/migrations/003_v1_2_allow_coverage_scoring_on_null_proficiency.sql
 \ir ../../services/readiness-engine/migrations/004_v1_2_preserve_nullable_requirement_flags.sql
 \ir ../../services/readiness-engine/migrations/005_v1_2_admin_settings_and_sync_state.sql
+\ir ../../services/readiness-engine/migrations/006_v1_2_discovery_telemetry_and_partial_status.sql
 
 GRANT USAGE ON SCHEMA readiness TO learning_svc;
 GRANT SELECT ON readiness.analyses, readiness.analysis_priority_skills TO learning_svc;

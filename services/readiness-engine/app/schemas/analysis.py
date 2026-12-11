@@ -323,6 +323,13 @@ class CandidateDiscoveryRunOut(BaseModel):
     max_submissions: int | None = None
     status: str
     candidates_submitted_count: int
+    skills_requested_count: int = 0
+    skills_missing_embedding_count: int = 0
+    skills_unready_embedding_count: int = 0
+    pairs_evaluated_count: int = 0
+    pairs_above_threshold_count: int = 0
+    already_exists_count: int = 0
+    failed_submissions_count: int = 0
     started_at: datetime
     completed_at: datetime | None = None
     error_summary: str | None = None

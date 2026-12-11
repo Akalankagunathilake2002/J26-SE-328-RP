@@ -410,15 +410,4 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def construct_embedding_text(preferred_name: str, description: str | None) -> str:
-    """Format canonical skill text identically to the C03 embedding specification."""
-    clean_name = (preferred_name or "").strip()
-    clean_desc = (description or "").strip()
-    if clean_desc:
-        return f"{clean_name}. {clean_desc}"
-    return clean_name
-
-
-def compute_text_hash(text: str) -> str:
-    """Return SHA-256 hex digest of embedding input text."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+from app.core.text import compute_text_hash, construct_embedding_text

@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
 from typing import Sequence
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.settings import get_settings
+from app.core.text import compute_skill_embedding_hash
+from app.models.core import Skill
 from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
 from app.repositories.base import commit_or_conflict, delete_and_commit
 
@@ -57,34 +60,190 @@ class SkillEmbeddingRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
+    async def get_lifecycle_summary(self, *, embedding_model: str, model_revision: str) -> dict:
+        total_active_skills = int(
+            (
+                await self.session.execute(
+                    select(func.count(Skill.skill_id)).where(Skill.status == "ACTIVE")
+                )
+            ).scalar_one()
+        )
+        counts_rows = (
+            await self.session.execute(
+                select(SkillEmbeddingStatus.sync_status, func.count(SkillEmbeddingStatus.skill_id))
+                .where(SkillEmbeddingStatus.embedding_model == embedding_model)
+                .group_by(SkillEmbeddingStatus.sync_status)
+            )
+        ).all()
+        counts = {status: int(cnt) for status, cnt in counts_rows}
+
+        active_with_status = int(
+            (
+                await self.session.execute(
+                    select(func.count(Skill.skill_id))
+                    .join(
+                        SkillEmbeddingStatus,
+                        (SkillEmbeddingStatus.skill_id == Skill.skill_id)
+                        & (SkillEmbeddingStatus.embedding_model == embedding_model),
+                    )
+                    .where(Skill.status == "ACTIVE")
+                )
+            ).scalar_one()
+        )
+        missing_status_count = max(0, total_active_skills - active_with_status)
+
+        last_synced_at = (
+            await self.session.execute(
+                select(func.max(SkillEmbeddingStatus.synced_at)).where(
+                    SkillEmbeddingStatus.embedding_model == embedding_model
+                )
+            )
+        ).scalar_one()
+        last_failure_at = (
+            await self.session.execute(
+                select(func.max(SkillEmbeddingStatus.requested_at)).where(
+                    SkillEmbeddingStatus.embedding_model == embedding_model,
+                    (SkillEmbeddingStatus.sync_status == "FAILED")
+                    | (SkillEmbeddingStatus.last_error.is_not(None)),
+                )
+            )
+        ).scalar_one()
+
+        return {
+            "embedding_model": embedding_model,
+            "model_revision": model_revision,
+            "embedding_dimension": 384,
+            "total_active_skills": total_active_skills,
+            "ready_count": counts.get("READY", 0),
+            "pending_count": counts.get("PENDING", 0),
+            "stale_count": counts.get("STALE", 0),
+            "failed_count": counts.get("FAILED", 0),
+            "not_required_count": counts.get("NOT_REQUIRED", 0),
+            "missing_status_count": missing_status_count,
+            "last_synced_at": last_synced_at,
+            "last_failure_at": last_failure_at,
+        }
+
+    async def requeue_skill(
+        self,
+        skill: Skill,
+        *,
+        embedding_model: str,
+        model_revision: str,
+    ) -> SkillEmbeddingStatus:
+        now = datetime.now(timezone.utc)
+        expected_hash = compute_skill_embedding_hash(skill.preferred_name, skill.description)
+        has_emb = (await self.get_one(skill.skill_id, embedding_model)) is not None
+        next_status = "STALE" if has_emb else "PENDING"
+
+        status_row = await self.session.get(SkillEmbeddingStatus, (skill.skill_id, embedding_model))
+        if status_row is None:
+            status_row = SkillEmbeddingStatus(
+                skill_id=skill.skill_id,
+                embedding_model=embedding_model,
+                model_revision=model_revision,
+                sync_status=next_status,
+                expected_text_hash=expected_hash,
+                retry_count=0,
+                next_retry_at=None,
+                locked_until=None,
+                locked_by=None,
+                last_error=None,
+                requested_at=now,
+            )
+        else:
+            status_row.model_revision = model_revision
+            status_row.sync_status = next_status
+            status_row.expected_text_hash = expected_hash
+            status_row.retry_count = 0
+            status_row.next_retry_at = None
+            status_row.locked_until = None
+            status_row.locked_by = None
+            status_row.last_error = None
+            status_row.requested_at = now
+        await commit_or_conflict(self.session, status_row, refresh_targets=(status_row,))
+        return status_row
+
+    async def requeue_failed(
+        self,
+        *,
+        embedding_model: str,
+        model_revision: str,
+    ) -> list[str]:
+        now = datetime.now(timezone.utc)
+        rows = (
+            await self.session.execute(
+                select(SkillEmbeddingStatus, Skill)
+                .join(Skill, Skill.skill_id == SkillEmbeddingStatus.skill_id)
+                .where(
+                    SkillEmbeddingStatus.embedding_model == embedding_model,
+                    SkillEmbeddingStatus.sync_status == "FAILED",
+                    Skill.status == "ACTIVE",
+                )
+            )
+        ).all()
+        if not rows:
+            return []
+
+        requeued_ids: list[str] = []
+        objs: list[object] = []
+        for st, sk in rows:
+            has_emb = (await self.get_one(sk.skill_id, embedding_model)) is not None
+            st.model_revision = model_revision
+            st.sync_status = "STALE" if has_emb else "PENDING"
+            st.expected_text_hash = compute_skill_embedding_hash(sk.preferred_name, sk.description)
+            st.retry_count = 0
+            st.next_retry_at = None
+            st.locked_until = None
+            st.locked_by = None
+            st.last_error = None
+            st.requested_at = now
+            objs.append(st)
+            requeued_ids.append(sk.skill_id)
+
+        await commit_or_conflict(self.session, *objs)
+        return requeued_ids
+
     async def upsert(
         self,
         skill_id: str,
         embedding_model: str,
         embedding_text_hash: str,
         embedding: list[float],
+        model_revision: str | None = None,
     ) -> SkillEmbedding:
         now = datetime.now(timezone.utc)
+        effective_revision = model_revision or get_settings().embedding_revision
         existing = await self.get_one(skill_id, embedding_model)
-        status_row = await self.session.get(SkillEmbeddingStatus, skill_id)
+        status_row = await self.session.get(SkillEmbeddingStatus, (skill_id, embedding_model))
         if status_row is None:
             status_row = SkillEmbeddingStatus(
                 skill_id=skill_id,
                 embedding_model=embedding_model,
+                model_revision=effective_revision,
                 sync_status="READY",
                 expected_text_hash=embedding_text_hash,
+                retry_count=0,
+                next_retry_at=None,
+                locked_until=None,
+                locked_by=None,
                 last_error=None,
                 requested_at=now,
                 synced_at=now,
             )
         else:
-            status_row.embedding_model = embedding_model
+            status_row.model_revision = effective_revision
             status_row.sync_status = "READY"
             status_row.expected_text_hash = embedding_text_hash
+            status_row.retry_count = 0
+            status_row.next_retry_at = None
+            status_row.locked_until = None
+            status_row.locked_by = None
             status_row.last_error = None
             status_row.synced_at = now
 
         if existing:
+            existing.model_revision = effective_revision
             existing.embedding_dimension = 384
             existing.embedding_text_hash = embedding_text_hash
             existing.embedding = embedding
@@ -95,6 +254,7 @@ class SkillEmbeddingRepository:
         record = SkillEmbedding(
             skill_id=skill_id,
             embedding_model=embedding_model,
+            model_revision=effective_revision,
             embedding_dimension=384,
             embedding_text_hash=embedding_text_hash,
             embedding=embedding,
@@ -111,17 +271,23 @@ class SkillEmbeddingRepository:
         reset_status: str = "PENDING",
     ) -> int:
         rows = await self.get_by_skill_id(skill_id, embedding_model=embedding_model)
+        deleted_models = [row.embedding_model for row in rows]
         count = 0
         for row in rows:
             await delete_and_commit(self.session, row)
             count += 1
         if count > 0:
-            remaining = await self.get_by_skill_id(skill_id)
-            if not remaining:
-                status_row = await self.session.get(SkillEmbeddingStatus, skill_id)
+            now = datetime.now(timezone.utc)
+            for mod in deleted_models:
+                status_row = await self.session.get(SkillEmbeddingStatus, (skill_id, mod))
                 if status_row is not None:
                     status_row.sync_status = reset_status
                     status_row.synced_at = None
-                    status_row.requested_at = datetime.now(timezone.utc)
+                    status_row.retry_count = 0
+                    status_row.next_retry_at = None
+                    status_row.locked_until = None
+                    status_row.locked_by = None
+                    status_row.last_error = None
+                    status_row.requested_at = now
                     await commit_or_conflict(self.session, status_row)
         return count

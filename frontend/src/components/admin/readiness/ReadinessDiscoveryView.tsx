@@ -53,6 +53,7 @@ export interface ReadinessDiscoveryViewProps {
 const RUN_STATUS_OPTIONS = [
   { value: "", label: "All Statuses" },
   { value: "COMPLETED", label: "Completed" },
+  { value: "PARTIAL", label: "Partial" },
   { value: "FAILED", label: "Failed" },
   { value: "PROCESSING", label: "Processing" },
   { value: "PENDING", label: "Pending" },
@@ -85,6 +86,9 @@ function sanitizeDiscoveryErrorSummary(raw: string | null | undefined): string |
     upper.includes("REQUIRE_HR_OR_ADMIN")
   ) {
     return "Proposal submission to Shared Skill Knowledge Service (SSKS) was not authorized by service credentials. Deterministic readiness scoring remained unaffected.";
+  }
+  if (upper.includes("PARTIAL SUBMISSION FAILURES")) {
+    return trimmed.replace(/https?:\/\/\S+|\/(?:readiness|ssks|jobs|auth)\/\S*/g, "[service]");
   }
   if (upper.includes("MAX_RETRIES_EXCEEDED") || upper.includes("TIMEOUT")) {
     return "Shared Skill Knowledge Service (SSKS) did not respond before the configured discovery timeout elapsed.";
@@ -256,6 +260,10 @@ export function ReadinessDiscoveryView({
   );
   const completedCount = useMemo(
     () => runs.filter((r) => r.status === "COMPLETED").length,
+    [runs],
+  );
+  const partialCount = useMemo(
+    () => runs.filter((r) => r.status === "PARTIAL").length,
     [runs],
   );
   const failedCount = useMemo(
@@ -460,7 +468,7 @@ export function ReadinessDiscoveryView({
       </section>
 
       {/* Sampled Run Summary Strip */}
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div className="rounded-[16px] border border-[#e4dfd5] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
           <span className="block text-[11px] font-medium text-[#6b6979]">
             Loaded Runs ({selectedAnalysisOption || analysisIdQuery.trim() ? "Selected" : "Recent"})
@@ -473,6 +481,12 @@ export function ReadinessDiscoveryView({
           <span className="block text-[11px] font-medium text-[#14592f]">Completed</span>
           <span className="mt-1 font-editorial text-2xl font-semibold text-[#14592f] tabular-nums">
             {completedCount}
+          </span>
+        </div>
+        <div className="rounded-[16px] border border-[#f4dc9c] bg-[#fffaf0] px-4 py-3">
+          <span className="block text-[11px] font-medium text-[#6e4500]">Partial</span>
+          <span className="mt-1 font-editorial text-2xl font-semibold text-[#6e4500] tabular-nums">
+            {partialCount}
           </span>
         </div>
         <div className="rounded-[16px] border border-[#efc2c2] bg-[#fff8f8] px-4 py-3">
@@ -690,6 +704,56 @@ export function ReadinessDiscoveryView({
                 </dl>
               </section>
 
+              <section className="space-y-3 rounded-xl border border-[#e4dfd5] bg-white p-4">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#6b6979]">
+                  Skill &amp; Pair Diagnostic Counters
+                </h4>
+                <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Requested Skills</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.skills_requested_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Missing Embeddings</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.skills_missing_embedding_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Unready Embeddings</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.skills_unready_embedding_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Evaluated Pairs</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.pairs_evaluated_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Above Threshold</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.pairs_above_threshold_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Already Existed (409)</dt>
+                    <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
+                      {selectedRun.already_exists_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-[#6b6979]">Failed Submissions</dt>
+                    <dd className="mt-0.5 font-semibold text-[#8f2631] tabular-nums">
+                      {selectedRun.failed_submissions_count ?? 0}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+
               {selectedRunSafeError && (
                 <div className="space-y-1 rounded-xl border border-[#f3c5ca] bg-[#fff5f6] p-4 text-xs text-[#8f2631]">
                   <p className="inline-flex items-center gap-1.5 font-semibold">
@@ -728,7 +792,7 @@ export function ReadinessDiscoveryView({
 
             <div className="flex items-center justify-between border-t border-[#e4dfd5] bg-white px-5 py-3.5 sm:px-6">
               <Link
-                href="/admin/candidates"
+                href={`/admin/candidates?source_reference=${encodeURIComponent(selectedRun.analysis_id)}`}
                 className={buttonClasses({ variant: "secondary", size: "sm" })}
               >
                 <span>Open Relationship Reviews</span>

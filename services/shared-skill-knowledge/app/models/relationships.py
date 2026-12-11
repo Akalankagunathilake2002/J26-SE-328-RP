@@ -65,6 +65,8 @@ class CandidateSkillRelationship(Base):
     source_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("knowledge_sources.source_id", ondelete="SET NULL"), nullable=True
     )
+    source_component: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    source_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)

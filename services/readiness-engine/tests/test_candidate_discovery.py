@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.analysis import Analysis, AnalysisStatus, CandidateDiscoveryRun
-from app.repositories.ssks_repo import skill_embeddings_table, skills_table
+from app.repositories.ssks_repo import skill_embedding_status_table, skill_embeddings_table, skills_table
 from app.schemas.analysis import AnalysisCreateRequest
 from app.services.analysis_service import AnalysisService
 from app.services.candidate_discovery_service import (
@@ -100,7 +100,12 @@ def _seed_ssks_embedding(
     embedding: list[float],
     *,
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
+    model_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
     status: str = "ACTIVE",
+    sync_status: str = "READY",
+    text_hash: str = "a" * 64,
+    expected_text_hash: str | None = None,
+    status_revision: str | None = None,
 ) -> None:
     now = datetime.now(UTC)
     existing_skill = sync_session.execute(
@@ -123,10 +128,20 @@ def _seed_ssks_embedding(
         skill_embeddings_table.insert().values(
             skill_id=skill_id,
             embedding_model=embedding_model,
+            model_revision=model_revision,
             embedding_dimension=len(embedding),
-            embedding_text_hash="a" * 64,
+            embedding_text_hash=text_hash,
             embedding=json_mod.dumps(embedding),
             generated_at=now,
+        )
+    )
+    sync_session.execute(
+        skill_embedding_status_table.insert().values(
+            skill_id=skill_id,
+            embedding_model=embedding_model,
+            model_revision=status_revision or model_revision,
+            sync_status=sync_status,
+            expected_text_hash=expected_text_hash if expected_text_hash is not None else text_hash,
         )
     )
     sync_session.commit()
@@ -491,8 +506,9 @@ def test_12_partial_success_when_some_submissions_fail(monkeypatch, sync_session
     run = run_coro(_run())
 
     assert run is not None
-    assert run.status == "COMPLETED"
+    assert run.status == "PARTIAL"
     assert run.candidates_submitted_count == 1
+    assert run.failed_submissions_count == 1
     assert run.error_summary is not None
     assert "Partial submission failures" in run.error_summary
 
@@ -893,3 +909,110 @@ def test_21_submit_candidate_sends_internal_service_key_header(monkeypatch):
     assert success is True
     assert outcome == "CREATED"
     assert captured_headers.get("x-internal-service-key") == "c03-test-service-secret"
+
+
+def test_22_c03_excludes_pending_stale_failed_hash_and_revision_mismatches(sync_session):
+    from app.repositories.ssks_repo import SSKSRepository
+
+    vec = [0.5] * 384
+    _seed_ssks_embedding(sync_session, "SK-000971", vec, sync_status="READY")
+    _seed_ssks_embedding(sync_session, "SK-000972", vec, sync_status="PENDING")
+    _seed_ssks_embedding(sync_session, "SK-000973", vec, sync_status="STALE")
+    _seed_ssks_embedding(sync_session, "SK-000974", vec, sync_status="FAILED")
+    _seed_ssks_embedding(
+        sync_session,
+        "SK-000975",
+        vec,
+        sync_status="READY",
+        text_hash="a" * 64,
+        expected_text_hash="b" * 64,
+    )
+    _seed_ssks_embedding(
+        sync_session,
+        "SK-000976",
+        vec,
+        sync_status="READY",
+        model_revision="rev-old",
+        status_revision="rev-new",
+    )
+    _seed_ssks_embedding(sync_session, "SK-000977", vec, status="RETIRED", sync_status="NOT_REQUIRED")
+
+    repo = SSKSRepository()
+    async_sess = SyncSqliteAsyncSession(sync_session)
+    all_ids = [f"SK-00097{i}" for i in range(1, 8)] + ["SK-000979"]
+
+    embs = run_coro(
+        repo.get_skill_embeddings(
+            async_sess,
+            skill_ids=all_ids,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+        )
+    )
+    assert [e.skill_id for e in embs] == ["SK-000971"]
+
+    diag = run_coro(
+        repo.get_skill_embedding_diagnostics(
+            async_sess,
+            skill_ids=all_ids,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+        )
+    )
+    assert diag["skills_requested_count"] == 8
+    assert diag["skills_ready_count"] == 1
+    assert diag["skills_missing_embedding_count"] == 0
+    assert diag["skills_unready_embedding_count"] == 7
+
+
+def test_23_c03_records_telemetry_with_missing_or_unready_without_failing(sync_session):
+    service = CandidateDiscoveryService()
+    analysis_id = _seed_parent_analysis(sync_session)
+    vec = [0.5] * 384
+    _seed_ssks_embedding(sync_session, "SK-000981", vec, sync_status="READY")
+    _seed_ssks_embedding(sync_session, "SK-000982", vec, sync_status="STALE")
+
+    run = run_coro(
+        service.run_candidate_discovery(
+            analysis_id=analysis_id,
+            requirement_skill_ids=["SK-000982", "SK-000983"],
+            student_skill_ids=["SK-000981"],
+            verified_relationship_pairs=set(),
+            session_factory=_make_session_factory(sync_session),
+        )
+    )
+    assert run is not None
+    assert run.status == "COMPLETED"
+    assert run.skills_requested_count == 3
+    assert run.skills_unready_embedding_count == 2
+    assert run.pairs_evaluated_count == 0
+    assert run.candidates_submitted_count == 0
+
+
+def test_24_c03_symmetric_related_to_dedup_within_run_and_source_reference():
+    pairs = generate_candidate_skill_pairs(
+        student_skill_ids=["SK-01", "SK-02"],
+        requirement_skill_ids=["SK-01", "SK-02"],
+        verified_relationship_pairs=set(),
+    )
+    assert len(pairs) == 1
+
+    captured = []
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json_mod.loads(request.content.decode()))
+        return httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-301"})
+
+    aid = uuid.uuid4()
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)) as client:
+            return await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.91,
+                analysis_id=aid,
+            )
+
+    success, outcome = run_coro(_run())
+    assert success and outcome == "CREATED"
+    assert captured[0]["source_component"] == "C03"
+    assert captured[0]["source_reference"] == str(aid)

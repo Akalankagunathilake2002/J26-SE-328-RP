@@ -45,6 +45,7 @@ async def list_candidate_relationships(
     target_skill_id: str | None = None,
     proposed_relationship_type: SkillRelationshipType | None = Query(None, alias="relationship_type"),
     review_status: CandidateRelationshipReviewStatus | None = None,
+    source_reference: str | None = None,
     service: CandidateRelationshipService = Depends(get_candidate_relationship_service),
     _=Depends(require_hr_or_admin),
 ):
@@ -55,6 +56,7 @@ async def list_candidate_relationships(
         target_skill_id=target_skill_id,
         proposed_relationship_type=proposed_relationship_type,
         review_status=review_status,
+        source_reference=source_reference,
     )
 
 

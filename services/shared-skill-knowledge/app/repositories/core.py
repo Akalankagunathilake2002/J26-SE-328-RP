@@ -3,9 +3,10 @@ from typing import Sequence
 from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.text import normalize_name
+from app.config.settings import get_settings
+from app.core.text import compute_skill_embedding_hash, normalize_name
 from app.models.core import Domain, Skill, Role, SkillMergeMapping, RoleMergeMapping
-from app.models.embeddings import SkillEmbeddingStatus
+from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
 from app.models.relationships import SkillDomain
 from app.repositories.base import ConflictError, commit_or_conflict, generate_prefixed_sequence_id
 from app.schemas.core import DomainCreate, DomainUpdate, SkillCreate, SkillUpdate, RoleCreate, RoleUpdate
@@ -180,10 +181,15 @@ class SkillRepository:
             status="ACTIVE",
         )
         self.session.add(skill)
+        settings = get_settings()
+        expected_hash = compute_skill_embedding_hash(preferred_name, description)
         self.session.add(
             SkillEmbeddingStatus(
                 skill_id=skill_id,
+                embedding_model=settings.embedding_model,
+                model_revision=settings.embedding_revision,
                 sync_status="PENDING",
+                expected_text_hash=expected_hash,
             )
         )
         await self.session.flush()
@@ -192,13 +198,21 @@ class SkillRepository:
     async def create(self, data: SkillCreate) -> Skill:
         payload = data.model_dump(exclude={"domain_ids"})
         domain_ids = list(data.domain_ids)
+        settings = get_settings()
+        expected_hash = compute_skill_embedding_hash(data.preferred_name, data.description)
 
         async def _persist(skill_id_val: str) -> Skill:
             skill_obj = Skill(**{**payload, "skill_id": skill_id_val})
             status_val = "NOT_REQUIRED" if skill_obj.status == "RETIRED" else "PENDING"
             objs: list[object] = [
                 skill_obj,
-                SkillEmbeddingStatus(skill_id=skill_id_val, sync_status=status_val),
+                SkillEmbeddingStatus(
+                    skill_id=skill_id_val,
+                    embedding_model=settings.embedding_model,
+                    model_revision=settings.embedding_revision,
+                    sync_status=status_val,
+                    expected_text_hash=expected_hash,
+                ),
             ]
             for dom_id in domain_ids:
                 objs.append(SkillDomain(skill_id=skill_id_val, domain_id=dom_id))
@@ -253,36 +267,124 @@ class SkillRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def _upsert_embedding_sync(self, skill_id: str, sync_status: str) -> SkillEmbeddingStatus:
-        existing = await self.session.get(SkillEmbeddingStatus, skill_id)
+    async def _upsert_embedding_sync(
+        self,
+        skill_id: str,
+        sync_status: str,
+        *,
+        expected_text_hash: str | None = None,
+        reset_retry: bool = True,
+    ) -> SkillEmbeddingStatus:
+        settings = get_settings()
+        existing = await self.session.get(
+            SkillEmbeddingStatus, (skill_id, settings.embedding_model)
+        )
         now = datetime.now(timezone.utc)
         if existing is None:
-            existing = SkillEmbeddingStatus(skill_id=skill_id, sync_status=sync_status, requested_at=now)
+            existing = SkillEmbeddingStatus(
+                skill_id=skill_id,
+                embedding_model=settings.embedding_model,
+                model_revision=settings.embedding_revision,
+                sync_status=sync_status,
+                expected_text_hash=expected_text_hash,
+                requested_at=now,
+            )
         else:
+            existing.model_revision = settings.embedding_revision
             existing.sync_status = sync_status
+            if expected_text_hash is not None:
+                existing.expected_text_hash = expected_text_hash
             existing.requested_at = now
+            if reset_retry:
+                existing.retry_count = 0
+                existing.next_retry_at = None
+                existing.last_error = None
+                existing.locked_until = None
+                existing.locked_by = None
         return existing
 
     async def update(self, skill: Skill, data: SkillUpdate) -> Skill:
-        text_changed = (
-            ("preferred_name" in data.model_fields_set and data.preferred_name != skill.preferred_name)
-            or ("description" in data.model_fields_set and data.description != skill.description)
-        )
+        settings = get_settings()
+        prev_status = skill.status
+        prev_hash = compute_skill_embedding_hash(skill.preferred_name, skill.description)
+
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(skill, field, value)
         skill.updated_at = datetime.now(timezone.utc)
+
+        new_hash = compute_skill_embedding_hash(skill.preferred_name, skill.description)
+        hash_changed = new_hash != prev_hash
+        reactivated = prev_status == "INACTIVE" and skill.status == "ACTIVE"
+
         extra_objs: list[object] = [skill]
         if skill.status == "RETIRED":
-            extra_objs.append(await self._upsert_embedding_sync(skill.skill_id, "NOT_REQUIRED"))
-        elif text_changed:
-            extra_objs.append(await self._upsert_embedding_sync(skill.skill_id, "STALE"))
+            extra_objs.append(
+                await self._upsert_embedding_sync(
+                    skill.skill_id,
+                    "NOT_REQUIRED",
+                    expected_text_hash=new_hash,
+                    reset_retry=True,
+                )
+            )
+        elif hash_changed:
+            existing_emb = await self.session.get(
+                SkillEmbedding, (skill.skill_id, settings.embedding_model)
+            )
+            next_sync = "STALE" if existing_emb is not None else "PENDING"
+            extra_objs.append(
+                await self._upsert_embedding_sync(
+                    skill.skill_id,
+                    next_sync,
+                    expected_text_hash=new_hash,
+                    reset_retry=True,
+                )
+            )
+        elif reactivated:
+            existing_emb = await self.session.get(
+                SkillEmbedding, (skill.skill_id, settings.embedding_model)
+            )
+            existing_status = await self.session.get(
+                SkillEmbeddingStatus, (skill.skill_id, settings.embedding_model)
+            )
+            if (
+                existing_emb is not None
+                and existing_emb.embedding_text_hash == new_hash
+                and existing_emb.model_revision == settings.embedding_revision
+                and (existing_status is None or existing_status.sync_status == "READY")
+            ):
+                if existing_status is None:
+                    extra_objs.append(
+                        await self._upsert_embedding_sync(
+                            skill.skill_id,
+                            "READY",
+                            expected_text_hash=new_hash,
+                            reset_retry=True,
+                        )
+                    )
+            else:
+                next_sync = "STALE" if existing_emb is not None else "PENDING"
+                extra_objs.append(
+                    await self._upsert_embedding_sync(
+                        skill.skill_id,
+                        next_sync,
+                        expected_text_hash=new_hash,
+                        reset_retry=True,
+                    )
+                )
+
         await commit_or_conflict(self.session, *extra_objs, refresh_targets=(skill,))
         return skill
 
     async def retire(self, skill: Skill) -> Skill:
         skill.status = "RETIRED"
         skill.updated_at = datetime.now(timezone.utc)
-        status_row = await self._upsert_embedding_sync(skill.skill_id, "NOT_REQUIRED")
+        expected_hash = compute_skill_embedding_hash(skill.preferred_name, skill.description)
+        status_row = await self._upsert_embedding_sync(
+            skill.skill_id,
+            "NOT_REQUIRED",
+            expected_text_hash=expected_hash,
+            reset_retry=True,
+        )
         await commit_or_conflict(self.session, skill, status_row, refresh_targets=(skill,))
         return skill
 

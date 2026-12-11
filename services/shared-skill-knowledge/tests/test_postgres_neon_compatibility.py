@@ -53,11 +53,31 @@ def test_orm_models_match_neon_v2_schema_contract():
         ColumnContract("merged_by", "uuid", None, True),
         ColumnContract("merged_at", "timestamptz", None, False),
     ]
+    expected_schema["skill_embeddings"] = [
+        ColumnContract("skill_id", "varchar", 50, False),
+        ColumnContract("embedding_model", "varchar", 150, False),
+        ColumnContract("model_revision", "varchar", 64, False),
+        ColumnContract("embedding_dimension", "int2", None, False),
+        ColumnContract("embedding_text_hash", "bpchar", 64, False),
+        ColumnContract("embedding", "vector", None, False),
+        ColumnContract("generated_at", "timestamptz", None, False),
+    ]
+    cand_rel_cols = list(expected_schema["candidate_skill_relationships"])
+    src_idx = next(i for i, c in enumerate(cand_rel_cols) if c.name == "source_id") + 1
+    cand_rel_cols.insert(src_idx, ColumnContract("source_component", "varchar", 50, True))
+    cand_rel_cols.insert(src_idx + 1, ColumnContract("source_reference", "varchar", 255, True))
+    expected_schema["candidate_skill_relationships"] = cand_rel_cols
+
     expected_schema["skill_embedding_status"] = [
         ColumnContract("skill_id", "varchar", 50, False),
         ColumnContract("embedding_model", "varchar", 150, False),
+        ColumnContract("model_revision", "varchar", 64, False),
         ColumnContract("sync_status", "varchar", 30, False),
         ColumnContract("expected_text_hash", "bpchar", 64, True),
+        ColumnContract("retry_count", "int4", None, False),
+        ColumnContract("next_retry_at", "timestamptz", None, True),
+        ColumnContract("locked_until", "timestamptz", None, True),
+        ColumnContract("locked_by", "varchar", 100, True),
         ColumnContract("last_error", "text", None, True),
         ColumnContract("requested_at", "timestamptz", None, False),
         ColumnContract("synced_at", "timestamptz", None, True),
@@ -67,7 +87,7 @@ def test_orm_models_match_neon_v2_schema_contract():
         **TABLE_PRIMARY_KEYS,
         "role_merge_mappings": ("mapping_id",),
         "skill_merge_mappings": ("mapping_id",),
-        "skill_embedding_status": ("skill_id",),
+        "skill_embedding_status": ("skill_id", "embedding_model"),
     }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())

@@ -113,8 +113,12 @@ def generate_candidate_skill_pairs(
             if pair in verified_pairs or reverse_pair in verified_pairs:
                 continue
 
-            if pair not in seen:
-                seen.add(pair)
+            # RELATED_TO is symmetric; deduplicate unordered pairs within a run.
+            canonical_key = (
+                (clean_stu, clean_req) if clean_stu < clean_req else (clean_req, clean_stu)
+            )
+            if canonical_key not in seen:
+                seen.add(canonical_key)
                 unique_pairs.append(pair)
 
     return unique_pairs
@@ -145,6 +149,8 @@ async def submit_candidate_to_ssks(
         "proposed_relationship_type": "RELATED_TO",
         "confidence_score": round(similarity_score, 4),
         "source_id": None,
+        "source_component": "C03",
+        "source_reference": str(analysis_id),
         "review_note": (
             f"Discovered by C03 Readiness Engine (Analysis: {analysis_id}) "
             f"with cosine similarity {similarity_score:.4f}"
@@ -334,6 +340,15 @@ class CandidateDiscoveryService:
                 all_needed_skills = sorted(
                     {skill_id for pair in candidate_skill_pairs for skill_id in pair}
                 )
+                diag = await self.ssks_repo.get_skill_embedding_diagnostics(
+                    session,
+                    skill_ids=all_needed_skills,
+                    embedding_model=model_id,
+                )
+                discovery_run.skills_requested_count = diag["skills_requested_count"]
+                discovery_run.skills_missing_embedding_count = diag["skills_missing_embedding_count"]
+                discovery_run.skills_unready_embedding_count = diag["skills_unready_embedding_count"]
+
                 embedding_records = await self.ssks_repo.get_skill_embeddings(
                     session,
                     skill_ids=all_needed_skills,
@@ -369,10 +384,15 @@ class CandidateDiscoveryService:
                             )
                         )
 
-                eligible_candidates = filter_and_rank_candidates(
+                discovery_run.pairs_evaluated_count = len(scored_pairs)
+                above_threshold_all = filter_and_rank_candidates(
                     candidate_pairs=scored_pairs,
                     threshold=effective_threshold,
-                    max_candidates=effective_max,
+                    max_candidates=0,
+                )
+                discovery_run.pairs_above_threshold_count = len(above_threshold_all)
+                eligible_candidates = (
+                    above_threshold_all[:effective_max] if effective_max > 0 else []
                 )
 
                 if not eligible_candidates or effective_max == 0:
@@ -383,12 +403,13 @@ class CandidateDiscoveryService:
                     return discovery_run
 
                 newly_submitted_count = 0
+                already_exists_count = 0
                 failed_count = 0
                 failure_outcomes: list[str] = []
                 auth_blocked = False
 
                 async def _perform_submissions(client: httpx.AsyncClient) -> None:
-                    nonlocal newly_submitted_count, failed_count, auth_blocked
+                    nonlocal newly_submitted_count, already_exists_count, failed_count, auth_blocked
                     for cand in eligible_candidates:
                         success, outcome = await submit_candidate_to_ssks(
                             client=client,
@@ -403,6 +424,8 @@ class CandidateDiscoveryService:
                         if success:
                             if outcome == "CREATED":
                                 newly_submitted_count += 1
+                            elif outcome == "ALREADY_EXISTS":
+                                already_exists_count += 1
                         else:
                             failed_count += 1
                             failure_outcomes.append(outcome)
@@ -420,11 +443,15 @@ class CandidateDiscoveryService:
 
                 if auth_blocked or (failed_count > 0 and newly_submitted_count == 0):
                     final_status = "FAILED"
+                elif failed_count > 0 and newly_submitted_count > 0:
+                    final_status = "PARTIAL"
                 else:
                     final_status = "COMPLETED"
 
                 discovery_run.status = final_status
                 discovery_run.candidates_submitted_count = newly_submitted_count
+                discovery_run.already_exists_count = already_exists_count
+                discovery_run.failed_submissions_count = failed_count
                 discovery_run.error_summary = _build_error_summary(
                     newly_submitted_count=newly_submitted_count,
                     failed_count=failed_count,

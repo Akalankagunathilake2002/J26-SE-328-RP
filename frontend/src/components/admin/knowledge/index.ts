@@ -14,6 +14,7 @@ export {
   type RelationshipFormModalProps,
 } from "./RelationshipFormModal";
 export { DomainsManagementView, type DomainsManagementViewProps } from "./DomainsManagementView";
+export { EmbeddingsManagementView, type EmbeddingsManagementViewProps } from "./EmbeddingsManagementView";
 export { AsyncSkillCombobox, type AsyncSkillComboboxProps } from "./AsyncSkillCombobox";
 export {
   ManageableAliasesSection,

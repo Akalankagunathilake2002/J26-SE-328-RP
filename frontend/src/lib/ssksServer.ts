@@ -13,6 +13,9 @@ import {
   type KnowledgeSourceItem,
   type PaginatedListResult,
   type RoleItem,
+  type SkillEmbeddingLifecycleSummary,
+  type SkillEmbeddingStatusItem,
+  type SkillEmbeddingStatusListParams,
   type SkillItem,
   type SkillRelationshipItem,
 } from "@/lib/ssksApi";
@@ -342,4 +345,32 @@ export async function fetchServerSsksCandidateRelationshipsPage(
 export async function fetchServerSsksSkillById(skillId: string): Promise<SkillItem | null> {
   const cleanId = encodeURIComponent(skillId.trim());
   return ssksServerGet<SkillItem>(`/ssks/skills/${cleanId}`);
+}
+
+export async function fetchServerSsksEmbeddingSummary(): Promise<SkillEmbeddingLifecycleSummary | null> {
+  return ssksServerGet<SkillEmbeddingLifecycleSummary>("/ssks/embeddings/skills/summary");
+}
+
+export async function fetchServerSsksEmbeddingStatusesPage(
+  params?: SkillEmbeddingStatusListParams,
+): Promise<PaginatedListResult<SkillEmbeddingStatusItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 499));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.sync_status) searchParams.set("sync_status", params.sync_status);
+  if (params?.skill_id) searchParams.set("skill_id", params.skill_id);
+
+  const path = `/ssks/embeddings/skills/status?${searchParams.toString()}`;
+  const res = await ssksServerGetResponse(path);
+  if (!res) {
+    throw new Error(`SSKS SSR request failed (401): missing session token for ${path}`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillEmbeddingStatusItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
 }

@@ -198,6 +198,45 @@ class CandidateRelationshipRepository:
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    async def get_blocking_prior_candidate(
+        self, source_skill_id: str, target_skill_id: str, proposed_relationship_type: str
+    ) -> CandidateSkillRelationship | None:
+        """Return an existing PENDING, REJECTED, or ASSESSED(NO_RELATION) candidate blocking resubmission."""
+        if proposed_relationship_type in ("EQUIVALENT_TO", "RELATED_TO"):
+            inverse_type: str | None = proposed_relationship_type
+        elif proposed_relationship_type == "BROADER_THAN":
+            inverse_type = "NARROWER_THAN"
+        elif proposed_relationship_type == "NARROWER_THAN":
+            inverse_type = "BROADER_THAN"
+        else:
+            inverse_type = None
+
+        pair_filter = and_(
+            CandidateSkillRelationship.source_skill_id == source_skill_id,
+            CandidateSkillRelationship.target_skill_id == target_skill_id,
+            CandidateSkillRelationship.proposed_relationship_type == proposed_relationship_type,
+        )
+        if inverse_type is not None:
+            pair_filter = or_(
+                pair_filter,
+                and_(
+                    CandidateSkillRelationship.source_skill_id == target_skill_id,
+                    CandidateSkillRelationship.target_skill_id == source_skill_id,
+                    CandidateSkillRelationship.proposed_relationship_type == inverse_type,
+                ),
+            )
+
+        status_filter = or_(
+            CandidateSkillRelationship.review_status.in_(("PENDING", "REJECTED")),
+            and_(
+                CandidateSkillRelationship.review_status == "ASSESSED",
+                CandidateSkillRelationship.assessment_outcome == "NO_RELATION",
+            ),
+        )
+        stmt = select(CandidateSkillRelationship).where(pair_filter, status_filter)
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
     async def get_all(
         self,
         limit: int = 100,
@@ -206,6 +245,7 @@ class CandidateRelationshipRepository:
         target_skill_id: str | None = None,
         proposed_relationship_type: str | None = None,
         review_status: str | None = None,
+        source_reference: str | None = None,
     ) -> Sequence[CandidateSkillRelationship]:
         stmt = select(CandidateSkillRelationship)
         if source_skill_id:
@@ -216,6 +256,8 @@ class CandidateRelationshipRepository:
             stmt = stmt.where(CandidateSkillRelationship.proposed_relationship_type == proposed_relationship_type)
         if review_status:
             stmt = stmt.where(CandidateSkillRelationship.review_status == review_status)
+        if source_reference:
+            stmt = stmt.where(CandidateSkillRelationship.source_reference == source_reference)
         stmt = (
             stmt.order_by(
                 CandidateSkillRelationship.created_at.desc(),
@@ -236,6 +278,8 @@ class CandidateRelationshipRepository:
             confidence_score=data.confidence_score,
             review_status="PENDING",
             source_id=data.source_id,
+            source_component=data.source_component,
+            source_reference=data.source_reference,
             review_note=data.review_note,
             evidence_description=data.evidence_description,
             evidence_url=data.evidence_url,
