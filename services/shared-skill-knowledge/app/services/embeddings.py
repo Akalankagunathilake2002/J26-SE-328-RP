@@ -54,8 +54,14 @@ class EmbeddingService:
     async def upsert_skill_embedding(
         self, skill_id: str, data: SkillEmbeddingUpsert
     ) -> SkillEmbedding:
-        if not await self.skill_repo.get_by_id(skill_id):
+        skill = await self.skill_repo.get_by_id(skill_id)
+        if not skill:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
+        if skill.status != "ACTIVE":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Embeddings can only be upserted for ACTIVE skills; '{skill_id}' is {skill.status}",
+            )
         try:
             return await self.embedding_repo.upsert(
                 skill_id=skill_id,
@@ -69,8 +75,12 @@ class EmbeddingService:
     async def delete_skill_embeddings(
         self, skill_id: str, embedding_model: str | None = None
     ) -> None:
-        if not await self.skill_repo.get_by_id(skill_id):
+        skill = await self.skill_repo.get_by_id(skill_id)
+        if not skill:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
-        deleted = await self.embedding_repo.delete_by_skill_id(skill_id, embedding_model=embedding_model)
+        reset_status = "NOT_REQUIRED" if skill.status == "RETIRED" else "PENDING"
+        deleted = await self.embedding_repo.delete_by_skill_id(
+            skill_id, embedding_model=embedding_model, reset_status=reset_status
+        )
         if deleted == 0:
             raise HTTPException(status_code=404, detail=f"No embeddings found for skill '{skill_id}'")

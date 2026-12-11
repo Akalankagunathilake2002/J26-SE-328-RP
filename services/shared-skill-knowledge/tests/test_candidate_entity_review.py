@@ -980,30 +980,53 @@ async def test_phase3_postgres_select_for_update_concurrency_if_configured():
     if not pg_url:
         pytest.skip("SSKS_PG_TEST_URL not set; skipping live PostgreSQL FOR UPDATE concurrency test")
 
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import async_sessionmaker
     from app.db.base import Base
+    from app.db.session import create_configured_async_engine
     from app.repositories.candidates import CandidateRepository
-    from app.repositories.core import RoleRepository, SkillRepository
+    from app.repositories.core import DomainRepository, RoleRepository, SkillRepository
     from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
+    from app.repositories.relationships import DomainAssociationRepository
     from app.repositories.sources import KnowledgeSourceRepository
     from app.schemas.candidates import CandidateEntityReview
     from app.services.candidates import CandidateService
     from app.core.text import normalize_name
 
-    engine = create_async_engine(pg_url)
+    schema = os.environ.get("DB_SCHEMA", "ssks")
+    engine = create_configured_async_engine(pg_url, db_schema=schema)
     sm = async_sessionmaker(engine, expire_on_commit=False)
     cid = uuid.uuid4()
+    unique_name = f"PgLockTestSkill-{cid.hex[:8]}"
+    created_domain = False
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            has_tbl = (
+                await conn.execute(sa.text("SELECT to_regclass('candidate_entities') IS NOT NULL"))
+            ).scalar_one()
+            if not has_tbl:
+                await conn.execute(sa.text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+                await conn.run_sync(Base.metadata.create_all)
+
         async with sm() as s:
+            if await DomainRepository(s).get_by_id("DOM-IT") is None:
+                s.add(
+                    Domain(
+                        domain_id="DOM-IT",
+                        name="Information Technology",
+                        code="IT",
+                        description="Information technology systems and software engineering",
+                        status="ACTIVE",
+                    )
+                )
+                created_domain = True
             s.add(
                 CandidateEntity(
                     candidate_entity_id=cid,
                     entity_type="SKILL",
-                    submitted_name="PgLockTestSkill",
-                    normalized_name=normalize_name("PgLockTestSkill"),
+                    submitted_name=unique_name,
+                    normalized_name=normalize_name(unique_name),
                     proposed_skill_type="SOFTWARE_OR_TOOL",
+                    proposed_domain_ids=["DOM-IT"],
                     review_status="PENDING",
                 )
             )
@@ -1018,13 +1041,31 @@ async def test_phase3_postgres_select_for_update_concurrency_if_configured():
                     skill_alias_repo=SkillAliasRepository(s),
                     role_alias_repo=RoleAliasRepository(s),
                     source_repo=KnowledgeSourceRepository(s),
+                    domain_repo=DomainRepository(s),
+                    domain_assoc_repo=DomainAssociationRepository(s),
                 )
                 return await svc.review_candidate(
-                    cid, CandidateEntityReview(action="APPROVE_NEW"), reviewer_id=ADMIN_UUID
+                    cid,
+                    CandidateEntityReview(action="APPROVE_NEW", domain_ids=["DOM-IT"]),
+                    reviewer_id=ADMIN_UUID,
                 )
 
         res = await asyncio.gather(_run_review(), _run_review(), return_exceptions=True)
         successes = [x for x in res if not isinstance(x, Exception)]
-        assert len(successes) == 1
+        failures = [x for x in res if isinstance(x, Exception)]
+        assert len(successes) == 1, f"Expected 1 winner, got res={res!r}"
+        assert len(failures) == 1
     finally:
-        await engine.dispose()
+        try:
+            async with sm() as s:
+                cand = await s.get(CandidateEntity, cid)
+                if cand is not None:
+                    matched_skill_id = cand.matched_entity_id
+                    await s.execute(sa.delete(CandidateEntity).where(CandidateEntity.candidate_entity_id == cid))
+                    if matched_skill_id:
+                        await s.execute(sa.delete(Skill).where(Skill.skill_id == matched_skill_id))
+                if created_domain:
+                    await s.execute(sa.delete(Domain).where(Domain.domain_id == "DOM-IT"))
+                await s.commit()
+        finally:
+            await engine.dispose()

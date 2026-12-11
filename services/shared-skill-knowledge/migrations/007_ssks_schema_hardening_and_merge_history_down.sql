@@ -1,6 +1,7 @@
 -- Rollback for Migration 007
 
 BEGIN;
+SET LOCAL search_path TO ssks, public;
 
 DROP INDEX IF EXISTS uq_skill_aliases_verified_norm;
 DROP INDEX IF EXISTS uq_role_aliases_verified_norm;

@@ -141,6 +141,20 @@ def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():
     assert "FOR UPDATE" in compiled_lock
 
 
+def test_normalize_asyncpg_url_for_neon_pooler():
+    """Verify libpq-style Neon URLs are translated cleanly for asyncpg and pooler search_path."""
+    from app.db.session import normalize_asyncpg_url
+
+    url, connect_args, schema = normalize_asyncpg_url(
+        "postgresql://user:pass@ep-test-pooler.aws.neon.tech/skillaro?sslmode=require&channel_binding=require",
+        db_schema="ssks",
+    )
+    assert url == "postgresql+asyncpg://user:pass@ep-test-pooler.aws.neon.tech/skillaro"
+    assert connect_args["ssl"] == "require"
+    assert connect_args["server_settings"] == {"search_path": "ssks, public"}
+    assert schema == "ssks"
+
+
 @pytest.mark.anyio
 async def test_postgres_live_readonly_compatibility_if_configured():
     """When SSKS_PG_TEST_URL is provided, verify ORM queries execute cleanly against PostgreSQL."""
@@ -148,15 +162,15 @@ async def test_postgres_live_readonly_compatibility_if_configured():
     if not pg_url:
         pytest.skip("SSKS_PG_TEST_URL not set; skipping live PostgreSQL test")
 
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.db.session import create_configured_async_engine
 
     schema = os.environ.get("DB_SCHEMA", "ssks")
-    engine = create_async_engine(
-        pg_url,
-        connect_args={"server_settings": {"search_path": f"{schema}, public"}},
-    )
+    engine = create_configured_async_engine(pg_url, db_schema=schema)
     try:
         async with AsyncSession(engine) as session:
+            active_schema = (await session.execute(sa.text("SELECT current_schema()"))).scalar_one()
+            assert active_schema == schema
             skills_count = (await session.execute(sa.text("SELECT count(*) FROM skills"))).scalar_one()
             emb_row = (await session.scalars(select(SkillEmbedding).limit(1))).first()
             rel_rows = (

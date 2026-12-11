@@ -104,7 +104,7 @@ This decision record governs remediation of the Skillaro Shared Skill Knowledge 
 
 ## 4. Phase 0 Follow-Up Architecture Approvals (Resolved)
 
-- **PostgreSQL Test Target:** Use a dedicated disposable Neon test branch via `SSKS_PG_TEST_URL` for migration, DDL parity, and concurrency verification (never production Neon).
+- **PostgreSQL Test Target:** Use a dedicated disposable Neon test branch via `SSKS_PG_TEST_URL` pointing to `/skillaro` (`DB_SCHEMA=ssks`) for migration, DDL parity, and concurrency verification (never `/neondb` or production Neon; see [SSKS_NEON_DEPLOYMENT_RUNBOOK.md](./SSKS_NEON_DEPLOYMENT_RUNBOOK.md)).
 - **Historical Merge Mapping Tables:** Create dedicated `role_merge_mappings` and `skill_merge_mappings` history tables to map retired/consolidated role and skill IDs to surviving canonical entities while preserving historical references.
 - **Relationship Assessment Outcomes:** Store `NO_RELATION` and `INSUFFICIENT_EVIDENCE` as assessment/review outcomes on `candidate_skill_relationships`, keeping `skill_relationships` strictly for positive canonical edges.
 - **Embedding Lifecycle Synchronization:** Synchronously track an explicit pending/stale embedding state in DB on skill creation, updates, and candidate approval, and provide/trigger asynchronous or service regeneration so missing/stale embeddings are never silent.

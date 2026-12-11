@@ -1,9 +1,10 @@
 -- Migration 007: Reconcile Neon/PostgreSQL DDL with ORM models, add merge-mapping history tables,
 -- explicit skill embedding status tracking, candidate quarantine, relationship assessment outcomes,
 -- and concurrency-safe canonical sequences.
--- Target schema: ssks (run with search_path=ssks,public or equivalent).
+-- Target schema: ssks (sets LOCAL search_path so direct and PgBouncer -pooler endpoints behave identically).
 
 BEGIN;
+SET LOCAL search_path TO ssks, public;
 
 -- 1. Sequence objects for concurrency-safe SK-* and RL-* ID allocation
 CREATE SEQUENCE IF NOT EXISTS seq_skill_id AS BIGINT START WITH 1;

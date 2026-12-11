@@ -3,6 +3,31 @@
 -- Preserves all existing historical canonical IDs via status='RETIRED' + *_merge_mappings.
 
 BEGIN;
+SET LOCAL search_path TO ssks, public;
+
+-- 0. Capture an idempotent pre-008 snapshot so 008_down can perform a lossless rollback.
+CREATE SCHEMA IF NOT EXISTS ssks_backup;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_domains AS TABLE ssks.domains;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_roles AS TABLE ssks.roles;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skills AS TABLE ssks.skills;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_knowledge_sources AS TABLE ssks.knowledge_sources;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_role_aliases AS TABLE ssks.role_aliases;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_aliases AS TABLE ssks.skill_aliases;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_domains AS TABLE ssks.skill_domains;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_role_external_ids AS TABLE ssks.role_external_ids;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_external_ids AS TABLE ssks.skill_external_ids;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_relationships AS TABLE ssks.skill_relationships;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_candidate_entities AS TABLE ssks.candidate_entities;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_candidate_skill_relationships AS TABLE ssks.candidate_skill_relationships;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_embedding_status AS TABLE ssks.skill_embedding_status;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_role_merge_mappings AS TABLE ssks.role_merge_mappings;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_skill_merge_mappings AS TABLE ssks.skill_merge_mappings;
+CREATE TABLE IF NOT EXISTS ssks_backup.pre008_sequences AS
+SELECT
+    (SELECT last_value FROM ssks.seq_skill_id) AS skill_last_value,
+    (SELECT is_called FROM ssks.seq_skill_id) AS skill_is_called,
+    (SELECT last_value FROM ssks.seq_role_id) AS role_last_value,
+    (SELECT is_called FROM ssks.seq_role_id) AS role_is_called;
 
 -- 1. Domain governance reconciliation (Decision 1)
 UPDATE domains

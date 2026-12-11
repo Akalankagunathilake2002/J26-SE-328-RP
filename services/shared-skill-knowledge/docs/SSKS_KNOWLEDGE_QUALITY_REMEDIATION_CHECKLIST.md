@@ -77,14 +77,14 @@
 - [x] Run SSKS backend SQLite & seed integrity test suite (including `test_remediation_quality_gates.py`).
 - [x] Run SSKS frontend unit & SSR/proxy test suite (`33 passed`).
 - [x] Run C03 matching & candidate discovery test suite (`43 passed` + full C03 suite).
-- [ ] Run PostgreSQL integration/concurrency suite with `SSKS_PG_TEST_URL` configured against a disposable Neon branch (currently `NOT RUN` — `SSKS_PG_TEST_URL` unset in workspace).
-- [ ] Take pre-migration Neon snapshot backup, apply `007` then `008` to Neon under explicit owner approval, run `scripts/migration/generate_skill_embeddings.py` for `SK-001886..1907`, and verify live `COUNT(*)` / zero-domainless parity.
+- [x] Run PostgreSQL integration/concurrency suite with `SSKS_PG_TEST_URL` configured against the disposable Neon branch's `/skillaro` database (`DB_SCHEMA=ssks`; see [SSKS_NEON_DEPLOYMENT_RUNBOOK.md](./SSKS_NEON_DEPLOYMENT_RUNBOOK.md)).
+- [ ] Take pre-migration Neon snapshot backup, apply `007` then `008` to production Neon under explicit owner approval, run `scripts/migration/generate_skill_embeddings.py` for ACTIVE skills (`SK-001886..1907`), and verify live `COUNT(*)` / zero-domainless parity.
 
 ---
 
 ## 2. Recorded Architectural Resolutions (`A1–A5`)
 
-1. **`SSKS_PG_TEST_URL` (`A1`):** Dedicated disposable Neon test branch when `SSKS_PG_TEST_URL` is configured (currently unset in local environment).
+1. **`SSKS_PG_TEST_URL` (`A1`):** Dedicated disposable Neon test branch targeting the `/skillaro` database (`DB_SCHEMA=ssks`; never `/neondb` or production Neon).
 2. **Merge History (`A2`):** Dedicated `role_merge_mappings` & `skill_merge_mappings` tables (`retired_*_id` -> `surviving_*_id`); retired duplicates preserve historical IDs.
 3. **Assessment Outcomes (`A3`):** `NO_RELATION` & `INSUFFICIENT_EVIDENCE` stored as `assessment_outcome` (`review_status='ASSESSED'`) on `candidate_skill_relationships`.
 4. **Embedding Sync (`A4`):** Synchronous `skill_embedding_status` state (`PENDING` / `STALE` / `READY` / `NOT_REQUIRED`), updated to `READY` upon vector upsert.

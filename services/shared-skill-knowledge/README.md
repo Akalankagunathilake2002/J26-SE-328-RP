@@ -307,7 +307,7 @@ Content-Type: application/json
 Important boundaries:
 
 - **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or a valid `X-Internal-Service-Key` on permitted service routes.
-- **Test Suite Environment:** The unit/API suite runs on SQLite + aiosqlite for fast, isolated verification; PostgreSQL-specific concurrency and schema checks require `SSKS_PG_TEST_URL`. Authoritative seeds live in `seed/ssks_neon_import/` and schema/data migrations in `migrations/`.
+- **Test Suite Environment:** The unit/API suite runs on SQLite + aiosqlite for fast, isolated verification; PostgreSQL-specific concurrency and schema checks require `SSKS_PG_TEST_URL` pointing to the disposable test branch's `/skillaro` database (with `DB_SCHEMA=ssks`, never `/neondb` or production). Authoritative seeds live in `seed/ssks_neon_import/` and schema/data migrations in `migrations/`. See [docs/SSKS_NEON_DEPLOYMENT_RUNBOOK.md](docs/SSKS_NEON_DEPLOYMENT_RUNBOOK.md) for PgBouncer (`-pooler`), backup, and rollback procedures.
 
 ## 7. Planned Improvements
 
@@ -357,7 +357,7 @@ Run the automated tests from the service directory:
 pytest
 ```
 
-The tests cover core APIs, normalization, taxonomy/seed invariants, candidate review, relationship governance, domain associations, embedding status tracking, and remediation quality gates. SQLite results must not be treated as proof of PostgreSQL concurrency without running `SSKS_PG_TEST_URL` tests.
+The tests cover core APIs, normalization, taxonomy/seed invariants, candidate review, relationship governance, domain associations, embedding status tracking, and remediation quality gates. SQLite results must not be treated as proof of PostgreSQL concurrency without running `SSKS_PG_TEST_URL` (`/skillaro`, `DB_SCHEMA=ssks`) tests.
 
 ## 9. Key Takeaway
 

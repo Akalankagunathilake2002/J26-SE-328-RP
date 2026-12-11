@@ -560,3 +560,53 @@ def test_remediated_seed_catalogue_invariants_and_c02_handover():
         if r["relationship_type"] == "NARROWER_THAN":
             assert (r["target_skill_id"], r["source_skill_id"], "BROADER_THAN") not in edge_set
 
+
+@pytest.mark.anyio
+async def test_retired_skills_blocked_from_embedding_upserts_and_script_filters_active(client, admin_headers):
+    from pathlib import Path
+
+    await _seed_domains(("DOM-IT", "Information Technology", "IT"))
+    created = await client.post(
+        "/ssks/skills/",
+        headers=admin_headers,
+        json={
+            "preferred_name": "Deprecated Soap Client",
+            "skill_type": "SOFTWARE_OR_TOOL",
+            "description": "Legacy SOAP client scheduled for retirement.",
+            "domain_ids": ["DOM-IT"],
+        },
+    )
+    assert created.status_code == 201
+    sk_id = created.json()["skill_id"]
+
+    await client.post(f"/ssks/skills/{sk_id}/retire", headers=admin_headers)
+    blocked = await client.put(
+        f"/ssks/embeddings/skills/{sk_id}",
+        headers=admin_headers,
+        json={
+            "embedding": [0.02] * 384,
+            "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+            "embedding_text_hash": "b" * 64,
+        },
+    )
+    assert blocked.status_code == 409
+
+    script_text = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "migration"
+        / "generate_skill_embeddings.py"
+    ).read_text(encoding="utf-8")
+    assert "WHERE status = 'ACTIVE'" in script_text
+
+    mig_dir = Path(__file__).resolve().parents[1] / "migrations"
+    for fname in (
+        "007_ssks_schema_hardening_and_merge_history.sql",
+        "007_ssks_schema_hardening_and_merge_history_down.sql",
+        "008_ssks_catalogue_remediation.sql",
+        "008_ssks_catalogue_remediation_down.sql",
+    ):
+        sql = (mig_dir / fname).read_text(encoding="utf-8")
+        assert "SET LOCAL search_path TO ssks, public;" in sql
+
+

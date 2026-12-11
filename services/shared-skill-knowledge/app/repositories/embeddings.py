@@ -103,7 +103,13 @@ class SkillEmbeddingRepository:
         await commit_or_conflict(self.session, record, status_row, refresh_targets=(record,))
         return record
 
-    async def delete_by_skill_id(self, skill_id: str, embedding_model: str | None = None) -> int:
+    async def delete_by_skill_id(
+        self,
+        skill_id: str,
+        embedding_model: str | None = None,
+        *,
+        reset_status: str = "PENDING",
+    ) -> int:
         rows = await self.get_by_skill_id(skill_id, embedding_model=embedding_model)
         count = 0
         for row in rows:
@@ -114,7 +120,7 @@ class SkillEmbeddingRepository:
             if not remaining:
                 status_row = await self.session.get(SkillEmbeddingStatus, skill_id)
                 if status_row is not None:
-                    status_row.sync_status = "PENDING"
+                    status_row.sync_status = reset_status
                     status_row.synced_at = None
                     status_row.requested_at = datetime.now(timezone.utc)
                     await commit_or_conflict(self.session, status_row)
