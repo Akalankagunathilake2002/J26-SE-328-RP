@@ -65,7 +65,9 @@ def test_reads_txt_and_docx():
 
 def test_rejects_unsupported_and_broken_files():
     with pytest.raises(DocumentError):
-        extract_text(b"x", "cv.png")
+        extract_text(b"x", "cv.gif")
+    with pytest.raises(DocumentError):
+        extract_text(b"not an image", "certificate.png")
     with pytest.raises(DocumentError):
         extract_text(b"not a pdf", "cv.pdf")
 

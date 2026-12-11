@@ -30,5 +30,5 @@ async def test_extract_detects_the_document_type(client: AsyncClient):
 
 @pytest.mark.anyio
 async def test_extract_rejects_unsupported_files(client: AsyncClient):
-    response = await client.post(URL, files={"file": ("cv.png", b"x", "image/png")})
+    response = await client.post(URL, files={"file": ("cv.gif", b"x", "image/gif")})
     assert response.status_code == 422

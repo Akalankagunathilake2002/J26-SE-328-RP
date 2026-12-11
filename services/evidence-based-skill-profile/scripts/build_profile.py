@@ -4,7 +4,7 @@ Each file's type is detected from its content, as in the service.
 
     python -m scripts.build_profile data/samples/sample_cv.txt
     python -m scripts.build_profile data/samples/sample_cv.txt \
-        data/samples/sample_project_report.txt data/samples/sample_python_certificate.txt
+        data/samples/sample_project_report.txt data/samples/sample_python_certificate.pdf
     python -m scripts.build_profile cv.pdf --github https://github.com/<user>
 """
 import argparse

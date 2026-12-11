@@ -32,9 +32,9 @@ TypeDetector = Callable[[bytes, str], "DetectedType"]
 
 def _detect_type(data: bytes, name: str):
     from app.collection.document_type import get_document_type_detector
-    from app.extraction.reader import extract_text
+    from app.extraction.reader import extract_text, first_page_image
 
-    return get_document_type_detector().detect(extract_text(data, name))
+    return get_document_type_detector().detect(extract_text(data, name), first_page_image(data, name))
 
 
 def default_type_detector() -> TypeDetector:

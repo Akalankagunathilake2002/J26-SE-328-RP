@@ -1,0 +1,27 @@
+{
+  "text_model": "sentence-transformers/all-MiniLM-L6-v2 (C02 encoder)",
+  "C": 10,
+  "text_words": 200,
+  "pages": {
+    "train": {
+      "experience_letters": 108,
+      "other": 1295
+    },
+    "val": {
+      "experience_letters": 29,
+      "other": 279
+    },
+    "test": {
+      "experience_letters": 34,
+      "other": 379
+    }
+  },
+  "test": {
+    "precision": 0.8788,
+    "recall": 0.8529,
+    "f1": 0.8657,
+    "accuracy": 0.9782,
+    "false_letters": 4,
+    "missed": 5
+  }
+}

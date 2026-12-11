@@ -6,7 +6,7 @@ import { AlertCircle, CheckCircle2, FileText, Loader2, Sparkles, Trash2, Upload,
 import { ProfileResults } from "./ProfileResults";
 import { profileApi, type SkillProfile } from "@/lib/profileApi";
 
-const ACCEPTED = ".pdf,.docx,.txt";
+const ACCEPTED = ".pdf,.docx,.jpg,.jpeg,.png";
 const MAX_FILES = 10;
 
 const BUILD_STEPS = [
@@ -74,12 +74,12 @@ export function SkillsProfileBuilder({ userId, firstName }: SkillsProfileBuilder
 
   function addFiles(list: FileList | null) {
     if (!list) return;
-    const accepted = Array.from(list).filter((file) => /\.(pdf|docx|txt)$/i.test(file.name));
+    const accepted = Array.from(list).filter((file) => /\.(pdf|docx|jpe?g|png)$/i.test(file.name));
     setFiles((current) => {
       const names = new Set(current.map((file) => file.name));
       return [...current, ...accepted.filter((file) => !names.has(file.name))].slice(0, MAX_FILES);
     });
-    setError(accepted.length < list.length ? "Only PDF, DOCX and TXT files can be added." : null);
+    setError(accepted.length < list.length ? "Only PDF, DOCX, JPG and PNG files can be added." : null);
   }
 
   async function build() {
@@ -161,7 +161,7 @@ export function SkillsProfileBuilder({ userId, firstName }: SkillsProfileBuilder
                 <Upload className="size-5" />
               </span>
               <span className="mt-3 font-bold">Drag &amp; drop files here, or click to choose</span>
-              <span className="mt-1 text-xs text-muted">PDF, DOCX or TXT · up to {MAX_FILES} files · 10 MB each</span>
+              <span className="mt-1 text-xs text-muted">PDF, DOCX, JPG or PNG · up to {MAX_FILES} files · 10 MB each</span>
             </button>
             <input
               ref={inputRef}

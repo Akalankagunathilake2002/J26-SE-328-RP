@@ -51,7 +51,7 @@ def test_other_documents_are_recognised_by_meaning():
     assert DETECTOR.detect(report).source_type == SourceType.PROJECT_DESCRIPTION
 
 
-def test_meaning_never_chooses_cv_or_portfolio():
+def test_meaning_never_chooses_cv_portfolio_or_experience_letter():
     assert set(DESCRIPTIONS) == {SourceType.CERTIFICATE, SourceType.PROJECT_DESCRIPTION,
                                  SourceType.ACADEMIC_DOCUMENT}
     assert DETECTOR.detect("").source_type in DESCRIPTIONS

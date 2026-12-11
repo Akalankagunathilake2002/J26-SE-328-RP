@@ -9,6 +9,9 @@ class SourceType(StrEnum):
     ACADEMIC_DOCUMENT = "academic_document"
     CERTIFICATE = "certificate"
     PORTFOLIO_LINK = "portfolio_link"
+    # A letter from an organisation confirming what the student did there: an internship or
+    # placement, a part-time job, volunteering or a society/club role.
+    EXPERIENCE_LETTER = "experience_letter"
 
 
 class EvidenceType(StrEnum):
@@ -19,4 +22,5 @@ class EvidenceType(StrEnum):
     ACADEMIC_EXPOSURE = "academic_exposure"
     CERTIFICATE_SUPPORTED = "certificate_supported"
     PORTFOLIO_SUPPORTED = "portfolio_supported"
+    EXPERIENCE_SUPPORTED = "experience_supported"
     UNVERIFIED_MENTION = "unverified_mention"

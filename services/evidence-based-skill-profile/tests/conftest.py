@@ -4,6 +4,10 @@ import os
 # Tests never load the large GLiNER model; they pass fakes where the AI layer is tested.
 os.environ["USE_NEURAL_EXTRACTION"] = "false"
 os.environ["EVIDENCE_CLASSIFIER"] = "rules"
+# Nor SigLIP: the certificate model is tested with fakes (tests/test_certificate_model.py).
+os.environ["CERTIFICATE_DETECTOR"] = "rules"
+# The experience letter model needs the real MiniLM vectors: tested with fakes in test_document_type.py.
+os.environ["EXPERIENCE_DETECTOR"] = "off"
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402

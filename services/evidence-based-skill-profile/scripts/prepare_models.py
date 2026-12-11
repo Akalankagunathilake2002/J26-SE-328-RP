@@ -2,8 +2,9 @@
 
     python -m scripts.prepare_models
 
-1. Loads the pretrained models once (sentence-transformer, cross-encoder, GLiNER), downloading
-   any that are not in the Hugging Face cache yet.
+1. Loads the pretrained models once (sentence-transformer, cross-encoder, GLiNER and, for the
+   certificate model, SigLIP and RapidOCR), downloading any that are not in the Hugging Face
+   cache yet. The certificate model's own classifiers are committed (data/certificate_probes).
 2. Builds the semantic skill index (data/index) if it is missing.
 3. Trains the SetFit evidence classifier (models/evidence-setfit) if it is missing.
 
@@ -28,6 +29,14 @@ def main() -> None:
     CrossEncoder(settings.reranker_model, device="cpu")
     print(f"Loading {settings.gliner_model}", flush=True)
     GLiNER.from_pretrained(settings.gliner_model)
+    if settings.certificate_detector == "model":
+        from rapidocr import RapidOCR
+        from transformers import AutoModel, SiglipImageProcessor
+
+        print(f"Loading {settings.certificate_image_model} and RapidOCR", flush=True)
+        SiglipImageProcessor.from_pretrained(settings.certificate_image_model)
+        AutoModel.from_pretrained(settings.certificate_image_model)
+        RapidOCR()
 
     if not (settings.index_dir / "ssks.faiss").exists():
         subprocess.run([sys.executable, "-m", "scripts.build_skill_index"], check=True)

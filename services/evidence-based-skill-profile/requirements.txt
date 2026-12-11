@@ -18,4 +18,8 @@ rapidfuzz==3.14.6
 gliner==0.2.29
 protobuf==7.36.2
 setfit==1.2.0
+# Certificate detection (app/collection/certificate_model.py) reads the page with OCR; the OCR
+# models come inside the rapidocr package, so nothing is downloaded at run time.
+rapidocr==3.10.1
+onnxruntime==1.32.0
 httpx==0.28.1

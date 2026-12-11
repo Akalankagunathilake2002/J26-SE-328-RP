@@ -6,17 +6,21 @@ five TAF factors (the fifth, student verification, is applied to the profile in 
 1-2. Source reliability and evidence context, as one ranking of the KINDS of evidence (a kind is a
      source type + evidence type). Only the order is decided; it follows one principle, "the more
      someone else can check it, the stronger it is": a separate document beats a line in the CV the
-     student wrote, and checkable beats claimed. Certificates and portfolios share the top rank,
-     because the evidence on which employers value more is mixed and depends on the field.
+     student wrote, and checkable beats claimed. Certificates, portfolios and experience letters
+     share the top rank: each is issued or checkable by someone else, and which one employers value
+     more is mixed and depends on the field (surveys rank work experience high, e.g. CBI Economics
+     for University Alliance, 2024; students without GitHub, as in HR, Management or
+     Agriculture, need a strong kind of evidence too).
 
-         1-2  certificate file          = portfolio / work sample (GitHub, designs, HR documents...)
-         3    project or internship report
-         4    academic document (transcript, syllabus)
-         5    CV: certificate named
-         6    CV: project or work described
-         7    CV: course or degree named
-         8    CV: skill listed
-         9    CV: interest only ("interested in learning ...")
+         1-3  certificate file = portfolio (GitHub) = experience letter (internship, job,
+              volunteering, society role)
+         4    project or internship report
+         5    academic document (transcript, syllabus)
+         6    CV: certificate named
+         7    CV: project or work described
+         8    CV: course or degree named
+         9    CV: skill listed
+         10   CV: interest only ("interested in learning ...")
 
      The order is turned into weights with the Rank Order Centroid (Barron & Barrett, 1996,
      Management Science 42(11):1515-1523): w_k = (1/n) * sum_{i=k..n} 1/i. Tied kinds share the
@@ -50,7 +54,8 @@ Kind = tuple[SourceType, EvidenceType]
 # Strongest first; kinds in the same tier are tied.
 EVIDENCE_RANKING: list[list[Kind]] = [
     [(SourceType.CERTIFICATE, EvidenceType.CERTIFICATE_SUPPORTED),
-     (SourceType.PORTFOLIO_LINK, EvidenceType.PORTFOLIO_SUPPORTED)],
+     (SourceType.PORTFOLIO_LINK, EvidenceType.PORTFOLIO_SUPPORTED),
+     (SourceType.EXPERIENCE_LETTER, EvidenceType.EXPERIENCE_SUPPORTED)],
     [(SourceType.PROJECT_DESCRIPTION, EvidenceType.PROJECT_DEMONSTRATED)],
     [(SourceType.ACADEMIC_DOCUMENT, EvidenceType.ACADEMIC_EXPOSURE)],
     [(SourceType.CV, EvidenceType.CERTIFICATE_SUPPORTED)],

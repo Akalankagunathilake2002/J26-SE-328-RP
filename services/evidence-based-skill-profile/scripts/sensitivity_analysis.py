@@ -73,11 +73,11 @@ def main() -> None:
         f"{level} {share:.1%} (n={result.level_counts[level]})"
         for level, share in result.by_level.items()))
 
-    certificate, portfolio = EVIDENCE_RANKING[0]
+    top_tier = EVIDENCE_RANKING[0]          # certificate, portfolio, experience letter (tied)
     print("\nAlternative orders for the top tier, compared with the tied default:")
-    for label, top in (("certificate > portfolio", [[certificate], [portfolio]]),
-                       ("portfolio > certificate", [[portfolio], [certificate]])):
-        tiers = top + EVIDENCE_RANKING[1:]
+    for first in top_tier:
+        label = f"{first[0].value} above the other two"
+        tiers = [[first], [k for k in top_tier if k != first]] + EVIDENCE_RANKING[1:]
         _print(f"Order: {label}", compare(profiles, FusionSettings(kind_strengths(tiers))))
 
 

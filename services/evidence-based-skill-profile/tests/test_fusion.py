@@ -14,6 +14,8 @@ PORTFOLIO = EvidenceType.PORTFOLIO_SUPPORTED
 UNVERIFIED = EvidenceType.UNVERIFIED_MENTION
 CV, CERTIFICATE, REPORT = SourceType.CV, SourceType.CERTIFICATE, SourceType.PROJECT_DESCRIPTION
 GITHUB = SourceType.PORTFOLIO_LINK
+LETTER = SourceType.EXPERIENCE_LETTER
+EXPERIENCE = EvidenceType.EXPERIENCE_SUPPORTED
 
 LISTED_IN_CV = Evidence("cv.pdf", CV, LISTED)
 USED_IN_CV = Evidence("cv.pdf", CV, PROJECT)
@@ -22,8 +24,9 @@ PROJECT_REPORT = Evidence("report.pdf", REPORT, PROJECT)
 REPOSITORY = Evidence("github.com/x/y", GITHUB, PORTFOLIO)
 
 S = kind_strengths()
-ONE_SOURCE = 0.85 + 0.15 * 1 / 5  # diversity factor with one source type
-THREE_SOURCES = 0.85 + 0.15 * 3 / 5
+N = len(SourceType)               # 6 source types
+ONE_SOURCE = 0.85 + 0.15 * 1 / N  # diversity factor with one source type
+THREE_SOURCES = 0.85 + 0.15 * 3 / N
 
 
 def test_roc_matches_the_published_values():
@@ -45,7 +48,7 @@ def test_tied_kinds_share_the_average_of_their_positions():
 
 
 def test_kind_strengths_follow_the_ranking():
-    assert S[(CERTIFICATE, CERTIFIED)] == S[(GITHUB, PORTFOLIO)] == TOP_STRENGTH
+    assert S[(CERTIFICATE, CERTIFIED)] == S[(GITHUB, PORTFOLIO)] == S[(LETTER, EXPERIENCE)] == TOP_STRENGTH
     order = [S[tier[0]] for tier in EVIDENCE_RANKING]
     assert order == sorted(order, reverse=True) and len(set(order)) == len(order)
     assert round(S[(CV, LISTED)], 3) == 0.091
@@ -54,8 +57,14 @@ def test_kind_strengths_follow_the_ranking():
 def test_noisy_or_and_diversity():
     assert noisy_or([]) == 0.0
     assert noisy_or([0.3, 0.7]) == pytest.approx(1 - 0.7 * 0.3)
-    assert source_diversity([CV, CV]) == 1 / 5
-    assert source_diversity([CV, CERTIFICATE]) == 2 / 5
+    assert N == 6
+    assert source_diversity([CV, CV]) == 1 / N
+    assert source_diversity([CV, CERTIFICATE]) == 2 / N
+
+
+def test_an_experience_letter_is_top_evidence():
+    letter, _ = fuse([Evidence("internship.pdf", LETTER, EXPERIENCE)])
+    assert letter == round(TOP_STRENGTH * ONE_SOURCE, 3)
 
 
 def test_worked_example_python():

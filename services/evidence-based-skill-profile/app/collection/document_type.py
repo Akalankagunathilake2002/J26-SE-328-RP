@@ -2,26 +2,32 @@
 
 The type decides how strong the document's evidence is (a certificate file is among the strongest
 kinds), so it is never taken from the student: a CV uploaded as "certificate" would otherwise get
-the strongest weight. The service detects it from the content, in four steps:
+the strongest weight. The service detects it from the content:
 
 1. Structure: a document with at least CV_MIN_SECTIONS standard CV sections (skills, experience,
    education, summary, projects, certifications) is a CV.
-2. Wording: a short document (at most CERTIFICATE_MAX_WORDS words) that uses the standard wording
-   of certificates ("Certificate of Completion", "Proof of Completion", "This is to certify",
-   "awarded to", "Credential ID") is a certificate. One strong phrase is enough; weaker ones
-   ("congratulations", "successfully completed", "in recognition of") are needed twice. Found in
-   testing: an event certificate ("This Certificate is Proudly Awarded to ...").
-3. Layout: a document with almost no text (at most SPARSE_MAX_WORDS words) that contains a date is
-   a certificate. Online platforms print the wording as part of a background image, so the PDF
-   text is only the name, the course, the date and an ID. Found in testing: a MongoDB "Proof of
-   Completion" certificate gave only "Akalanka Gunathilake / MongoDB Atlas Administrator Path /
-   10-26-2025 / MDBh0u7fznzum" and was judged a project report by meaning. Reports and transcripts
-   always have much more text.
+2. Certificate: the first page is shown to the trained certificate model
+   (app/collection/certificate_model.py): it is a certificate only when the page both looks like
+   one (SigLIP image model) and reads like one (OCR + MiniLM text model). PDFs (their first
+   page) and JPG/PNG photos have a page image; DOCX and TXT files do not and are never
+   certificates.
+3. Experience letter: the opening of the text is shown to the trained experience letter model
+   (app/collection/experience_model.py): a letter from an organisation confirming an internship,
+   a job, volunteering or a society role. Offer and application letters are not experience
+   letters: they say what a student will do, not what they did.
 4. Meaning (zero-shot): otherwise the opening of the document is embedded with the same sentence-
-   transformer as the skill index and compared with short descriptions of a certificate, a project
-   report and an academic document; the closest type wins. No training data is needed. A CV is
-   only recognised by its structure: in testing, a short project report was otherwise judged
-   slightly closer to "CV" than to "project report".
+   transformer as the skill index and compared with short descriptions of a project report and
+   an academic document; the closer type wins. No training data is needed. A zero-shot
+   experience letter description was tried and got only 26 of 42 public letters right, so step 3
+   is trained instead. A CV is only recognised by its structure: in testing, a short project
+   report was otherwise judged slightly closer to "CV" than to "project report".
+
+Without the certificate model (switched off, or its files missing) step 2 is the old word rules,
+kept as the baseline the model was compared with: a short document with standard certificate
+wording ("Certificate of Completion", "This is to certify", "awarded to") or with almost no text
+and a date is a certificate, and "certificate" is also a meaning description. On public test data
+these rules called 246 of 364 other documents certificates (scripts/train_certificate_model.py),
+because reports, letters and posters use the same words.
 
 Portfolio evidence comes only from GitHub links, which can be checked; an uploaded work sample is
 a project description. Detection says what kind of document it is, not whether it is genuine:
@@ -31,7 +37,10 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
+from PIL import Image
 
+from app.collection.certificate_model import CertificateModel
+from app.collection.experience_model import ExperienceModel
 from app.extraction.cleaner import clean_text
 from app.extraction.sections import split_sections
 from app.schemas.evidence import SourceType
@@ -76,6 +85,8 @@ DESCRIPTIONS: dict[SourceType, list[str]] = {
         "and the results.",
         "Final year project report for a degree: abstract, system design, implementation, "
         "testing and conclusion of the system the student built.",
+        "A business plan, HR case study, marketing plan or field and farm report written by a "
+        "student: the problem, the analysis, the recommendations and the results.",
     ],
     SourceType.ACADEMIC_DOCUMENT: [
         "An academic transcript listing university modules, credits, grades and the GPA.",
@@ -88,27 +99,45 @@ DESCRIPTIONS: dict[SourceType, list[str]] = {
 @dataclass(frozen=True)
 class DetectedType:
     source_type: SourceType
-    confidence: float          # cosine similarity of the chosen type, or 1.0 for the CV rule
-    method: str                # "structure", "wording", "layout" or "meaning"
+    confidence: float          # cosine similarity of the chosen type, 1.0 for the CV rule, the
+                               # lower of the two certificate model probabilities, or the
+                               # experience letter model probability
+    method: str                # "structure", "model", "meaning"; without the model "wording" or "layout"
 
 
 class DocumentTypeDetector:
-    def __init__(self, encoder: Encoder):
+    def __init__(self, encoder: Encoder, certificate_model: CertificateModel | None = None,
+                 experience_model: ExperienceModel | None = None):
         self.encoder = encoder
-        self.types = list(DESCRIPTIONS)
+        self.certificate_model = certificate_model
+        self.experience_model = experience_model
+        # With the model, meaning only chooses between the other types: a certificate is decided
+        # by the model alone.
+        self.types = [t for t in DESCRIPTIONS
+                      if not (certificate_model and t == SourceType.CERTIFICATE)]
         vectors = encoder.encode([d for t in self.types for d in DESCRIPTIONS[t]])
         self._vectors = vectors
         self._owner = [t for t in self.types for _ in DESCRIPTIONS[t]]
 
-    def detect(self, raw_text: str) -> DetectedType:
+    def detect(self, raw_text: str, page: Image.Image | None = None) -> DetectedType:
+        """The type of a document from its text and, for a PDF, an image of its first page."""
         text = clean_text(raw_text)
         cv_sections = {s.type for s in split_sections(text)} & CV_SECTIONS
         if len(cv_sections) >= CV_MIN_SECTIONS:
             return DetectedType(SourceType.CV, 1.0, "structure")
-        if _certificate_wording(text):
+        if self.certificate_model:
+            if page is not None:
+                check = self.certificate_model.check(page)
+                if check.is_certificate:
+                    return DetectedType(SourceType.CERTIFICATE, min(check.look, check.read), "model")
+        elif _certificate_wording(text):
             return DetectedType(SourceType.CERTIFICATE, 1.0, "wording")
-        if len(text.split()) <= SPARSE_MAX_WORDS and DATE.search(text):
+        elif len(text.split()) <= SPARSE_MAX_WORDS and DATE.search(text):
             return DetectedType(SourceType.CERTIFICATE, 1.0, "layout")
+        if self.experience_model:
+            letter = self.experience_model.check(raw_text)
+            if letter.is_letter:
+                return DetectedType(SourceType.EXPERIENCE_LETTER, letter.probability, "model")
         opening = " ".join(text.split()[:OPENING_WORDS]) or "empty document"
         scores = self._vectors @ self.encoder.encode([opening])[0]
         best: dict[SourceType, float] = {}
@@ -126,6 +155,8 @@ def _certificate_wording(text: str) -> bool:
 
 @lru_cache
 def get_document_type_detector() -> DocumentTypeDetector:
+    from app.collection.certificate_model import get_certificate_model
+    from app.collection.experience_model import get_experience_model
     from app.semantic.encoder import get_encoder
 
-    return DocumentTypeDetector(get_encoder())
+    return DocumentTypeDetector(get_encoder(), get_certificate_model(), get_experience_model())

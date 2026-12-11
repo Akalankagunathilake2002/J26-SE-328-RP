@@ -15,7 +15,9 @@ class ProfileDocument(BaseModel):
     name: str
     source_type: SourceType
     type_detected_by: str | None = Field(
-        None, description="How the type was detected: structure, wording, layout, meaning, or github")
+        None, description="How the type was detected: structure, model (certificate or experience "
+                    "letter model), meaning, or "
+                    "github; wording or layout when the certificate model is off")
     type_confidence: float | None = None
     sections: list[SectionType]
     skill_count: int
