@@ -283,9 +283,14 @@ class Profile:
         return {"minimum_years": statistics.median(years), "job_ads_count": len(years)}
 
     def fingerprint(self) -> tuple:
-        """What makes two versions the same: the counts and the requirements."""
+        """What makes two versions the same: the counts and the requirements. Fixed 11 Dec 2026 (Salma's
+        review): ``required_proficiency_score`` wasn't compared, only its level, so a profile whose mean
+        score moved (more or fewer ads stating a level, without the nearest level itself changing) was
+        wrongly seen as unchanged and kept its stale score forever. The level is kept too: it is what a
+        reader sees first, and worth a clearer version bump on its own."""
         reqs = tuple((r["standard_name"], r["job_ads_containing_skill"], r["skill_id"], r["candidate_skill_id"],
-                      r["required_proficiency_level"]) for r in self.requirements())
+                      r["required_proficiency_level"], r["required_proficiency_score"])
+                     for r in self.requirements())
         education, certifications = self.qualifications()
         return (len(self.items), len(self.with_text), reqs,
                 tuple(sorted((e["qualification_level"], e["job_ads_count"]) for e in education)),
@@ -489,9 +494,14 @@ def _stored_fingerprint(conn: Connection, profile_id) -> tuple:
                      .where(role_profiles.c.profile_id == profile_id)).one()
     r = role_profile_requirements.c
     reqs = conn.execute(select(r.standard_name, r.job_ads_containing_skill, r.skill_id, r.candidate_skill_id,
-                               r.required_proficiency_level)
+                               r.required_proficiency_level, r.required_proficiency_score)
                         .where(r.profile_id == profile_id)).all()
-    reqs = tuple(sorted((tuple(row) for row in reqs), key=lambda x: (-x[1], x[0])))
+    # required_proficiency_score is NUMERIC: cast the driver's Decimal to float, matching the in-memory
+    # fingerprint's plain float, or every stored row would miscompare as "changed" against itself.
+    reqs = tuple(sorted(
+        ((name, count, skill_id, cand_id, level, float(score) if score is not None else None)
+         for name, count, skill_id, cand_id, level, score in reqs),
+        key=lambda x: (-x[1], x[0])))
     e = role_profile_education.c
     education = tuple(sorted(conn.execute(select(e.qualification_level, e.job_ads_count)
                                           .where(e.profile_id == profile_id)).all()))

@@ -138,6 +138,69 @@ def test_the_preview_writes_nothing(engine, tmp_path):
     assert "ADVANCED:1" in excel
 
 
+def test_a_changed_score_writes_a_new_version_even_when_the_level_does_not(tmp_path):
+    """Fixed 11 Dec 2026 (Salma's review): the fingerprint compared the required level but not its score,
+    so a profile whose mean moved without crossing into a different nearest level (more ads agreeing, but
+    still closest to the same level) was wrongly treated as unchanged, and kept a stale score forever."""
+    storage = Storage(tmp_path / "data")
+    texts = {
+        "1": "Requirements:\nGood knowledge of Java is required for a small friendly team that enjoys "
+             "working together closely on a wide range of different tasks every single week without any "
+             "trouble at all.",
+        "2": "Requirements:\nGood knowledge of Java is required for a small friendly team that meets "
+             "weekly and enjoys working together closely on a wide range of different tasks every single "
+             "week without fail.",
+        "3": "Requirements:\nWe are a small friendly team that enjoys working together closely on a wide "
+             "range of different tasks every single week without facing any trouble, in a quiet pleasant "
+             "location here.",
+    }
+    companies = {"1": "Alpha", "2": "Beta", "3": "Gamma"}
+    for job_id, text in texts.items():
+        storage.save_raw(ListingEntry("topjobs", job_id, f"https://www.topjobs.lk/ad?jc={job_id}", "IT", "SD"),
+                         "<html></html>", SEEN)
+    storage.write_jsonl("topjobs", [
+        clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["IT"],
+                       job_title="Software Developer", company=companies[job_id], description_text=text,
+                       collected_at=SEEN, last_seen_at=SEEN))
+        for job_id, text in texts.items()
+    ])
+    storage.append_sync_log({"synced_at": SEEN, "site": "topjobs", "live_on_homepage": 1, "listed": 3, "new_ads": 3,
+                             "active": 3, "expired": 0, "removed": 0, "reactivated": 0, "unconfirmed": 0})
+    write_profile(storage, ["topjobs"])
+    engine = create_engine(f"sqlite:///{tmp_path / 'skillaro.db'}")
+    load(engine, storage, ["topjobs"])
+    metadata.create_all(engine)
+
+    publish_role_profiles(engine, ["topjobs"], now=NOW, levels=True)
+    levels, _ = requirements(engine)
+    assert levels["Java"] == ("INTERMEDIATE", 0.6667)  # 2 of 2 detections agree
+
+    # A 4th ad arrives, stating ADVANCED: the mean moves to 0.7778, still nearest INTERMEDIATE.
+    texts["4"] = ("Requirements:\nStrong knowledge of Java is required for a small friendly team that "
+                 "enjoys working together closely on a wide range of different tasks every single week "
+                 "without facing much trouble.")
+    companies["4"] = "Delta"
+    storage.save_raw(ListingEntry("topjobs", "4", "https://www.topjobs.lk/ad?jc=4", "IT", "SD"),
+                     "<html></html>", SEEN)
+    storage.write_jsonl("topjobs", [
+        clean_ad(JobAd(site="topjobs", job_id=job_id, url=f"https://www.topjobs.lk/ad?jc={job_id}", sectors=["IT"],
+                       job_title="Software Developer", company=companies[job_id], description_text=text,
+                       collected_at=SEEN, last_seen_at=SEEN))
+        for job_id, text in texts.items()
+    ])
+    write_profile(storage, ["topjobs"])  # re-extracts skill mentions for the new ad too
+    load(engine, storage, ["topjobs"])
+
+    a_day_later = NOW.replace(day=NOW.day + 1)  # a different `now`, so "latest" isn't a created_at tie
+    result = publish_role_profiles(engine, ["topjobs"], now=a_day_later, levels=True)
+    assert (result.published, result.archived) == (1, 1)  # a new version, even though the level is the same
+    levels, _ = requirements(engine)
+    assert levels["Java"] == ("INTERMEDIATE", 0.7778)
+
+    again = publish_role_profiles(engine, ["topjobs"], now=NOW.replace(day=NOW.day + 2), levels=True)
+    assert (again.published, again.unchanged) == (0, 1)  # stable once the score itself stops moving
+
+
 def test_years_alone_never_produce_a_published_level(tmp_path):
     """Experience independence, tested at the profile-building level too (Salma's review, 11 Dec 2026): a
     bare year count next to a skill, in ads from two different companies, must not give it a level, even

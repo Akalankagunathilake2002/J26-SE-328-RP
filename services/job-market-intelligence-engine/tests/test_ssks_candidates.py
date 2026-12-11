@@ -21,7 +21,15 @@ from app.database.loader import load
 from app.database.role_profiles import publish_role_profiles
 from app.integrations.ssks import SSKSClient, SSKSMatch
 from app.processing.roles import RoleMatch, base_role, is_vague
-from app.processing.ssks_candidates import acceptable_name, reconcile, role_proposals, skill_proposals, sync
+from app.processing.ssks_candidates import (
+    Proposal,
+    acceptable_name,
+    reconcile,
+    role_proposals,
+    skill_proposals,
+    submit_proposals,
+    sync,
+)
 from app.processing.ssks_candidates import _domains  # noqa: PLC2701 (testing the helper directly)
 from app.processing.skills import AnalysedAd, DemandSkill, Skill, SkillLexicon, write_profile
 from fake_ssks import FakeSSKS
@@ -414,6 +422,44 @@ def test_no_sector_with_a_confirmed_domain_means_no_suggestion():
                             min_ads=2, sector_domains={"IT": "DOM-IT"})
     assert role.domain_ids == ()
     assert "proposed_domain_id" not in role.payload()
+
+
+def _proposal(entity_type, name, domain_ids):
+    return Proposal(entity_type, name, "job_market.company_vacancies:x", "context", ["x"],
+                    SSKSMatch("unmatched"), domain_ids=domain_ids)
+
+
+def test_two_proposals_for_the_same_name_merge_their_domains_not_drop_one(engine):
+    """Salma's review (11 Dec 2026): two company jobs can each propose the same unknown skill (one call to
+    ``submit_proposals``, e.g. the daily sync's batch), each with its own suggested domain. Before this fix,
+    only the first proposal for a name survived at all, so the second one's domain was silently lost."""
+    known = Known.load_from(engine)
+    skill_a = _proposal("SKILL", "Looker Studio", ("DOM-IT",))
+    skill_b = _proposal("SKILL", "Looker Studio", ("DOM-BUS",))
+    sent = submit_proposals(engine, SSKSClient("http://ssks.test/ssks", session=FakeSSKS(), retry_wait=0),
+                            [skill_a, skill_b], known, NOW)
+    assert sent == {"created": 1}  # one candidate, not two
+
+    cands = candidates(engine)
+    assert set(cands) == {("SKILL", "Looker Studio")}
+    assert set(cands[("SKILL", "Looker Studio")].payload["proposed_domain_ids"]) == {"DOM-IT", "DOM-BUS"}
+
+    # A ROLE keeps only the more common of the two: SSKS allows it just one.
+    role_a = _proposal("ROLE", "Growth Hacker", ("DOM-IT",))
+    role_b = _proposal("ROLE", "Growth Hacker", ("DOM-IT",))
+    role_c = _proposal("ROLE", "Growth Hacker", ("DOM-BUS",))
+    submit_proposals(engine, SSKSClient("http://ssks.test/ssks", session=FakeSSKS(), retry_wait=0),
+                     [role_a, role_b, role_c], Known.load_from(engine), NOW)
+    assert candidates(engine)[("ROLE", "Growth Hacker")].payload["proposed_domain_id"] == "DOM-IT"
+
+
+def test_known_blocks_or_an_unacceptable_name_is_skipped_even_as_the_first_duplicate(engine):
+    known = Known.load_from(engine)
+    bad = _proposal("SKILL", "one two three four five six seven eight nine ten eleven twelve thirteen", ("DOM-IT",))
+    good = _proposal("SKILL", "Looker Studio", ("DOM-BUS",))
+    submit_proposals(engine, SSKSClient("http://ssks.test/ssks", session=FakeSSKS(), retry_wait=0),
+                     [bad, good], known, NOW)
+    assert set(candidates(engine)) == {("SKILL", "Looker Studio")}
     env = {"SKILLBRIDGE_SSKS_SUBMIT_CANDIDATES": "false", "SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS": "3"}
     assert (load_settings(env).ssks_submit_candidates, load_settings(env).ssks_candidate_min_ads) == (False, 3)
     with pytest.raises(ValueError, match="SKILLBRIDGE_SSKS_CANDIDATE_MIN_ADS"):
