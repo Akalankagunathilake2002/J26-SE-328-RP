@@ -5,7 +5,9 @@ from app.api.dependencies import (
     require_admin,
 )
 from app.schemas.embeddings import (
+    SkillEmbeddingLifecycleSummaryOut,
     SkillEmbeddingOut,
+    SkillEmbeddingRegenerateOut,
     SkillEmbeddingStatusOut,
     SkillEmbeddingSummaryOut,
     SkillEmbeddingUpsert,
@@ -13,6 +15,43 @@ from app.schemas.embeddings import (
 from app.services.embeddings import EmbeddingService
 
 router = APIRouter(prefix="/embeddings", tags=["embeddings"])
+
+
+@router.get(
+    "/skills/summary",
+    response_model=SkillEmbeddingLifecycleSummaryOut,
+    summary="Get embedding lifecycle summary counts and active model metadata (admin only)",
+)
+async def get_skill_embedding_summary(
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.get_lifecycle_summary()
+
+
+@router.post(
+    "/skills/regenerate-failed",
+    response_model=SkillEmbeddingRegenerateOut,
+    summary="Requeue all FAILED active skill embeddings for worker regeneration (admin only)",
+)
+async def regenerate_failed_skill_embeddings(
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.regenerate_failed_embeddings()
+
+
+@router.post(
+    "/skills/{skill_id}/regenerate",
+    response_model=SkillEmbeddingStatusOut,
+    summary="Requeue a canonical skill for embedding regeneration (admin only)",
+)
+async def regenerate_skill_embedding(
+    skill_id: str,
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.regenerate_skill_embedding(skill_id)
 
 
 @router.get(

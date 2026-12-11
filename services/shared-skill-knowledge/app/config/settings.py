@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     fuzzy_min_length: int = Field(default=4, ge=1)
     fuzzy_ambiguity_margin: float = Field(default=0.05, ge=0.0, le=1.0)
     fuzzy_max_suggestions: int = Field(default=3, ge=1, le=10)
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+    embedding_dimension: int = 384
+    embedding_max_retries: int = Field(default=5, ge=0)
+    embedding_lease_seconds: int = Field(default=120, ge=10)
+    embedding_heartbeat_seconds: int = Field(default=40, ge=5)
+    embedding_batch_size: int = Field(default=32, ge=1, le=256)
+    embedding_poll_interval_seconds: float = Field(default=5.0, ge=0.5)
+    embedding_inference_timeout_seconds: float = Field(default=30.0, ge=1.0)
 
 
 @lru_cache

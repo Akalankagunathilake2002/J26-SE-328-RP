@@ -979,6 +979,23 @@ test("ReadinessAnalysesView & DiscoveryView render refined history, NULL safety,
   );
   assert.match(emptyDiscoveryHtml, /No candidate discovery activity recorded/);
 
+  const partialDiscoveryHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ReadinessDiscoveryView, {
+      initialRuns: [
+        {
+          ...SAMPLE_DISCOVERY,
+          status: "PARTIAL",
+          candidates_submitted_count: 2,
+          failed_submissions_count: 1,
+          error_summary: "Partial submission failures: 2 created, 1 failed (MAX_RETRIES_EXCEEDED)",
+        },
+      ],
+      recentAnalyses: [SAMPLE_ANALYSIS],
+    }),
+  );
+  assert.match(partialDiscoveryHtml, /PARTIAL/);
+  assert.match(partialDiscoveryHtml, /Partial submission failures: 2 created, 1 failed/);
+
   for (const relPath of [
     "components/admin/readiness/ReadinessOverviewView.tsx",
     "components/admin/readiness/ReadinessProfilesView.tsx",

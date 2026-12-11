@@ -330,10 +330,28 @@ SQLITE_DDL_STATEMENTS: list[str] = [
     CREATE TABLE ssks.skill_embeddings (
         skill_id TEXT NOT NULL,
         embedding_model TEXT NOT NULL,
+        model_revision TEXT NOT NULL DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41',
         embedding_dimension INTEGER NOT NULL,
         embedding_text_hash TEXT NOT NULL,
         embedding TEXT NOT NULL,
         generated_at TIMESTAMP NOT NULL,
+        PRIMARY KEY (skill_id, embedding_model)
+    )
+    """,
+    """
+    CREATE TABLE ssks.skill_embedding_status (
+        skill_id TEXT NOT NULL,
+        embedding_model TEXT NOT NULL DEFAULT 'sentence-transformers/all-MiniLM-L6-v2',
+        model_revision TEXT NOT NULL DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41',
+        sync_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (sync_status IN ('PENDING','STALE','READY','FAILED','NOT_REQUIRED')),
+        expected_text_hash TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        next_retry_at TIMESTAMP,
+        locked_until TIMESTAMP,
+        locked_by TEXT,
+        last_error TEXT,
+        requested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        synced_at TIMESTAMP,
         PRIMARY KEY (skill_id, embedding_model)
     )
     """,
@@ -685,11 +703,18 @@ SQLITE_DDL_STATEMENTS: list[str] = [
     CREATE TABLE readiness.candidate_discovery_runs (
         id TEXT PRIMARY KEY,
         analysis_id TEXT NOT NULL REFERENCES analyses(analysis_id) ON DELETE RESTRICT,
-        status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','PROCESSING','COMPLETED','FAILED')),
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','PROCESSING','COMPLETED','PARTIAL','FAILED')),
         embedding_model TEXT NOT NULL,
         similarity_threshold NUMERIC(6,5) NOT NULL CHECK (similarity_threshold >= -1 AND similarity_threshold <= 1),
         max_submissions INTEGER NOT NULL,
         candidates_submitted_count INTEGER NOT NULL DEFAULT 0,
+        skills_requested_count INTEGER NOT NULL DEFAULT 0,
+        skills_missing_embedding_count INTEGER NOT NULL DEFAULT 0,
+        skills_unready_embedding_count INTEGER NOT NULL DEFAULT 0,
+        pairs_evaluated_count INTEGER NOT NULL DEFAULT 0,
+        pairs_above_threshold_count INTEGER NOT NULL DEFAULT 0,
+        already_exists_count INTEGER NOT NULL DEFAULT 0,
+        failed_submissions_count INTEGER NOT NULL DEFAULT 0,
         started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         completed_at TIMESTAMP CHECK (completed_at IS NULL OR completed_at >= started_at),
         error_summary TEXT,
@@ -975,7 +1000,7 @@ SQLITE_DDL_STATEMENTS.extend(
         BEFORE UPDATE ON candidate_discovery_runs
         BEGIN
             SELECT CASE
-                WHEN OLD.status IN ('COMPLETED', 'FAILED') THEN
+                WHEN OLD.status IN ('COMPLETED', 'PARTIAL', 'FAILED') THEN
                     RAISE(ABORT, 'Finalized candidate_discovery_runs record is immutable')
             END;
         END

@@ -45,6 +45,7 @@ const ICON_MAP: Record<AdminIconName, LucideIcon> = {
   knowledgeOverview: Compass,
   domains: Layers,
   skills: Sparkles,
+  embeddings: Activity,
   roles: Briefcase,
   relationships: GitBranch,
   candidateEntities: Boxes,

@@ -545,6 +545,13 @@ export interface CandidateDiscoveryRun {
   max_submissions?: number | null;
   status: string;
   candidates_submitted_count: number;
+  skills_requested_count?: number;
+  skills_missing_embedding_count?: number;
+  skills_unready_embedding_count?: number;
+  pairs_evaluated_count?: number;
+  pairs_above_threshold_count?: number;
+  already_exists_count?: number;
+  failed_submissions_count?: number;
   started_at: string;
   completed_at?: string | null;
   error_summary?: string | null;

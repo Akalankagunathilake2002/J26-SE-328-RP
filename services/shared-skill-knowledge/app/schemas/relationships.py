@@ -92,6 +92,8 @@ class CandidateRelationshipCreate(BaseModel):
     proposed_relationship_type: SkillRelationshipType
     confidence_score: float | None = Field(None, ge=0.0, le=1.0)
     source_id: uuid.UUID | None = None
+    source_component: str | None = Field(default=None, max_length=50)
+    source_reference: str | None = Field(default=None, max_length=255)
     review_note: str | None = None
     evidence_description: str | None = None
     evidence_url: str | None = None
@@ -127,6 +129,8 @@ class CandidateRelationshipOut(BaseModel):
     review_status: CandidateRelationshipReviewStatus
     assessment_outcome: CandidateAssessmentOutcome | None = None
     source_id: uuid.UUID | None = None
+    source_component: str | None = None
+    source_reference: str | None = None
     review_note: str | None = None
     evidence_description: str | None = None
     evidence_url: str | None = None

@@ -293,10 +293,21 @@ SQLITE_DDL_STATEMENTS = [
     CREATE TABLE ssks.skill_embeddings (
         skill_id TEXT NOT NULL,
         embedding_model TEXT NOT NULL,
+        model_revision TEXT NOT NULL DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41',
         embedding_dimension INTEGER NOT NULL,
         embedding_text_hash TEXT NOT NULL,
         embedding TEXT NOT NULL,
         generated_at TIMESTAMP NOT NULL,
+        PRIMARY KEY (skill_id, embedding_model)
+    )
+    """,
+    """
+    CREATE TABLE ssks.skill_embedding_status (
+        skill_id TEXT NOT NULL,
+        embedding_model TEXT NOT NULL,
+        model_revision TEXT NOT NULL DEFAULT '1110a243fdf4706b3f48f1d95db1a4f5529b4d41',
+        sync_status TEXT NOT NULL DEFAULT 'PENDING',
+        expected_text_hash TEXT,
         PRIMARY KEY (skill_id, embedding_model)
     )
     """,
@@ -1400,8 +1411,17 @@ def test_ssks_active_verified_filtering_and_relationship_direction():
                     text(
                         """
                         INSERT INTO ssks.skill_embeddings VALUES
-                        ('SK-REACT', 'minilm', 384, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '[0.1, 0.2]', '2026-12-05T09:00:00Z'),
-                        ('SK-OLD', 'minilm', 384, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '[0.3, 0.4]', '2026-12-05T09:00:00Z')
+                        ('SK-REACT', 'minilm', 'rev1', 384, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '[0.1, 0.2]', '2026-12-05T09:00:00Z'),
+                        ('SK-OLD', 'minilm', 'rev1', 384, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '[0.3, 0.4]', '2026-12-05T09:00:00Z')
+                        """
+                    )
+                )
+                await seed_sess.execute(
+                    text(
+                        """
+                        INSERT INTO ssks.skill_embedding_status VALUES
+                        ('SK-REACT', 'minilm', 'rev1', 'READY', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+                        ('SK-OLD', 'minilm', 'rev1', 'NOT_REQUIRED', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
                         """
                     )
                 )

@@ -22,6 +22,7 @@ from app.db.base import Base  # noqa: E402
 
 MIGRATION_001_PATH = SERVICE_ROOT / "migrations" / "001_v1_2_readiness_schema.sql"
 MIGRATION_004_PATH = SERVICE_ROOT / "migrations" / "004_v1_2_preserve_nullable_requirement_flags.sql"
+MIGRATION_006_PATH = SERVICE_ROOT / "migrations" / "006_v1_2_discovery_telemetry_and_partial_status.sql"
 
 EXPECTED_18_TABLES = {
     "readiness.user_skill_profiles",
@@ -150,6 +151,24 @@ def _parse_migration_001() -> dict[str, dict]:
             tname, cname = dmatch.group(1), dmatch.group(2)
             if tname in tables and cname in tables[tname]["columns"]:
                 tables[tname]["columns"][cname]["drop_not_null"] = True
+
+    # Apply cumulative ADD COLUMN / CONSTRAINT overrides from forward migration 006
+    if MIGRATION_006_PATH.exists():
+        sql_006 = re.sub(r"--[^\n]*", "", MIGRATION_006_PATH.read_text(encoding="utf-8"))
+        for stmt_match in re.finditer(r"ALTER\s+TABLE\s+(readiness\.\w+)\s+(.*?);", sql_006, re.DOTALL | re.IGNORECASE):
+            tname = stmt_match.group(1)
+            if tname not in tables:
+                continue
+            clauses = stmt_match.group(2)
+            for col_match in re.finditer(r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+([^,]+)", clauses, re.IGNORECASE):
+                cname = col_match.group(1)
+                cdef = _normalize_sql_ws(f"{cname} {col_match.group(2)}")
+                tables[tname]["columns"][cname] = {"raw": cdef}
+            for drop_match in re.finditer(r"DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+(\w+)", clauses, re.IGNORECASE):
+                tables[tname]["constraints"].pop(drop_match.group(1), None)
+            for add_con in re.finditer(r"ADD\s+CONSTRAINT\s+(\w+)\s+(CHECK\s*\(.*?\))(?:\s*,|\s*$)", clauses, re.DOTALL | re.IGNORECASE):
+                con_name = add_con.group(1)
+                tables[tname]["constraints"][con_name] = _normalize_sql_ws(f"CONSTRAINT {con_name} {add_con.group(2)}")
 
     return tables
 

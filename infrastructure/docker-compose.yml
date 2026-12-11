@@ -26,7 +26,9 @@ services:
       APP_URL: ${APP_URL:-http://localhost:3000}
 
   shared-skill-knowledge:
-    build: ../services/shared-skill-knowledge
+    build:
+      context: ../services/shared-skill-knowledge
+      target: api
     environment:
       DATABASE_URL: postgresql+asyncpg://ssks_svc:${NEON_SSKS_PASSWORD:?Set NEON_SSKS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
       DB_SCHEMA: ssks
@@ -36,6 +38,17 @@ services:
       AUTH_URL: http://auth-service:8006/auth
       # Shared credential (>=32 chars) for internal callers (C01/C02) via X-Internal-Service-Key.
       INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+
+  ssks-embedding-worker:
+    build:
+      context: ../services/shared-skill-knowledge
+      target: worker
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ssks_svc:${NEON_SSKS_PASSWORD:?Set NEON_SSKS_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
+      DB_SCHEMA: ssks
 
   job-market-intelligence-engine:
     build:
