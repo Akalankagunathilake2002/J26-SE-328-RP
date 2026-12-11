@@ -329,6 +329,8 @@ class CandidateEntityOut(BaseModel):
     assigned_domain_ids: list[str] = Field(default_factory=list)
     created_alias_ids: list[uuid.UUID] = Field(default_factory=list)
     review_note: str | None = None
+    is_quarantined: bool = False
+    quarantine_reason: str | None = None
     submission_count: int = 1
     submitted_by: uuid.UUID | None = None
     created_at: datetime
@@ -426,3 +428,7 @@ class CandidateMergeAsAliasResponse(BaseModel):
     normalized_alias: str
     verification_status: AliasVerificationStatus
     retired_entity_id: str | None = None
+
+
+class CandidateQuarantineRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]

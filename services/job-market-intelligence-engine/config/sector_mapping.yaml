@@ -9,14 +9,13 @@ sectors: [IT, HR, Management, Agriculture]
 # is its role's domain in SSKS; this is only the fallback, for roles SSKS doesn't know yet (candidates) and
 # company jobs without an SSKS role. A company's "Other" sector has no domain.
 #
-# Only sectors Salma has confirmed are listed (checked with her, 9 Dec 2026). SSKS's domains table does
-# have a DOM-AGR row ("Agriculture"), but with 0 roles under it (1 skill only, 9 Dec 2026), so it isn't
-# really representing any of SSKS's own role content yet; Agriculture gets no fallback domain here until
-# she says it does. Tell her if a sector other than IT, HR or Management ever needs a confirmed domain.
+# Confirmed SSKS canonical domain suggestion fallbacks (explicitly distinct from C01 industry sectors).
+# DOM-AGR was approved by owner Decision 1 as an active canonical SSKS domain for agricultural occupations/skills.
 ssks_domains:
   IT: DOM-IT
   HR: DOM-HR
   Management: DOM-BUS
+  Agriculture: DOM-AGR
 
 sites:
   topjobs:

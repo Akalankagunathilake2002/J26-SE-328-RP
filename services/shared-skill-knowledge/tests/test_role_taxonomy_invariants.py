@@ -23,7 +23,6 @@ async def _seed_roles_from_csv() -> None:
     domains = _load_csv("domains.csv")
     sources = _load_csv("knowledge_sources.csv")
     roles = _load_csv("roles.csv")
-    role_domains = _load_csv("role_domains.csv")
     role_aliases = _load_csv("role_aliases.csv")
 
     source_uuid_by_code = {
@@ -54,14 +53,13 @@ async def _seed_roles_from_csv() -> None:
                     source_version=s["source_version"],
                 )
             )
-        role_domain_by_role = {rd["role_id"]: rd["domain_id"] for rd in role_domains}
         for r in roles:
             session.add(
                 Role(
                     role_id=r["role_id"],
                     preferred_name=r["preferred_name"],
                     description=r["description"],
-                    domain_id=role_domain_by_role.get(r["role_id"]),
+                    domain_id=r["domain_id"] or None,
                     status=r["status"],
                 )
             )
@@ -110,22 +108,22 @@ async def test_remediated_role_aliases_and_domain_coverage(client, user_headers,
         ("Cybersecurity Engineer", "RL-000048"),
         ("Test Automation Engineer", "RL-000044"),
         ("Automation Tester", "RL-000044"),
-        ("Quality Assurance Automation Engineer (QA Automation Engineer)", "RL-000044"),
+        ("Quality Assurance Automation Engineer", "RL-000044"),
         ("Extract Transform Load Developer", "RL-000005"),
         ("Application Integration Engineer", "RL-000075"),
         ("Mobile Device Developer", "RL-000040"),
-        ("HRIS Analyst (Human Resources Information System Analyst)", "RL-000082"),
-        ("DevOps Engineer (Development Operations Engineer)", "RL-000039"),
-        ("DevOps Developer (Development and Operations Developer)", "RL-000039"),
-        ("AI Engineer (Artificial Intelligence Engineer)", "RL-000047"),
-        ("Artificial Intelligence Specialist (AI Specialist)", "RL-000047"),
-        ("AI Specialist (Artificial Intelligence Specialist)", "RL-000047"),
-        ("NLP Engineer (Natural Language Processing Engineer)", "RL-000047"),
-        ("Software Quality Engineer (SQE)", "RL-000031"),
-        ("User Interface and User Experience Designer (UI/UX Designer)", "RL-000045"),
-        ("HR Business Partner (Human Resources Business Partner)", "RL-000051"),
-        ("HR Generalist (Human Resources Generalist)", "RL-000052"),
-        ("UI Developer (User Interface Developer)", "RL-000037"),
+        ("Human Resources Information System Analyst", "RL-000082"),
+        ("Development Operations Engineer", "RL-000039"),
+        ("Development and Operations Developer", "RL-000039"),
+        ("Artificial Intelligence Engineer", "RL-000047"),
+        ("Artificial Intelligence Specialist", "RL-000047"),
+        ("AI Specialist", "RL-000047"),
+        ("Natural Language Processing Engineer", "RL-000047"),
+        ("Software Quality Engineer", "RL-000031"),
+        ("User Interface and User Experience Designer", "RL-000045"),
+        ("Human Resources Business Partner", "RL-000051"),
+        ("Human Resources Generalist", "RL-000052"),
+        ("UI Developer", "RL-000037"),
     ]
     res_reassigned = await client.post(
         "/ssks/normalize/roles",

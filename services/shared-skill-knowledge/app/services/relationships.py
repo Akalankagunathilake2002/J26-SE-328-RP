@@ -1,3 +1,4 @@
+from collections import defaultdict, deque
 from typing import Sequence
 import uuid
 from fastapi import HTTPException
@@ -19,6 +20,7 @@ from app.repositories.relationships import (
 from app.repositories.sources import KnowledgeSourceRepository
 from app.schemas.relationships import (
     SkillRelationshipCreate,
+    SkillRelationshipOut,
     SkillRelationshipUpdate,
     CandidateRelationshipCreate,
     CandidateRelationshipReview,
@@ -34,6 +36,79 @@ _ALLOWED_REL_TYPES = frozenset(
         "RELATED_TO",
     }
 )
+_ACYCLIC_HIERARCHY_GROUPS: dict[str, tuple[str, ...]] = {
+    "PART_OF": ("PART_OF",),
+    "PREREQUISITE_OF": ("PREREQUISITE_OF",),
+    "BROADER_THAN": ("BROADER_THAN", "NARROWER_THAN"),
+    "NARROWER_THAN": ("BROADER_THAN", "NARROWER_THAN"),
+}
+_INVERSE_REL_MAP: dict[str, str] = {
+    "BROADER_THAN": "NARROWER_THAN",
+    "NARROWER_THAN": "BROADER_THAN",
+    "EQUIVALENT_TO": "EQUIVALENT_TO",
+    "RELATED_TO": "RELATED_TO",
+}
+
+
+def _orient_hierarchy_edge(src: str, dst: str, rel_type: str) -> tuple[str, str]:
+    """Normalize inverse hierarchical edges so BROADER_THAN/NARROWER_THAN share one DAG direction."""
+    if rel_type == "NARROWER_THAN":
+        return dst, src
+    return src, dst
+
+
+async def _ensure_active_endpoints(skill_repo: SkillRepository, source_id: str, target_id: str) -> None:
+    src_skill = await skill_repo.get_by_id(source_id)
+    if not src_skill:
+        raise HTTPException(status_code=404, detail=f"Source skill '{source_id}' not found")
+    if src_skill.status != "ACTIVE":
+        raise HTTPException(
+            status_code=422,
+            detail=f"Source skill '{source_id}' must be ACTIVE (current status: {src_skill.status})",
+        )
+    tgt_skill = await skill_repo.get_by_id(target_id)
+    if not tgt_skill:
+        raise HTTPException(status_code=404, detail=f"Target skill '{target_id}' not found")
+    if tgt_skill.status != "ACTIVE":
+        raise HTTPException(
+            status_code=422,
+            detail=f"Target skill '{target_id}' must be ACTIVE (current status: {target_id} status={tgt_skill.status})",
+        )
+
+
+async def _ensure_no_hierarchy_cycle(
+    rel_repo: SkillRelationshipRepository,
+    source_skill_id: str,
+    target_skill_id: str,
+    relationship_type: str,
+) -> None:
+    group_types = _ACYCLIC_HIERARCHY_GROUPS.get(relationship_type)
+    if not group_types:
+        return
+    u_new, v_new = _orient_hierarchy_edge(source_skill_id, target_skill_id, relationship_type)
+    edges = await rel_repo.list_edges_by_types(group_types)
+    adj: dict[str, list[str]] = defaultdict(list)
+    for src, dst, rtype in edges:
+        u, v = _orient_hierarchy_edge(src, dst, rtype)
+        adj[u].append(v)
+
+    # Check if adding u_new -> v_new closes a directed cycle (path v_new ->* u_new).
+    visited: set[str] = {v_new}
+    queue: deque[str] = deque([v_new])
+    while queue:
+        curr = queue.popleft()
+        if curr == u_new:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Adding {source_skill_id} {relationship_type} {target_skill_id} "
+                    "would introduce a cycle in the skill hierarchy"
+                ),
+            )
+        for nxt in adj.get(curr, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
 
 
 class RelationshipService:
@@ -58,7 +133,8 @@ class RelationshipService:
         relationship_type: str | None = None,
         verification_status: str | None = None,
         search: str | None = None,
-    ) -> Sequence[SkillRelationship]:
+        include_inverses: bool = False,
+    ) -> Sequence[SkillRelationship] | list[SkillRelationshipOut]:
         effective_status = verification_status
         if caller_role not in (ROLE_HR, ROLE_ADMIN):
             if verification_status and verification_status != "VERIFIED":
@@ -68,15 +144,61 @@ class RelationshipService:
                 )
             effective_status = "VERIFIED"
 
-        return await self.rel_repo.get_all(
-            limit=limit,
-            offset=offset,
-            source_skill_id=source_skill_id,
-            target_skill_id=target_skill_id,
-            relationship_type=relationship_type,
+        if not include_inverses:
+            return await self.rel_repo.get_all(
+                limit=limit,
+                offset=offset,
+                source_skill_id=source_skill_id,
+                target_skill_id=target_skill_id,
+                relationship_type=relationship_type,
+                verification_status=effective_status,
+                search=search,
+            )
+
+        # Query stored authoritative edges cleanly and project derived inverses in memory.
+        stored_all = await self.rel_repo.get_all(
+            limit=5000,
+            offset=0,
             verification_status=effective_status,
             search=search,
         )
+        projected: list[SkillRelationshipOut] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+        for rel in stored_all:
+            base = SkillRelationshipOut.model_validate(rel)
+            seen_keys.add((base.source_skill_id, base.target_skill_id, base.relationship_type))
+            projected.append(base)
+            inv_type = _INVERSE_REL_MAP.get(base.relationship_type)
+            if inv_type:
+                inv_key = (base.target_skill_id, base.source_skill_id, inv_type)
+                if inv_key not in seen_keys:
+                    seen_keys.add(inv_key)
+                    projected.append(
+                        SkillRelationshipOut(
+                            relationship_id=base.relationship_id,
+                            source_skill_id=base.target_skill_id,
+                            target_skill_id=base.source_skill_id,
+                            relationship_type=inv_type,  # type: ignore[arg-type]
+                            verification_status=base.verification_status,
+                            source_id=base.source_id,
+                            evidence_note=base.evidence_note,
+                            evidence_description=base.evidence_description,
+                            evidence_url=base.evidence_url,
+                            reviewed_by=base.reviewed_by,
+                            created_at=base.created_at,
+                            updated_at=base.updated_at,
+                            is_derived_inverse=True,
+                        )
+                    )
+
+        filtered = [
+            item
+            for item in projected
+            if (source_skill_id is None or item.source_skill_id == source_skill_id)
+            and (target_skill_id is None or item.target_skill_id == target_skill_id)
+            and (relationship_type is None or item.relationship_type == relationship_type)
+        ]
+        return filtered[offset : offset + limit]
 
     async def get_relationship(
         self, relationship_id: uuid.UUID, *, caller_role: str | None = None
@@ -97,14 +219,19 @@ class RelationshipService:
         if data.source_skill_id == data.target_skill_id:
             raise HTTPException(status_code=422, detail="Source and target skills must be different")
 
-        if not await self.skill_repo.get_by_id(data.source_skill_id):
-            raise HTTPException(status_code=404, detail=f"Source skill '{data.source_skill_id}' not found")
-
-        if not await self.skill_repo.get_by_id(data.target_skill_id):
-            raise HTTPException(status_code=404, detail=f"Target skill '{data.target_skill_id}' not found")
+        await _ensure_active_endpoints(self.skill_repo, data.source_skill_id, data.target_skill_id)
 
         if data.source_id is not None and not await self.source_repo.get_by_id(data.source_id):
             raise HTTPException(status_code=404, detail=f"Knowledge source '{data.source_id}' not found")
+
+        if data.verification_status == "VERIFIED" and not (
+            (data.evidence_note and data.evidence_note.strip())
+            or (data.evidence_description and data.evidence_description.strip())
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Evidence (evidence_note or evidence_description) is required when creating a VERIFIED relationship",
+            )
 
         existing = await self.rel_repo.find_existing(
             data.source_skill_id, data.target_skill_id, data.relationship_type
@@ -114,6 +241,22 @@ class RelationshipService:
                 status_code=409,
                 detail="A relationship with this source, target, and type already exists",
             )
+
+        inverse_dup = await self.rel_repo.find_symmetric_or_inverse_conflict(
+            data.source_skill_id, data.target_skill_id, data.relationship_type
+        )
+        if inverse_dup:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"An equivalent or inverse authoritative relationship already exists "
+                    f"({inverse_dup.source_skill_id} {inverse_dup.relationship_type} {inverse_dup.target_skill_id})"
+                ),
+            )
+
+        await _ensure_no_hierarchy_cycle(
+            self.rel_repo, data.source_skill_id, data.target_skill_id, data.relationship_type
+        )
 
         if data.relationship_id and await self.rel_repo.get_by_id(data.relationship_id):
             raise HTTPException(
@@ -138,6 +281,17 @@ class RelationshipService:
         if data.source_id is not None and not await self.source_repo.get_by_id(data.source_id):
             raise HTTPException(status_code=404, detail=f"Knowledge source '{data.source_id}' not found")
 
+        effective_status = data.verification_status if data.verification_status is not None else rel.verification_status
+        effective_note = data.evidence_note if data.evidence_note is not None else rel.evidence_note
+        effective_desc = data.evidence_description if data.evidence_description is not None else rel.evidence_description
+        if effective_status == "VERIFIED" and not (
+            (effective_note and effective_note.strip()) or (effective_desc and effective_desc.strip())
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Evidence (evidence_note or evidence_description) is required when marking a relationship VERIFIED",
+            )
+
         if data.relationship_type is not None and data.relationship_type != rel.relationship_type:
             existing = await self.rel_repo.find_existing(
                 rel.source_skill_id, rel.target_skill_id, data.relationship_type
@@ -147,6 +301,20 @@ class RelationshipService:
                     status_code=409,
                     detail="A relationship with this source, target, and type already exists",
                 )
+            inverse_dup = await self.rel_repo.find_symmetric_or_inverse_conflict(
+                rel.source_skill_id,
+                rel.target_skill_id,
+                data.relationship_type,
+                exclude_relationship_id=rel.relationship_id,
+            )
+            if inverse_dup:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An equivalent or inverse authoritative relationship already exists",
+                )
+            await _ensure_no_hierarchy_cycle(
+                self.rel_repo, rel.source_skill_id, rel.target_skill_id, data.relationship_type
+            )
 
         try:
             return await self.rel_repo.update(rel, data, reviewed_by=reviewer_id)
@@ -201,11 +369,7 @@ class CandidateRelationshipService:
         if data.source_skill_id == data.target_skill_id:
             raise HTTPException(status_code=422, detail="Source and target skills must be different")
 
-        if not await self.skill_repo.get_by_id(data.source_skill_id):
-            raise HTTPException(status_code=404, detail=f"Source skill '{data.source_skill_id}' not found")
-
-        if not await self.skill_repo.get_by_id(data.target_skill_id):
-            raise HTTPException(status_code=404, detail=f"Target skill '{data.target_skill_id}' not found")
+        await _ensure_active_endpoints(self.skill_repo, data.source_skill_id, data.target_skill_id)
 
         if data.source_id is not None and not await self.source_repo.get_by_id(data.source_id):
             raise HTTPException(status_code=404, detail=f"Knowledge source '{data.source_id}' not found")
@@ -219,6 +383,15 @@ class CandidateRelationshipService:
                 detail="A canonical relationship of this type between these skills already exists",
             )
 
+        inverse_canonical = await self.rel_repo.find_symmetric_or_inverse_conflict(
+            data.source_skill_id, data.target_skill_id, data.proposed_relationship_type
+        )
+        if inverse_canonical:
+            raise HTTPException(
+                status_code=409,
+                detail="An equivalent or inverse canonical relationship between these skills already exists",
+            )
+
         existing_pending = await self.candidate_repo.get_pending_duplicate(
             data.source_skill_id, data.target_skill_id, data.proposed_relationship_type
         )
@@ -226,6 +399,15 @@ class CandidateRelationshipService:
             raise HTTPException(
                 status_code=409,
                 detail=f"A pending candidate relationship already exists for this pair and relationship type (ID: {existing_pending.candidate_relationship_id})",
+            )
+
+        inverse_pending = await self.candidate_repo.get_pending_symmetric_or_inverse(
+            data.source_skill_id, data.target_skill_id, data.proposed_relationship_type
+        )
+        if inverse_pending:
+            raise HTTPException(
+                status_code=409,
+                detail=f"A pending symmetric or inverse candidate relationship already exists (ID: {inverse_pending.candidate_relationship_id})",
             )
 
         try:
@@ -248,11 +430,27 @@ class CandidateRelationshipService:
             )
 
         norm_action = review_data.action.upper()
+        if norm_action in ("ASSESS", "ASSESSED"):
+            if review_data.assessment_outcome not in ("NO_RELATION", "INSUFFICIENT_EVIDENCE"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="ASSESS action requires assessment_outcome of 'NO_RELATION' or 'INSUFFICIENT_EVIDENCE'; use APPROVE for positive relationships",
+                )
+            return await self.candidate_repo.assess(
+                candidate,
+                assessment_outcome=review_data.assessment_outcome,
+                review_note=review_data.review_note,
+                evidence_description=review_data.evidence_description,
+                evidence_url=review_data.evidence_url,
+                reviewed_by=reviewer_id,
+            )
+
         if norm_action in ("REJECT", "REJECTED"):
             return await self.candidate_repo.reject(
                 candidate,
                 review_note=review_data.review_note,
                 reviewed_by=reviewer_id,
+                assessment_outcome=review_data.assessment_outcome,
             )
 
         if norm_action in ("APPROVE", "APPROVED"):
@@ -269,11 +467,28 @@ class CandidateRelationshipService:
                     detail=f"Invalid relationship type '{effective_rel_type}'. Allowed types: {', '.join(sorted(_ALLOWED_REL_TYPES))}",
                 )
 
-            if not await self.skill_repo.get_by_id(effective_source_id):
-                raise HTTPException(status_code=404, detail=f"Source skill '{effective_source_id}' not found")
+            await _ensure_active_endpoints(self.skill_repo, effective_source_id, effective_target_id)
 
-            if not await self.skill_repo.get_by_id(effective_target_id):
-                raise HTTPException(status_code=404, detail=f"Target skill '{effective_target_id}' not found")
+            effective_evidence_desc = (
+                review_data.evidence_description
+                if review_data.evidence_description is not None
+                else candidate.evidence_description
+            )
+            effective_evidence_url = (
+                review_data.evidence_url
+                if review_data.evidence_url is not None
+                else candidate.evidence_url
+            )
+            effective_note = (
+                effective_evidence_desc
+                or review_data.review_note
+                or candidate.review_note
+            )
+            if not effective_note or not str(effective_note).strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Evidence (evidence_description or review_note) is required when approving a canonical relationship",
+                )
 
             existing_canonical = await self.rel_repo.find_existing(
                 effective_source_id,
@@ -286,15 +501,19 @@ class CandidateRelationshipService:
                     detail="A canonical relationship of this type between these skills already exists",
                 )
 
-            effective_evidence_desc = (
-                review_data.evidence_description
-                if review_data.evidence_description is not None
-                else candidate.evidence_description
+            inverse_canonical = await self.rel_repo.find_symmetric_or_inverse_conflict(
+                effective_source_id,
+                effective_target_id,
+                effective_rel_type,
             )
-            effective_evidence_url = (
-                review_data.evidence_url
-                if review_data.evidence_url is not None
-                else candidate.evidence_url
+            if inverse_canonical:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An equivalent or inverse canonical relationship between these skills already exists",
+                )
+
+            await _ensure_no_hierarchy_cycle(
+                self.rel_repo, effective_source_id, effective_target_id, effective_rel_type
             )
 
             try:
@@ -318,7 +537,7 @@ class CandidateRelationshipService:
 
         raise HTTPException(
             status_code=422,
-            detail=f"Invalid review action '{review_data.action}'. Allowed actions: 'APPROVE', 'REJECT'",
+            detail=f"Invalid review action '{review_data.action}'. Allowed actions: 'APPROVE', 'REJECT', 'ASSESS'",
         )
 
 
@@ -341,17 +560,30 @@ class DomainAssociationService:
         return await self.assoc_repo.get_skill_domains(skill_id)
 
     async def associate_skill_domain(self, skill_id: str, domain_id: str) -> SkillDomain:
-        if not await self.skill_repo.get_by_id(skill_id):
+        skill = await self.skill_repo.get_by_id(skill_id)
+        if not skill:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
-        if not await self.domain_repo.get_by_id(domain_id):
+        if skill.status == "RETIRED":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Cannot associate domains with retired skill '{skill_id}'",
+            )
+        domain = await self.domain_repo.get_by_id(domain_id)
+        if not domain:
             raise HTTPException(status_code=404, detail=f"Domain '{domain_id}' not found")
+        if domain.status != "ACTIVE":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Domain '{domain_id}' is not ACTIVE (status: {domain.status})",
+            )
         try:
             return await self.assoc_repo.add_skill_domain(skill_id, domain_id)
         except ConflictError:
             raise HTTPException(status_code=409, detail="Skill-domain association conflict")
 
     async def remove_skill_domain(self, skill_id: str, domain_id: str) -> None:
-        if not await self.skill_repo.get_by_id(skill_id):
+        skill = await self.skill_repo.get_by_id(skill_id)
+        if not skill:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
         assoc = await self.assoc_repo.get_skill_domain(skill_id, domain_id)
         if not assoc:
@@ -359,4 +591,12 @@ class DomainAssociationService:
                 status_code=404,
                 detail=f"Association between skill '{skill_id}' and domain '{domain_id}' not found",
             )
+        if skill.status == "ACTIVE":
+            domain = await self.domain_repo.get_by_id(domain_id)
+            if domain and domain.status == "ACTIVE":
+                if await self.skill_repo.count_domains(skill_id, active_only=True) <= 1:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Cannot remove the last active domain from active skill '{skill_id}'",
+                    )
         await self.assoc_repo.delete_skill_domain(assoc)

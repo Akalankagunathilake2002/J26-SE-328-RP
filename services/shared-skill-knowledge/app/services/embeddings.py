@@ -1,7 +1,7 @@
 from typing import Sequence
 from fastapi import HTTPException
 
-from app.models.embeddings import SkillEmbedding
+from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
 from app.repositories.base import ConflictError
 from app.repositories.core import SkillRepository
 from app.repositories.embeddings import SkillEmbeddingRepository
@@ -25,6 +25,20 @@ class EmbeddingService:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
         return await self.embedding_repo.get_all(
             limit=limit, offset=offset, skill_id=skill_id, embedding_model=embedding_model
+        )
+
+    async def list_sync_statuses(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        sync_status: str | None = None,
+        skill_id: str | None = None,
+    ) -> Sequence[SkillEmbeddingStatus]:
+        if skill_id is not None and not await self.skill_repo.get_by_id(skill_id):
+            raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
+        return await self.embedding_repo.list_sync_statuses(
+            limit=limit, offset=offset, sync_status=sync_status, skill_id=skill_id
         )
 
     async def get_skill_embeddings(

@@ -15,13 +15,60 @@ from scripts.migration.common import ColumnContract, EXPECTED_NEON_V2_SCHEMA, TA
 
 
 def test_orm_models_match_neon_v2_schema_contract():
-    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql (post-006)."""
+    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql (post-006 & post-007)."""
     expected_schema = {
         k: v for k, v in EXPECTED_NEON_V2_SCHEMA.items() if k != "role_domains"
     }
     roles_cols = list(expected_schema["roles"])
     roles_cols.insert(3, ColumnContract("domain_id", "varchar", 50, True))
     expected_schema["roles"] = roles_cols
+
+    cand_cols = list(expected_schema["candidate_entities"]) + [
+        ColumnContract("is_quarantined", "bool", None, False),
+        ColumnContract("quarantine_reason", "text", None, True),
+    ]
+    expected_schema["candidate_entities"] = cand_cols
+
+    cand_rel_cols = [
+        ColumnContract("reviewed_by", "uuid", None, True) if c.name == "reviewed_by" else c
+        for c in expected_schema["candidate_skill_relationships"]
+    ]
+    rev_idx = next(i for i, c in enumerate(cand_rel_cols) if c.name == "review_status") + 1
+    cand_rel_cols.insert(rev_idx, ColumnContract("assessment_outcome", "varchar", 50, True))
+    expected_schema["candidate_skill_relationships"] = cand_rel_cols
+
+    expected_schema["role_merge_mappings"] = [
+        ColumnContract("mapping_id", "uuid", None, False),
+        ColumnContract("retired_role_id", "varchar", 50, False),
+        ColumnContract("surviving_role_id", "varchar", 50, False),
+        ColumnContract("merge_reason", "text", None, True),
+        ColumnContract("merged_by", "uuid", None, True),
+        ColumnContract("merged_at", "timestamptz", None, False),
+    ]
+    expected_schema["skill_merge_mappings"] = [
+        ColumnContract("mapping_id", "uuid", None, False),
+        ColumnContract("retired_skill_id", "varchar", 50, False),
+        ColumnContract("surviving_skill_id", "varchar", 50, False),
+        ColumnContract("merge_reason", "text", None, True),
+        ColumnContract("merged_by", "uuid", None, True),
+        ColumnContract("merged_at", "timestamptz", None, False),
+    ]
+    expected_schema["skill_embedding_status"] = [
+        ColumnContract("skill_id", "varchar", 50, False),
+        ColumnContract("embedding_model", "varchar", 150, False),
+        ColumnContract("sync_status", "varchar", 30, False),
+        ColumnContract("expected_text_hash", "bpchar", 64, True),
+        ColumnContract("last_error", "text", None, True),
+        ColumnContract("requested_at", "timestamptz", None, False),
+        ColumnContract("synced_at", "timestamptz", None, True),
+    ]
+
+    expected_pks = {
+        **TABLE_PRIMARY_KEYS,
+        "role_merge_mappings": ("mapping_id",),
+        "skill_merge_mappings": ("mapping_id",),
+        "skill_embedding_status": ("skill_id",),
+    }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())
 
@@ -38,7 +85,7 @@ def test_orm_models_match_neon_v2_schema_contract():
                 assert isinstance(col.type, sa.Uuid), f"Expected UUID column for {table_name}.{spec.name}"
 
         actual_pk = tuple(col.name for col in table.primary_key.columns)
-        assert actual_pk == TABLE_PRIMARY_KEYS[table_name], f"PK mismatch on {table_name}"
+        assert actual_pk == expected_pks[table_name], f"PK mismatch on {table_name}"
 
 
 def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():

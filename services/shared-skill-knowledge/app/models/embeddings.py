@@ -72,3 +72,35 @@ class SkillEmbedding(Base):
         CheckConstraint("embedding_dimension = 384", name="chk_skill_embedding_dimension"),
         Index("idx_skill_embeddings_model", "embedding_model"),
     )
+
+
+class SkillEmbeddingStatus(Base):
+    """Synchronous tracker ensuring missing or stale skill embeddings are never silent."""
+
+    __tablename__ = "skill_embedding_status"
+
+    skill_id: Mapped[str] = mapped_column(
+        String(50), ForeignKey("skills.skill_id", ondelete="CASCADE"), primary_key=True
+    )
+    embedding_model: Mapped[str] = mapped_column(
+        String(150),
+        default="sentence-transformers/all-MiniLM-L6-v2",
+        server_default=text("'sentence-transformers/all-MiniLM-L6-v2'"),
+    )
+    sync_status: Mapped[str] = mapped_column(
+        String(30), default="PENDING", server_default=text("'PENDING'")
+    )
+    expected_text_hash: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), default=lambda: datetime.now(timezone.utc)
+    )
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "sync_status IN ('PENDING', 'STALE', 'READY', 'NOT_REQUIRED')",
+            name="chk_skill_embedding_sync_status",
+        ),
+        Index("idx_skill_embedding_status_sync_status", "sync_status"),
+    )

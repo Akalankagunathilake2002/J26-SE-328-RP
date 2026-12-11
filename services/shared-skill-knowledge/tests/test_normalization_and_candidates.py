@@ -2,12 +2,21 @@ import uuid
 import pytest
 
 from app.models.aliases import RoleAlias, SkillAlias
-from app.models.core import Role, Skill
+from app.models.core import Domain, Role, Skill
 from tests.conftest import ADMIN_UUID, TestingSessionLocal
 
 
 async def seed_normalization_data():
     async with TestingSessionLocal() as session:
+        session.add(
+            Domain(
+                domain_id="DOM-IT",
+                name="Information Technology",
+                code="IT",
+                description="Software and IT skills",
+                status="ACTIVE",
+            )
+        )
         skill1 = Skill(
             skill_id="SK-000001",
             preferred_name="Python",
@@ -382,7 +391,7 @@ async def test_candidate_approval_workflow(client, hr_headers, admin_headers, us
     approve_res = await client.patch(
         f"/ssks/candidates/entities/{cand_id}/review",
         headers=admin_headers,
-        json={"action": "APPROVE", "review_note": "Approved by admin reviewer"},
+        json={"action": "APPROVE", "domain_ids": ["DOM-IT"], "review_note": "Approved by admin reviewer"},
     )
     assert approve_res.status_code == 200
     cand_data = approve_res.json()

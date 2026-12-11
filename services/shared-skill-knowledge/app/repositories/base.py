@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,9 +39,28 @@ async def delete_and_commit(session: AsyncSession, obj) -> None:
 
 
 async def generate_prefixed_sequence_id(
-    session: AsyncSession, column, prefix: str, offset: int = 0
+    session: AsyncSession,
+    column,
+    prefix: str,
+    offset: int = 0,
+    *,
+    sequence_name: str | None = None,
 ) -> str:
-    """Compute the next zero-padded canonical ID (e.g. SK-000001, RL-000001)."""
+    """Allocate the next zero-padded canonical ID using PostgreSQL sequences when available."""
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql" and sequence_name and offset == 0:
+        seq_exists = (
+            await session.execute(
+                text("SELECT to_regclass(:seq_name) IS NOT NULL"),
+                {"seq_name": sequence_name},
+            )
+        ).scalar()
+        if seq_exists:
+            next_val = int(
+                (await session.execute(text("SELECT nextval(:seq_name)"), {"seq_name": sequence_name})).scalar_one()
+            )
+            return f"{prefix}{next_val:06d}"
+
     stmt = select(column).where(column.like(f"{prefix}%"))
     result = await session.execute(stmt)
     max_num = 0

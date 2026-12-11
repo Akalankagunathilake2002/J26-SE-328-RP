@@ -293,6 +293,7 @@ async def test_phase3_approve_new_submitted_name_alias_opt_in_vs_opt_out(
             "action": "APPROVE_NEW",
             "preferred_name": "Kubernetes Operators",
             "add_submitted_name_as_alias": False,
+            "domain_ids": ["DOM-IT"],
         },
     )
     assert r1.status_code == 200
@@ -316,6 +317,7 @@ async def test_phase3_approve_new_submitted_name_alias_opt_in_vs_opt_out(
             "action": "APPROVE_NEW",
             "preferred_name": "TensorFlow",
             "add_submitted_name_as_alias": True,
+            "domain_ids": ["DOM-IT"],
         },
     )
     assert r2.status_code == 200
@@ -756,6 +758,7 @@ async def test_phase3_review_rbac_and_authenticated_principal_identity(
         headers=custom_admin_headers,
         json={
             "action": "APPROVE_NEW",
+            "domain_ids": ["DOM-IT"],
             "reviewed_by": spoof_uuid,
             "reviewer_id": spoof_uuid,
         },
@@ -794,7 +797,7 @@ async def test_phase3_re_review_conflicts_and_invalid_actions_do_not_mutate_stat
         await client.patch(
             f"/ssks/candidates/entities/{cid1}/review",
             headers=admin_headers,
-            json={"action": "APPROVE_NEW"},
+            json={"action": "APPROVE_NEW", "domain_ids": ["DOM-IT"]},
         )
     ).status_code == 200
     assert (
@@ -950,7 +953,7 @@ async def test_phase3_concurrent_reviews_resolve_candidate_only_once(
         client.patch(
             f"/ssks/candidates/entities/{cid}/review",
             headers=admin_headers,
-            json={"action": "APPROVE_NEW"},
+            json={"action": "APPROVE_NEW", "domain_ids": ["DOM-IT"]},
         ),
         client.patch(
             f"/ssks/candidates/entities/{cid}/review",

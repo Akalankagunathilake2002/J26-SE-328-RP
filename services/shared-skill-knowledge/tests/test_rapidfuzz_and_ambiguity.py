@@ -79,7 +79,7 @@ async def _seed_rapidfuzz_db():
             # Multiple duplicate/near-identical verified aliases for Kubernetes must deduplicate cleanly.
             SkillAlias(alias_id=uuid.uuid4(), skill_id="SK-K8S", alias_text="kuberntes", normalized_alias="kuberntes", verification_status="VERIFIED"),
             SkillAlias(alias_id=uuid.uuid4(), skill_id="SK-K8S", alias_text="Kubernete", normalized_alias="kubernete", verification_status="VERIFIED"),
-            SkillAlias(alias_id=uuid.uuid4(), skill_id="SK-K8S", alias_text="KUBERNTES", normalized_alias="kuberntes", verification_status="VERIFIED"),
+            SkillAlias(alias_id=uuid.uuid4(), skill_id="SK-K8S", alias_text="Kubernetz", normalized_alias="kubernetz", verification_status="VERIFIED"),
             # Unverified aliases must NEVER appear in exact or fuzzy suggestions.
             SkillAlias(alias_id=uuid.uuid4(), skill_id="SK-PY", alias_text="PyScriptZ", normalized_alias="pyscriptz", verification_status="UNVERIFIED"),
             # Retired entity alias must NEVER appear in exact or fuzzy suggestions.

@@ -34,3 +34,15 @@ class SkillEmbeddingUpsert(BaseModel):
             if not math.isfinite(val):
                 raise ValueError("Embedding vector must contain only finite floats")
         return values
+
+
+class SkillEmbeddingStatusOut(BaseModel):
+    skill_id: str
+    embedding_model: str
+    sync_status: str
+    expected_text_hash: str | None = None
+    last_error: str | None = None
+    requested_at: datetime
+    synced_at: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)

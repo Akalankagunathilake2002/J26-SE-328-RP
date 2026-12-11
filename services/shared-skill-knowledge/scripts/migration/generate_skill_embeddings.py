@@ -163,6 +163,23 @@ async def generate_embeddings_into_neon(
             embedding = EXCLUDED.embedding,
             generated_at = now()
         """
+        has_status_tbl = bool(
+            await conn.fetchval(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'skill_embedding_status'",
+                schema,
+            )
+        )
+        status_upsert_sql = f"""
+        INSERT INTO "{schema}"."skill_embedding_status"
+            (skill_id, embedding_model, sync_status, expected_text_hash, last_error, requested_at, synced_at)
+        VALUES ($1, $2, 'READY', $3, NULL, now(), now())
+        ON CONFLICT (skill_id) DO UPDATE SET
+            embedding_model = EXCLUDED.embedding_model,
+            sync_status = 'READY',
+            expected_text_hash = EXCLUDED.expected_text_hash,
+            last_error = NULL,
+            synced_at = now()
+        """
 
         total_batches = (len(work) + batch_size - 1) // batch_size
         for batch_idx in range(total_batches):
@@ -170,13 +187,17 @@ async def generate_embeddings_into_neon(
             texts = [item[1] for item in batch]
             vectors = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
             records = []
+            status_records = []
             for (skill_id, _, text_hash), vec in zip(batch, vectors):
                 clean = validate_vector(vec, EXPECTED_EMBEDDING_DIMENSION)
                 vec_literal = "[" + ",".join(repr(v) for v in clean) + "]"
                 records.append((skill_id, model_id, EXPECTED_EMBEDDING_DIMENSION, text_hash, vec_literal))
+                status_records.append((skill_id, model_id, text_hash))
 
             async with conn.transaction():
                 await conn.executemany(upsert_sql, records)
+                if has_status_tbl:
+                    await conn.executemany(status_upsert_sql, status_records)
             summary["inserted_or_updated"] += len(records)
             logger.info("Committed embedding batch %d/%d (%d rows)", batch_idx + 1, total_batches, len(records))
 

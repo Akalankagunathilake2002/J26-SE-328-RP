@@ -87,9 +87,17 @@ class AliasService:
         return alias
 
     async def _ensure_no_canonical_collision(
-        self, entity_repo, label: str, entity_id: str, alias_text: str, norm: str
+        self, entity_repo, label: str, entity_id: str, target_preferred_name: str, alias_text: str, norm: str
     ) -> None:
-        # Reject verified aliases that collide with another active canonical entity's preferred name.
+        # Reject self-name aliases and aliases matching any active canonical entity's preferred name.
+        if normalize_name(target_preferred_name) == norm:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{label} alias '{alias_text}' matches target {label.lower()} "
+                    f"preferred name '{target_preferred_name}' ({entity_id})"
+                ),
+            )
         for cid, cname in await entity_repo.list_id_name_pairs(active_only=True):
             if cid != entity_id and normalize_name(cname) == norm:
                 raise HTTPException(
@@ -102,19 +110,35 @@ class AliasService:
 
     async def _create(self, kind: str, entity_id: str, data: AliasCreate):
         alias_repo, entity_repo, label, _ = self._resolve_repos(kind)
-        if not await entity_repo.get_by_id(entity_id):
+        target = await entity_repo.get_by_id(entity_id)
+        if not target:
             raise HTTPException(status_code=404, detail=f"{label} '{entity_id}' not found")
+        if target.status == "RETIRED":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot add alias to retired {label.lower()} '{entity_id}'",
+            )
         if data.source_id is not None and not await self.source_repo.get_by_id(data.source_id):
             raise HTTPException(status_code=404, detail=f"Knowledge source '{data.source_id}' not found")
 
         norm = normalize_name(data.alias_text)
+        if normalize_name(target.preferred_name) == norm:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{label} alias '{data.alias_text}' matches target {label.lower()} "
+                    f"preferred name '{target.preferred_name}' ({entity_id})"
+                ),
+            )
         if await alias_repo.find_by_entity_and_normalized(entity_id, norm):
             raise HTTPException(
                 status_code=409,
                 detail=f"Alias '{data.alias_text}' already exists for {label.lower()} '{entity_id}'",
             )
         if data.verification_status == "VERIFIED":
-            await self._ensure_no_canonical_collision(entity_repo, label, entity_id, data.alias_text, norm)
+            await self._ensure_no_canonical_collision(
+                entity_repo, label, entity_id, target.preferred_name, data.alias_text, norm
+            )
             dup_verified = await alias_repo.find_verified_by_normalized(norm)
             if dup_verified:
                 raise HTTPException(
@@ -139,6 +163,14 @@ class AliasService:
         alias_repo, entity_repo, label, id_attr = self._resolve_repos(kind)
         alias = await self._get(kind, alias_id)
         entity_id = getattr(alias, id_attr)
+        target = await entity_repo.get_by_id(entity_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"{label} '{entity_id}' not found")
+        if target.status == "RETIRED":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot modify alias on retired {label.lower()} '{entity_id}'",
+            )
 
         update_fields = data.model_dump(exclude_unset=True)
         if "source_id" in update_fields and data.source_id is not None:
@@ -150,6 +182,14 @@ class AliasService:
         new_status = data.verification_status if data.verification_status is not None else alias.verification_status
 
         if data.alias_text is not None:
+            if normalize_name(target.preferred_name) == new_norm:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{label} alias '{new_text}' matches target {label.lower()} "
+                        f"preferred name '{target.preferred_name}' ({entity_id})"
+                    ),
+                )
             dup_same = await alias_repo.find_by_entity_and_normalized(
                 entity_id, new_norm, exclude_alias_id=alias_id
             )
@@ -160,7 +200,9 @@ class AliasService:
                 )
 
         if new_status == "VERIFIED":
-            await self._ensure_no_canonical_collision(entity_repo, label, entity_id, new_text, new_norm)
+            await self._ensure_no_canonical_collision(
+                entity_repo, label, entity_id, target.preferred_name, new_text, new_norm
+            )
             dup_verified = await alias_repo.find_verified_by_normalized(
                 new_norm, exclude_alias_id=alias_id
             )
@@ -188,8 +230,15 @@ class AliasService:
         return await self._update(kind, alias_id, AliasUpdate(verification_status=data.verification_status))
 
     async def _delete(self, kind: str, alias_id: uuid.UUID) -> None:
-        alias_repo, _, _, _ = self._resolve_repos(kind)
+        alias_repo, entity_repo, label, id_attr = self._resolve_repos(kind)
         alias = await self._get(kind, alias_id)
+        entity_id = getattr(alias, id_attr)
+        target = await entity_repo.get_by_id(entity_id)
+        if target is not None and target.status == "RETIRED":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot delete alias from retired {label.lower()} '{entity_id}'",
+            )
         await alias_repo.delete(alias)
         self._invalidate(kind)
 

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Sequence
 import uuid
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,56 @@ class SkillRelationshipRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalars().first()
+
+    async def find_symmetric_or_inverse_conflict(
+        self,
+        source_skill_id: str,
+        target_skill_id: str,
+        relationship_type: str,
+        *,
+        exclude_relationship_id: uuid.UUID | None = None,
+    ) -> SkillRelationship | None:
+        clauses = []
+        if relationship_type in ("EQUIVALENT_TO", "RELATED_TO"):
+            clauses.append(
+                and_(
+                    SkillRelationship.source_skill_id == target_skill_id,
+                    SkillRelationship.target_skill_id == source_skill_id,
+                    SkillRelationship.relationship_type == relationship_type,
+                )
+            )
+        elif relationship_type == "BROADER_THAN":
+            clauses.append(
+                and_(
+                    SkillRelationship.source_skill_id == target_skill_id,
+                    SkillRelationship.target_skill_id == source_skill_id,
+                    SkillRelationship.relationship_type == "NARROWER_THAN",
+                )
+            )
+        elif relationship_type == "NARROWER_THAN":
+            clauses.append(
+                and_(
+                    SkillRelationship.source_skill_id == target_skill_id,
+                    SkillRelationship.target_skill_id == source_skill_id,
+                    SkillRelationship.relationship_type == "BROADER_THAN",
+                )
+            )
+        if not clauses:
+            return None
+        stmt = select(SkillRelationship).where(or_(*clauses))
+        if exclude_relationship_id is not None:
+            stmt = stmt.where(SkillRelationship.relationship_id != exclude_relationship_id)
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def list_edges_by_types(self, relationship_types: Sequence[str]) -> Sequence[tuple[str, str, str]]:
+        stmt = select(
+            SkillRelationship.source_skill_id,
+            SkillRelationship.target_skill_id,
+            SkillRelationship.relationship_type,
+        ).where(SkillRelationship.relationship_type.in_(relationship_types))
+        result = await self.session.execute(stmt)
+        return [(s, t, rt) for s, t, rt in result.all()]
 
     async def get_all(
         self,
@@ -128,6 +178,26 @@ class CandidateRelationshipRepository:
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    async def get_pending_symmetric_or_inverse(
+        self, source_skill_id: str, target_skill_id: str, proposed_relationship_type: str
+    ) -> CandidateSkillRelationship | None:
+        if proposed_relationship_type in ("EQUIVALENT_TO", "RELATED_TO"):
+            inverse_type = proposed_relationship_type
+        elif proposed_relationship_type == "BROADER_THAN":
+            inverse_type = "NARROWER_THAN"
+        elif proposed_relationship_type == "NARROWER_THAN":
+            inverse_type = "BROADER_THAN"
+        else:
+            return None
+        stmt = select(CandidateSkillRelationship).where(
+            CandidateSkillRelationship.source_skill_id == target_skill_id,
+            CandidateSkillRelationship.target_skill_id == source_skill_id,
+            CandidateSkillRelationship.proposed_relationship_type == inverse_type,
+            CandidateSkillRelationship.review_status == "PENDING",
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
     async def get_all(
         self,
         limit: int = 100,
@@ -177,12 +247,38 @@ class CandidateRelationshipRepository:
         candidate: CandidateSkillRelationship,
         review_note: str | None = None,
         reviewed_by: uuid.UUID | None = None,
+        assessment_outcome: str | None = None,
     ) -> CandidateSkillRelationship:
         candidate.review_status = "REJECTED"
+        if assessment_outcome is not None:
+            candidate.assessment_outcome = assessment_outcome
         if review_note is not None:
             candidate.review_note = review_note
         if reviewed_by is not None:
-            candidate.reviewed_by = str(reviewed_by)
+            candidate.reviewed_by = reviewed_by
+        candidate.reviewed_at = datetime.now(timezone.utc)
+        return await commit_or_conflict(self.session, candidate, refresh_targets=(candidate,))
+
+    async def assess(
+        self,
+        candidate: CandidateSkillRelationship,
+        *,
+        assessment_outcome: str,
+        review_note: str | None = None,
+        evidence_description: str | None = None,
+        evidence_url: str | None = None,
+        reviewed_by: uuid.UUID | None = None,
+    ) -> CandidateSkillRelationship:
+        candidate.review_status = "ASSESSED"
+        candidate.assessment_outcome = assessment_outcome
+        if review_note is not None:
+            candidate.review_note = review_note
+        if evidence_description is not None:
+            candidate.evidence_description = evidence_description
+        if evidence_url is not None:
+            candidate.evidence_url = evidence_url
+        if reviewed_by is not None:
+            candidate.reviewed_by = reviewed_by
         candidate.reviewed_at = datetime.now(timezone.utc)
         return await commit_or_conflict(self.session, candidate, refresh_targets=(candidate,))
 
@@ -218,11 +314,13 @@ class CandidateRelationshipRepository:
             candidate.target_skill_id = target_skill_id
             candidate.proposed_relationship_type = relationship_type
             candidate.review_status = "APPROVED"
+            if relationship_type == "RELATED_TO":
+                candidate.assessment_outcome = "RELATED_TO"
             if review_note is not None:
                 candidate.review_note = review_note
             candidate.evidence_description = evidence_description
             candidate.evidence_url = evidence_url
-            candidate.reviewed_by = str(reviewed_by) if reviewed_by is not None else None
+            candidate.reviewed_by = reviewed_by
             candidate.canonical_relationship_id = canonical_id
             candidate.reviewed_at = datetime.now(timezone.utc)
             self.session.add(candidate)

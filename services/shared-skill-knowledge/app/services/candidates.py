@@ -29,12 +29,24 @@ from app.schemas.candidates import (
     CandidateEntityReview,
     CandidateMergeAsAliasRequest,
     CandidateMergeAsAliasResponse,
+    CandidateQuarantineRequest,
     CandidateReviewAliasItem,
     CandidateReviewExternalIdItem,
     CandidateServiceReadOut,
 )
 
 logger = logging.getLogger(__name__)
+
+_QUARANTINE_SOURCE_MARKERS = ("postman-test", "test-harness", "synthetic-test")
+
+
+def _detect_test_artifact_reason(data: CandidateEntityCreate) -> str | None:
+    src_ref = (data.source_reference or "").lower()
+    sub_ctx = (data.submission_context or "").lower()
+    for marker in _QUARANTINE_SOURCE_MARKERS:
+        if marker in src_ref or marker in sub_ctx:
+            return f"Auto-quarantined test artifact matching '{marker}'"
+    return None
 
 
 class CandidateService:
@@ -429,6 +441,7 @@ class CandidateService:
                 normalization_context_payload=norm_ctx_payload,
             )
 
+        quarantine_reason = _detect_test_artifact_reason(data)
         try:
             created = await self.candidate_repo.create_with_submission(
                 data,
@@ -437,6 +450,8 @@ class CandidateService:
                 submission_method=submission_method,
                 submitted_by=submitted_by,
                 normalization_context_payload=norm_ctx_payload,
+                is_quarantined=quarantine_reason is not None,
+                quarantine_reason=quarantine_reason,
             )
             return self._to_entity_out(created, {})
         except ConflictError:
@@ -692,6 +707,12 @@ class CandidateService:
                 created_alias_ids=[],
             )
 
+        if action != "REJECT" and getattr(candidate, "is_quarantined", False):
+            raise HTTPException(
+                status_code=409,
+                detail="Quarantined test candidate cannot be promoted into the canonical catalogue; reject it instead",
+            )
+
         entity_repo, alias_repo, ext_repo, label = self._resolve_type_repos(candidate.entity_type)
 
         if action == "APPROVE_NEW":
@@ -743,6 +764,11 @@ class CandidateService:
             await self._check_active_alias_conflict(candidate.entity_type, norm_name, effective_name)
 
             assigned_domains, _ = await self._resolve_review_domains(candidate.entity_type, review_data)
+            if candidate.entity_type == "SKILL" and not assigned_domains:
+                raise HTTPException(
+                    status_code=422,
+                    detail="At least one active domain (domain_ids) is required to approve a new active skill candidate",
+                )
             await self._validate_external_ids(ext_repo, review_data.external_ids)
 
             alias_plan: list[CandidateReviewAliasItem] = list(review_data.aliases)
@@ -975,6 +1001,11 @@ class CandidateService:
                 status_code=409,
                 detail="Rejected candidate cannot be merged as an alias",
             )
+        if getattr(candidate, "is_quarantined", False):
+            raise HTTPException(
+                status_code=409,
+                detail="Quarantined test candidate cannot be merged into canonical entities",
+            )
 
         if candidate.review_status == "APPROVED":
             # Prevent retiring or reassigning an already-published canonical ID referenced by downstream consumers.
@@ -1064,3 +1095,21 @@ class CandidateService:
             verification_status=created_alias.verification_status,
             retired_entity_id=None,
         )
+
+    async def quarantine_candidate(
+        self,
+        candidate_entity_id: uuid.UUID,
+        data: CandidateQuarantineRequest,
+    ) -> CandidateEntityOut:
+        await self._ensure_candidate_pipeline_schema_ready()
+        candidate = await self.candidate_repo.get_by_id(candidate_entity_id, include_submissions=True)
+        if not candidate:
+            raise HTTPException(status_code=404, detail="Candidate entity not found")
+        if candidate.review_status == "APPROVED":
+            raise HTTPException(
+                status_code=409,
+                detail="Already approved candidate cannot be quarantined",
+            )
+        updated = await self.candidate_repo.quarantine(candidate, reason=data.reason)
+        name_map = await self._resolve_canonical_name_map([updated])
+        return self._to_entity_out(updated, name_map)

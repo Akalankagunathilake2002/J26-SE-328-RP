@@ -167,6 +167,8 @@ def get_core_service(session: AsyncSession = Depends(get_session)) -> CoreServic
         SkillRepository(session),
         RoleRepository(session),
         taxonomy_cache=get_taxonomy_cache(),
+        skill_alias_repo=SkillAliasRepository(session),
+        role_alias_repo=RoleAliasRepository(session),
     )
 
 

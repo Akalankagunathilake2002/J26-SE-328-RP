@@ -9,7 +9,7 @@ from app.core.cache import TaxonomyCache, TaxonomySnapshot, get_taxonomy_cache
 from app.core.text import lexical_lookup_variants, normalize_name
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.candidates import CandidateEntity
-from app.models.core import Role, Skill
+from app.models.core import Domain, Role, Skill
 from app.schemas.normalization import BulkNormalizeRequest
 from app.services.normalization import NormalizationService
 from tests.conftest import ADMIN_UUID, TestingSessionLocal
@@ -68,6 +68,15 @@ def _make_service(
 
 async def _seed_core_and_lexical_db() -> dict[str, str]:
     async with TestingSessionLocal() as session:
+        session.add(
+            Domain(
+                domain_id="DOM-IT",
+                name="Information Technology",
+                code="IT",
+                description="Software and IT skills",
+                status="ACTIVE",
+            )
+        )
         skills = [
             Skill(skill_id="SK-PY", preferred_name="Python", skill_type="PROGRAMMING_LANGUAGE", status="ACTIVE"),
             Skill(skill_id="SK-C", preferred_name="C", skill_type="PROGRAMMING_LANGUAGE", status="ACTIVE"),
@@ -275,7 +284,12 @@ async def test_api_taxonomy_and_alias_mutations_invalidate_cache_immediately(
     # 1) Create new canonical skill -> reflected immediately.
     create_skill = await client.post(
         "/ssks/skills/",
-        json={"skill_id": "SK-FASTAPI", "preferred_name": "FastAPI", "skill_type": "SOFTWARE_OR_TOOL"},
+        json={
+            "skill_id": "SK-FASTAPI",
+            "preferred_name": "FastAPI",
+            "skill_type": "SOFTWARE_OR_TOOL",
+            "domain_ids": ["DOM-IT"],
+        },
         headers=admin_headers,
     )
     assert create_skill.status_code == 201
@@ -404,7 +418,7 @@ async def test_candidate_approve_and_merge_invalidate_taxonomy_cache(
 
     review_res = await client.patch(
         f"/ssks/candidates/entities/{approve_id}/review",
-        json={"action": "APPROVE", "skill_type": "SOFTWARE_OR_TOOL"},
+        json={"action": "APPROVE", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
         headers=admin_headers,
     )
     assert review_res.status_code == 200

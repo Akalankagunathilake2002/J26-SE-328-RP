@@ -65,7 +65,7 @@ def test_seed_aliases_have_no_collisions_or_integrity_errors():
 
     assert "SRC-SSKS_CURATION" in sources
 
-    sk_canon_norms = {normalize_name(s["preferred_name"]): sid for sid, s in skills.items()}
+    sk_canon_norms = {normalize_name(s["preferred_name"]): sid for sid, s in skills.items() if s["status"] == "ACTIVE"}
     seen_sk_ids = set()
     seen_sk_norms = set()
     for row in skill_aliases:
@@ -82,7 +82,7 @@ def test_seed_aliases_have_no_collisions_or_integrity_errors():
         if row["source_id"] != "NULL":
             assert row["source_id"] in sources
 
-    rl_canon_norms = {normalize_name(r["preferred_name"]): rid for rid, r in roles.items()}
+    rl_canon_norms = {normalize_name(r["preferred_name"]): rid for rid, r in roles.items() if r["status"] == "ACTIVE"}
     seen_rl_ids = set()
     seen_rl_norms = set()
     for row in role_aliases:
@@ -184,9 +184,11 @@ async def test_remediated_seed_normalization_resolution_and_negatives():
     assert by_input["metadata"].status != "MATCHED"
     assert by_input["NOC"].status != "MATCHED"
 
-    # Deliberately unresolved items do not produce false verified matches.
-    assert by_input["CI/CD"].status != "MATCHED"
-    assert by_input["iOS"].status != "MATCHED"
+    # Approved C02 handover aliases resolve cleanly to canonical targets.
+    assert by_input["CI/CD"].status == "MATCHED"
+    assert by_input["CI/CD"].canonical_id == "SK-001746"
+    assert by_input["iOS"].status == "MATCHED"
+    assert by_input["iOS"].canonical_id == "SK-001497"
 
     # Role canonical collisions fixed.
     role_res = await service.normalize_roles(
@@ -239,7 +241,7 @@ async def test_runtime_collision_detection_and_deterministic_resolution(client, 
         )
         await session.flush()
 
-        # Simulate legacy DB collisions and duplicate aliases on same entity.
+        # DB partial unique index prevents duplicate verified aliases; simulate canonical-vs-alias & single verified alias here
         session.add_all(
             [
                 SkillAlias(
@@ -258,22 +260,8 @@ async def test_runtime_collision_detection_and_deterministic_resolution(client, 
                 ),
                 SkillAlias(
                     alias_id=uuid.uuid4(),
-                    skill_id="SK-000499",
-                    alias_text="sql",
-                    normalized_alias="sql",
-                    verification_status="VERIFIED",
-                ),
-                SkillAlias(
-                    alias_id=uuid.uuid4(),
                     skill_id="SK-001444",
                     alias_text="k8s",
-                    normalized_alias="k8s",
-                    verification_status="VERIFIED",
-                ),
-                SkillAlias(
-                    alias_id=uuid.uuid4(),
-                    skill_id="SK-001444",
-                    alias_text="K8S",
                     normalized_alias="k8s",
                     verification_status="VERIFIED",
                 ),
@@ -295,7 +283,32 @@ async def test_runtime_collision_detection_and_deterministic_resolution(client, 
         )
         await session.commit()
 
-    # Canonical-vs-alias collision (CSS) and multi-target verified alias (SQL) must not silently match.
+    # Verify NormalizationService handles in-memory multi-target verified alias collisions defensively.
+    mem_norm = NormalizationService(
+        skill_repo=_CsvEntityRepo(
+            [
+                {"skill_id": "SK-000499", "preferred_name": "database management systems", "status": "ACTIVE"},
+                {"skill_id": "SK-000919", "preferred_name": "Structured query language SQL", "status": "ACTIVE"},
+            ],
+            "skill_id",
+        ),
+        role_repo=_CsvEntityRepo([], "role_id"),
+        skill_alias_repo=_CsvAliasRepo(
+            [
+                {"alias_id": "a1", "skill_id": "SK-000919", "alias_text": "SQL", "normalized_alias": "sql", "verification_status": "VERIFIED"},
+                {"alias_id": "a2", "skill_id": "SK-000499", "alias_text": "sql", "normalized_alias": "sql", "verification_status": "VERIFIED"},
+            ],
+            "skill_id",
+        ),
+        role_alias_repo=_CsvAliasRepo([], "role_id"),
+    )
+    mem_sql = (await mem_norm.normalize_skills(BulkNormalizeRequest(items=["SQL"]))).results[0]
+    assert mem_sql.status == "SUGGESTED"
+    assert mem_sql.canonical_id is None
+    assert mem_sql.matching_method == "FUZZY_SUGGESTION"
+    assert [s.canonical_id for s in mem_sql.suggestions] == ["SK-000499", "SK-000919"]
+
+    # Canonical-vs-alias collision (CSS) must not silently match; unique SQL/k8s resolve deterministically.
     res = await client.post(
         "/ssks/normalize/skills",
         headers=user_headers,
@@ -317,10 +330,9 @@ async def test_runtime_collision_detection_and_deterministic_resolution(client, 
     assert results["CSS"]["matching_method"] == "FUZZY_SUGGESTION"
     assert [s["canonical_id"] for s in results["CSS"]["suggestions"]] == ["SK-000557", "SK-000657"]
 
-    assert results["SQL"]["status"] == "SUGGESTED"
-    assert results["SQL"]["canonical_id"] is None
-    assert results["SQL"]["matching_method"] == "FUZZY_SUGGESTION"
-    assert [s["canonical_id"] for s in results["SQL"]["suggestions"]] == ["SK-000499", "SK-000919"]
+    assert results["SQL"]["status"] == "MATCHED"
+    assert results["SQL"]["canonical_id"] == "SK-000919"
+    assert results["SQL"]["matching_method"] == "VERIFIED_ALIAS"
 
     # Duplicate verified aliases pointing to the same entity resolve deterministically.
     assert results["k8s"]["status"] == "MATCHED"

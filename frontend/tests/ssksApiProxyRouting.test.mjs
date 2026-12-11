@@ -153,7 +153,7 @@ test("all 8 ssksApi functions route browser requests through /api/ssks with expe
       domain_id: "DOM-IT",
     });
 
-    // 4. createSsksSkill (with domain_id triggering associateSkillDomain through proxy)
+    // 4. createSsksSkill (sends domain_ids atomically inside POST /ssks/skills/)
     const skill = await mods.ssksApi.createSsksSkill({
       preferred_name: "PyTorch",
       description: "Deep learning",
@@ -162,16 +162,15 @@ test("all 8 ssksApi functions route browser requests through /api/ssks with expe
       domain_id: "DOM-IT",
     });
     assert.equal(skill.skill_id, "SK-002000");
-    assert.equal(calls.at(-2).url, "/api/ssks/skills/");
-    assert.equal(calls.at(-2).init.method, "POST");
-    assert.deepEqual(JSON.parse(String(calls.at(-2).init.body)), {
+    assert.equal(calls.at(-1).url, "/api/ssks/skills/");
+    assert.equal(calls.at(-1).init.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls.at(-1).init.body)), {
       preferred_name: "PyTorch",
       description: "Deep learning",
       skill_type: "SOFTWARE_OR_TOOL",
       skill_nature: "TECHNICAL",
+      domain_ids: ["DOM-IT"],
     });
-    assert.equal(calls.at(-1).url, "/api/ssks/skills/SK-002000/domains/DOM-IT");
-    assert.equal(calls.at(-1).init.method, "PUT");
 
     // 5. fetchSsksRelationships (no trailing slash)
     await mods.ssksApi.fetchSsksRelationships({ limit: 500, offset: 0, verification_status: "VERIFIED" });

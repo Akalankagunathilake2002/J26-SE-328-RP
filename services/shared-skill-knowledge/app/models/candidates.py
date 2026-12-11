@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import uuid
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -58,6 +59,8 @@ class CandidateEntity(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+    is_quarantined: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    quarantine_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     submissions: Mapped[list["CandidateEntitySubmission"]] = relationship(
         back_populates="candidate",
@@ -94,6 +97,7 @@ class CandidateEntity(Base):
             "submission_count >= 1",
             name="check_candidate_submission_count_positive",
         ),
+        Index("ix_candidate_entities_is_quarantined", "is_quarantined"),
         CheckConstraint(
             "(review_status = 'PENDING' AND resolution_outcome IS NULL AND matched_entity_id IS NULL AND resolved_name IS NULL AND created_alias_id IS NULL) OR "
             "(review_status = 'APPROVED' AND matched_entity_id IS NOT NULL AND resolution_outcome IN ('NEW_CANONICAL', 'MAPPED_EXISTING') AND resolved_name IS NOT NULL) OR "

@@ -46,6 +46,7 @@ async def list_relationships(
     relationship_type: SkillRelationshipType | None = None,
     verification_status: RelationshipVerificationStatus | None = None,
     search: str | None = None,
+    include_inverses: bool = False,
     service: RelationshipService = Depends(get_relationship_service),
     principal: Principal = Depends(require_authenticated_user),
 ):
@@ -58,6 +59,7 @@ async def list_relationships(
         relationship_type=relationship_type,
         verification_status=verification_status,
         search=search,
+        include_inverses=include_inverses,
     )
 
 

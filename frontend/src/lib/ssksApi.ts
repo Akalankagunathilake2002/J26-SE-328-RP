@@ -284,6 +284,7 @@ export interface CreateSkillPayload {
   skill_nature?: string;
   status?: string;
   domain_id?: string;
+  domain_ids?: string[];
 }
 
 export interface CreateRelationshipPayload {
@@ -521,10 +522,20 @@ export async function fetchSsksSkillsAll(params?: {
   return allSkills;
 }
 
-// Creates a new canonical skill, with optional automatic domain linking.
+// Creates a new canonical skill with atomic domain linking.
 export async function createSsksSkill(payload: CreateSkillPayload): Promise<SkillItem> {
-  const { domain_id, skill_id, ...skillData } = payload;
-  const bodyData = skill_id && skill_id.trim() ? { ...skillData, skill_id: skill_id.trim() } : skillData;
+  const { domain_id, domain_ids, skill_id, ...skillData } = payload;
+  const effectiveDomainIds =
+    domain_ids && domain_ids.length > 0
+      ? domain_ids
+      : domain_id && domain_id.trim()
+        ? [domain_id.trim()]
+        : undefined;
+  const bodyData: Record<string, unknown> = {
+    ...skillData,
+    ...(skill_id && skill_id.trim() ? { skill_id: skill_id.trim() } : {}),
+    ...(effectiveDomainIds ? { domain_ids: effectiveDomainIds } : {}),
+  };
   const res = await safeFetch(resolveSsksUrl("/ssks/skills/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -533,17 +544,7 @@ export async function createSsksSkill(payload: CreateSkillPayload): Promise<Skil
   if (!res.ok) {
     await handleApiError(res, "Failed to create skill");
   }
-  const createdSkill: SkillItem = await res.json();
-
-  if (domain_id && createdSkill.skill_id) {
-    try {
-      await associateSkillDomain(createdSkill.skill_id, domain_id);
-    } catch (assocErr) {
-      console.warn("Failed to associate domain to skill:", assocErr);
-    }
-  }
-
-  return createdSkill;
+  return (await res.json()) as SkillItem;
 }
 
 // Fetches verified skill relationships from the knowledge graph.

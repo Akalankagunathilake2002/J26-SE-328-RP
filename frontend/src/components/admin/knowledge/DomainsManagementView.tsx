@@ -59,7 +59,9 @@ function CreateDomainModal({
     description: "",
     status: "ACTIVE",
   });
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors<"name" | "code" | "status">>({});
+  const [fieldErrors, setFieldErrors] = useState<
+    FieldErrors<"name" | "code" | "description" | "status">
+  >({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -88,7 +90,7 @@ function CreateDomainModal({
       const created = await createSsksDomain({
         name: values.name.trim(),
         code: values.code.trim().toUpperCase(),
-        description: values.description.trim() || undefined,
+        description: values.description.trim(),
         status: values.status,
       });
       setValues({ name: "", code: "", description: "", status: "ACTIVE" });
@@ -117,7 +119,7 @@ function CreateDomainModal({
               Create Canonical Domain
             </h2>
             <p className="mt-0.5 text-xs text-[#5a5663]">
-              SSKS automatically assigns the canonical domain ID from the domain code.
+              Governed occupational domains are distinct from employer industry sectors and require a clear scope description.
             </p>
           </div>
           <button
@@ -152,7 +154,7 @@ function CreateDomainModal({
               value={values.name}
               disabled={isSubmitting}
               maxLength={255}
-              placeholder="e.g. Agriculture"
+              placeholder="e.g. Engineering & Manufacturing"
               onChange={(e) => {
                 setValues((prev) => ({ ...prev, name: e.target.value }));
                 if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: undefined }));
@@ -177,7 +179,7 @@ function CreateDomainModal({
                 value={values.code}
                 disabled={isSubmitting}
                 maxLength={50}
-                placeholder="e.g. AGR"
+                placeholder="e.g. ENG"
                 onChange={(e) => {
                   setValues((prev) => ({ ...prev, code: e.target.value }));
                   if (fieldErrors.code) setFieldErrors((prev) => ({ ...prev, code: undefined }));
@@ -213,17 +215,27 @@ function CreateDomainModal({
 
           <div>
             <label htmlFor="dom-create-desc" className="block text-xs font-semibold text-[#1d1b24]">
-              Description
+              Description <span className="text-[#c4231b]">*</span>
             </label>
             <textarea
               id="dom-create-desc"
               rows={3}
               value={values.description}
               disabled={isSubmitting}
-              placeholder="Scope and occupational coverage of this domain…"
-              onChange={(e) => setValues((prev) => ({ ...prev, description: e.target.value }))}
+              placeholder="Functional scope and occupational coverage of this domain (at least 10 characters)…"
+              onChange={(e) => {
+                setValues((prev) => ({ ...prev, description: e.target.value }));
+                if (fieldErrors.description) {
+                  setFieldErrors((prev) => ({ ...prev, description: undefined }));
+                }
+              }}
               className={`${INPUT_CLASS} mt-1.5`}
             />
+            {fieldErrors.description && (
+              <p role="alert" className="mt-1 text-xs font-medium text-[#c4231b]">
+                {fieldErrors.description}
+              </p>
+            )}
           </div>
 
           <div className="flex justify-end gap-2.5 border-t border-[#efebe3] pt-4">
@@ -255,7 +267,9 @@ function DomainEditForm({
     description: domain.description ?? "",
     status: domain.status,
   });
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors<"name" | "code" | "status">>({});
+  const [fieldErrors, setFieldErrors] = useState<
+    FieldErrors<"name" | "code" | "description" | "status">
+  >({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [infoNote, setInfoNote] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -399,16 +413,26 @@ function DomainEditForm({
 
       <div>
         <label htmlFor="dom-edit-desc" className="block text-xs font-semibold text-[#1d1b24]">
-          Description
+          Description <span className="text-[#c4231b]">*</span>
         </label>
         <textarea
           id="dom-edit-desc"
           rows={3}
           value={values.description}
           disabled={isSubmitting}
-          onChange={(e) => setValues((prev) => ({ ...prev, description: e.target.value }))}
+          onChange={(e) => {
+            setValues((prev) => ({ ...prev, description: e.target.value }));
+            if (fieldErrors.description) {
+              setFieldErrors((prev) => ({ ...prev, description: undefined }));
+            }
+          }}
           className={`${INPUT_CLASS} mt-1.5`}
         />
+        {fieldErrors.description && (
+          <p role="alert" className="mt-1 text-xs font-medium text-[#c4231b]">
+            {fieldErrors.description}
+          </p>
+        )}
       </div>
 
       <div className="flex justify-end gap-2.5 border-t border-[#efebe3] pt-4">

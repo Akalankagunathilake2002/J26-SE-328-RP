@@ -5,7 +5,13 @@ from app.api.dependencies import (
     require_admin,
     require_authenticated_user_or_service,
 )
-from app.schemas.core import EntityStatus, RoleCreate, RoleOut, RoleUpdate
+from app.schemas.core import (
+    EntityStatus,
+    RoleCreate,
+    RoleMergeMappingOut,
+    RoleOut,
+    RoleUpdate,
+)
 from app.services.core import CoreService
 
 router = APIRouter(prefix="/roles", tags=["roles"])
@@ -28,6 +34,21 @@ async def list_roles(
         status=status,
         domain_id=domain_id,
         search=search,
+    )
+
+
+@router.get("/merge-mappings", response_model=list[RoleMergeMappingOut])
+async def list_role_merge_mappings(
+    surviving_role_id: str | None = None,
+    limit: int = Query(500, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    service: CoreService = Depends(get_core_service),
+    _=Depends(require_authenticated_user_or_service),
+):
+    return await service.list_role_merge_mappings(
+        surviving_role_id=surviving_role_id,
+        limit=limit,
+        offset=offset,
     )
 
 

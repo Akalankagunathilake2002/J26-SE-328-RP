@@ -17,6 +17,7 @@ from app.schemas.candidates import (
     CandidateEntityType,
     CandidateMergeAsAliasRequest,
     CandidateMergeAsAliasResponse,
+    CandidateQuarantineRequest,
     CandidateResolutionOutcome,
     CandidateReviewStatus,
     CandidateServiceReadOut,
@@ -132,3 +133,17 @@ async def merge_candidate_as_alias(
         data,
         reviewer_id=admin.user_id,
     )
+
+
+@router.post(
+    "/entities/{candidate_entity_id}/quarantine",
+    response_model=CandidateEntityOut,
+    summary="Quarantine a test or noisy candidate so it cannot be promoted",
+)
+async def quarantine_candidate_entity(
+    candidate_entity_id: uuid.UUID,
+    data: CandidateQuarantineRequest,
+    service: CandidateService = Depends(get_candidate_service),
+    _=Depends(require_admin),
+):
+    return await service.quarantine_candidate(candidate_entity_id, data)
