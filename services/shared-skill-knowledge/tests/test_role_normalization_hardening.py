@@ -57,7 +57,6 @@ async def _seed_full_taxonomy(*, include_skills: bool = False) -> dict[str, int]
     domains = _load_csv("domains.csv")
     sources = _load_csv("knowledge_sources.csv")
     roles = _load_csv("roles.csv")
-    role_domains = _load_csv("role_domains.csv")
     role_aliases = _load_csv("role_aliases.csv")
 
     async with TestingSessionLocal() as session:
@@ -84,14 +83,13 @@ async def _seed_full_taxonomy(*, include_skills: bool = False) -> dict[str, int]
                 for s in sources
             ]
         )
-        role_domain_by_role = {rd["role_id"]: rd["domain_id"] for rd in role_domains}
         session.add_all(
             [
                 Role(
                     role_id=r["role_id"],
                     preferred_name=r["preferred_name"],
                     description=r["description"],
-                    domain_id=role_domain_by_role.get(r["role_id"]),
+                    domain_id=r["domain_id"] or None,
                     status=r["status"],
                 )
                 for r in roles
@@ -152,18 +150,20 @@ async def _seed_full_taxonomy(*, include_skills: bool = False) -> dict[str, int]
 async def test_role_canonical_names_and_all_verified_aliases_full_corpus(client, service_headers):
     counts = await _seed_full_taxonomy()
     roles = _load_csv("roles.csv")
+    active_roles = [r for r in roles if r["status"] == "ACTIVE"]
     role_aliases = _load_csv("role_aliases.csv")
-    assert counts["roles"] == 94
-    assert counts["role_aliases"] == 886
+    assert counts["roles"] == len(roles)
+    assert len(active_roles) == 87
+    assert counts["role_aliases"] == len(role_aliases)
 
-    # Category A: All 94 active canonical roles resolve via CANONICAL_NAME.
+    # Category A: All active canonical roles resolve via CANONICAL_NAME.
     canon_res = await client.post(
         "/ssks/normalize/roles",
         headers=service_headers,
-        json={"items": [r["preferred_name"] for r in roles]},
+        json={"items": [r["preferred_name"] for r in active_roles]},
     )
     assert canon_res.status_code == 200
-    for role_row, item in zip(roles, canon_res.json()["results"], strict=True):
+    for role_row, item in zip(active_roles, canon_res.json()["results"], strict=True):
         assert item["input_name"] == role_row["preferred_name"]
         assert item["status"] == "MATCHED"
         assert item["canonical_id"] == role_row["role_id"]
@@ -184,7 +184,7 @@ async def test_role_canonical_names_and_all_verified_aliases_full_corpus(client,
                 "DevOps Engineer",
                 "Mobile Application Developer",
                 "Robotics Software Engineer",
-                "Software Developers",
+                "Software Developer",
                 "Information Security Engineer",
             ]
         },
@@ -198,11 +198,11 @@ async def test_role_canonical_names_and_all_verified_aliases_full_corpus(client,
     assert rep_canon["DevOps Engineer"]["canonical_id"] == "RL-000039"
     assert rep_canon["Mobile Application Developer"]["canonical_id"] == "RL-000040"
     assert rep_canon["Robotics Software Engineer"]["canonical_id"] == "RL-000094"
-    assert rep_canon["Software Developers"]["canonical_id"] == "RL-000030"
+    assert rep_canon["Software Developer"]["canonical_id"] == "RL-000030"
     assert rep_canon["Information Security Engineer"]["canonical_id"] == "RL-000048"
     assert all(r["matching_method"] == "CANONICAL_NAME" for r in rep_canon.values())
 
-    # Category B: All 886 verified aliases resolve via VERIFIED_ALIAS, including titles often confused for canonicals.
+    # Category B: All verified aliases resolve via VERIFIED_ALIAS, including consolidated historical forms.
     alias_results = []
     for start in range(0, len(role_aliases), 500):
         chunk = role_aliases[start : start + 500]
@@ -221,15 +221,15 @@ async def test_role_canonical_names_and_all_verified_aliases_full_corpus(client,
         assert item["matching_method"] == "VERIFIED_ALIAS"
         assert item["suggestions"] == []
 
-    # Explicit verification for Phase 2B curated & reassigned IT titles + canonical-alias distinctions.
+    # Explicit verification for curated & consolidated IT/HR titles.
     verified_alias_checks = {
-        "Software Engineer": ("RL-000030", "Software Developers"),
+        "Software Engineer": ("RL-000030", "Software Developer"),
         "Full Stack Developer": ("RL-000038", "Full-Stack Developer"),
         "Cybersecurity Engineer": ("RL-000048", "Information Security Engineer"),
         "Back End Developer": ("RL-000036", "Backend Developer"),
         "Front End Developer": ("RL-000037", "Frontend Developer"),
         "Full Stack Engineer": ("RL-000038", "Full-Stack Developer"),
-        "Embedded Software Engineer": ("RL-000008", "embedded systems software developer"),
+        "Embedded Software Engineer": ("RL-000008", "Embedded Systems Software Developer"),
         "NLP Engineer": ("RL-000047", "AI Engineer"),
         "MLOps Engineer": ("RL-000046", "Machine Learning Engineer"),
         "DevSecOps Engineer": ("RL-000039", "DevOps Engineer"),
@@ -238,8 +238,8 @@ async def test_role_canonical_names_and_all_verified_aliases_full_corpus(client,
         "iOS Developer": ("RL-000040", "Mobile Application Developer"),
         "Android Developer": ("RL-000040", "Mobile Application Developer"),
         "Solutions Architect": ("RL-000070", "Software Architect"),
-        "SOC Analyst": ("RL-000028", "Information Security Analysts"),
-        "Cybersecurity Specialist": ("RL-000028", "Information Security Analysts"),
+        "SOC Analyst": ("RL-000028", "Information Security Analyst"),
+        "Cybersecurity Specialist": ("RL-000028", "Information Security Analyst"),
     }
     alias_spot_res = await client.post(
         "/ssks/normalize/roles",
@@ -331,21 +331,22 @@ async def test_role_seniority_overlapping_and_unmatched_controls(client, service
         assert item["canonical_id"] is None
         assert item["preferred_name"] is None
 
-    # Category E: Phase 2B overlapping canonical roles resolve distinctly by exact form without cross-routing.
+    # Category E: Consolidated singular canonicals match CANONICAL_NAME while historical forms resolve cleanly via VERIFIED_ALIAS.
     overlapping_exact = {
-        "Data Scientist": "RL-000006",
-        "Data Scientists": "RL-000034",
-        "Web Developer": "RL-000015",
-        "Web Developers": "RL-000032",
-        "Marketing Manager": "RL-000011",
-        "Marketing Managers": "RL-000020",
-        "HR Manager": "RL-000079",
-        "Human Resources Manager": "RL-000018",
-        "Human Resources Managers": "RL-000024",
-        "Business Analyst": "RL-000010",
-        "ICT Business Analyst": "RL-000019",
-        "Software Tester": "RL-000003",
-        "Software Quality Assurance Analysts and Testers": "RL-000031",
+        "Data Scientist": ("RL-000006", "CANONICAL_NAME"),
+        "Data Scientists": ("RL-000006", "VERIFIED_ALIAS"),
+        "Web Developer": ("RL-000015", "CANONICAL_NAME"),
+        "Web Developers": ("RL-000015", "VERIFIED_ALIAS"),
+        "Marketing Manager": ("RL-000011", "CANONICAL_NAME"),
+        "Marketing Managers": ("RL-000011", "VERIFIED_ALIAS"),
+        "HR Manager": ("RL-000018", "VERIFIED_ALIAS"),
+        "Human Resources Manager": ("RL-000018", "CANONICAL_NAME"),
+        "Human Resources Managers": ("RL-000018", "VERIFIED_ALIAS"),
+        "Business Analyst": ("RL-000010", "CANONICAL_NAME"),
+        "ICT Business Analyst": ("RL-000019", "CANONICAL_NAME"),
+        "Software Tester": ("RL-000003", "CANONICAL_NAME"),
+        "Software Quality Assurance Analyst": ("RL-000031", "CANONICAL_NAME"),
+        "Software Quality Assurance Analysts and Testers": ("RL-000031", "VERIFIED_ALIAS"),
     }
     ov_res = await client.post(
         "/ssks/normalize/roles",
@@ -354,11 +355,12 @@ async def test_role_seniority_overlapping_and_unmatched_controls(client, service
     )
     assert ov_res.status_code == 200
     for item in ov_res.json()["results"]:
+        exp_id, exp_method = overlapping_exact[item["input_name"]]
         assert item["status"] == "MATCHED"
-        assert item["canonical_id"] == overlapping_exact[item["input_name"]]
-        assert item["matching_method"] == "CANONICAL_NAME"
+        assert item["canonical_id"] == exp_id
+        assert item["matching_method"] == exp_method
 
-    # Overlapping near-tie fuzzy query across HR Manager cohort stays SUGGESTED with canonical_id=None.
+    # Fuzzy query across consolidated HR Manager cohort suggests surviving canonical RL-000018 without splitting across retired duplicates.
     amb_res = await client.post(
         "/ssks/normalize/roles",
         headers=service_headers,
@@ -370,7 +372,7 @@ async def test_role_seniority_overlapping_and_unmatched_controls(client, service
     assert amb_item["canonical_id"] is None
     assert amb_item["preferred_name"] is None
     assert amb_item["matching_method"] == "FUZZY_SUGGESTION"
-    assert [s["canonical_id"] for s in amb_item["suggestions"]] == ["RL-000018", "RL-000024", "RL-000079"]
+    assert amb_item["suggestions"][0]["canonical_id"] == "RL-000018"
 
     # Category F: Unmatched titles must never auto-assign canonical IDs.
     unmatched_inputs = [

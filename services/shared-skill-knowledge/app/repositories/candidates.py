@@ -289,6 +289,8 @@ class CandidateRepository:
         submission_method: str,
         submitted_by: uuid.UUID | None,
         normalization_context_payload: dict | None,
+        is_quarantined: bool = False,
+        quarantine_reason: str | None = None,
     ) -> CandidateEntity:
         now = datetime.now(timezone.utc)
         candidate_id = uuid.uuid4()
@@ -308,6 +310,8 @@ class CandidateRepository:
             review_status="PENDING",
             submission_count=1,
             submitted_by=submitted_by,
+            is_quarantined=is_quarantined,
+            quarantine_reason=quarantine_reason,
             created_at=now,
             updated_at=now,
         )
@@ -504,6 +508,16 @@ class CandidateRepository:
                     raise ConflictError("Could not safely generate unique role ID after retries")
                 continue
         raise ConflictError("Could not safely generate unique role ID after retries")
+
+    async def quarantine(self, candidate: CandidateEntity, *, reason: str) -> CandidateEntity:
+        now = datetime.now(timezone.utc)
+        candidate.is_quarantined = True
+        candidate.quarantine_reason = reason
+        candidate.updated_at = now
+        await commit_or_conflict(self.session, candidate)
+        loaded = await self.get_by_id(candidate.candidate_entity_id, include_submissions=True)
+        assert loaded is not None
+        return loaded
 
     async def reject(
         self,

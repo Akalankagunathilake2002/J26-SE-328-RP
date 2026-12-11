@@ -364,10 +364,11 @@ export interface DomainFormValues {
 
 export function validateDomainInput(
   values: DomainFormValues,
-): FieldErrors<"name" | "code" | "status"> {
-  const errors: FieldErrors<"name" | "code" | "status"> = {};
+): FieldErrors<"name" | "code" | "description" | "status"> {
+  const errors: FieldErrors<"name" | "code" | "description" | "status"> = {};
   const trimmedName = values.name.trim();
   const trimmedCode = values.code.trim();
+  const trimmedDesc = values.description.trim();
 
   if (!trimmedName) {
     errors.name = "Domain name is required.";
@@ -377,8 +378,12 @@ export function validateDomainInput(
 
   if (!trimmedCode) {
     errors.code = "Domain code is required.";
-  } else if (trimmedCode.length > 50) {
-    errors.code = "Domain code must be 50 characters or fewer.";
+  } else if (!/^[A-Za-z0-9_-]{2,46}$/.test(trimmedCode)) {
+    errors.code = "Domain code must be 2-46 alphanumeric, '_' or '-' characters.";
+  }
+
+  if (trimmedDesc.length < 10) {
+    errors.description = "Domain description must be at least 10 characters.";
   }
 
   if (!ENTITY_STATUSES.includes(values.status as EntityStatus)) {

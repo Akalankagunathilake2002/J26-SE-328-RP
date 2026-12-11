@@ -216,18 +216,32 @@ async def test_original_auth_jwt_contract_without_role_iss_aud_works_via_auth_me
             )
         ).status_code == 403
 
+        # 2b. Seed DOM-IT so admin skill approval and direct skill creation satisfy active domain rule
+        async with TestingSessionLocal() as session:
+            if await session.get(Domain, "DOM-IT") is None:
+                session.add(
+                    Domain(
+                        domain_id="DOM-IT",
+                        code="IT",
+                        name="Information Technology",
+                        description="Information technology and software skills domain",
+                        status="ACTIVE",
+                    )
+                )
+                await session.commit()
+
         # 3. Original Auth admin token can review candidates, create canonical skills, and access admin endpoints
         admin_rev_res = await client.patch(
             f"/ssks/candidates/entities/{cand_id}/review",
             headers={"Authorization": f"Bearer {admin_tok}"},
-            json={"action": "APPROVE_NEW"},
+            json={"action": "APPROVE_NEW", "domain_ids": ["DOM-IT"]},
         )
         assert admin_rev_res.status_code == 200
         assert admin_rev_res.json()["reviewed_by"] == str(ADMIN_UUID)
         sk_res = await client.post(
             "/ssks/skills/",
             headers={"Authorization": f"Bearer {admin_tok}"},
-            json={"preferred_name": "Zig", "skill_type": "PROGRAMMING_LANGUAGE"},
+            json={"preferred_name": "Zig", "skill_type": "PROGRAMMING_LANGUAGE", "domain_ids": ["DOM-IT"]},
         )
         assert sk_res.status_code == 201
         assert (
@@ -266,7 +280,7 @@ async def test_lowercase_role_claims_from_auth_service_are_accepted(client: Asyn
         await client.post(
             "/ssks/domains/",
             headers={"Authorization": f"Bearer {admin_token}"},
-            json={"code": "SEC", "name": "Security"},
+            json={"code": "SEC", "name": "Security", "description": "Information security and defensive operations"},
         )
     ).status_code == 201
 
@@ -453,7 +467,7 @@ async def test_rbac_matrix_across_user_hr_admin(
         await client.patch(
             f"/ssks/candidates/entities/{hr_cand_id}/review",
             headers=admin_headers,
-            json={"action": "APPROVE_NEW"},
+            json={"action": "APPROVE_NEW", "domain_ids": ["DOM-IT"]},
         )
     ).status_code == 200
     assert (

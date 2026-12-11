@@ -2,10 +2,33 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import ADMIN_UUID, HR_UUID
+from app.models.core import Domain
+from tests.conftest import ADMIN_UUID, HR_UUID, TestingSessionLocal
 
 
-async def create_test_skill(client: AsyncClient, admin_headers: dict, skill_id: str, name: str):
+async def _ensure_default_domain(domain_id: str = "DOM-IT"):
+    async with TestingSessionLocal() as session:
+        if await session.get(Domain, domain_id) is None:
+            session.add(
+                Domain(
+                    domain_id=domain_id,
+                    code="IT",
+                    name="Information Technology",
+                    description="Information technology and software skills domain",
+                    status="ACTIVE",
+                )
+            )
+            await session.commit()
+
+
+async def create_test_skill(
+    client: AsyncClient,
+    admin_headers: dict,
+    skill_id: str,
+    name: str,
+    domain_ids: list[str] | None = None,
+):
+    await _ensure_default_domain()
     res = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
@@ -14,6 +37,7 @@ async def create_test_skill(client: AsyncClient, admin_headers: dict, skill_id: 
             "preferred_name": name,
             "skill_type": "PROGRAMMING_LANGUAGE",
             "status": "ACTIVE",
+            "domain_ids": domain_ids or ["DOM-IT"],
         },
     )
     assert res.status_code == 201
@@ -42,6 +66,7 @@ async def create_test_domain(client: AsyncClient, admin_headers: dict, domain_id
             "domain_id": domain_id,
             "code": code,
             "name": name,
+            "description": f"Occupational domain covering {name} skills and roles",
             "status": "ACTIVE",
         },
     )
@@ -119,6 +144,7 @@ async def test_canonical_relationship_creation_and_validations(client: AsyncClie
             "source_skill_id": "SK-102",
             "target_skill_id": "SK-101",
             "relationship_type": "PREREQUISITE_OF",
+            "evidence_note": "Duplicate edge attempt",
         },
     )
     assert res_dup.status_code == 409
@@ -139,6 +165,7 @@ async def test_canonical_relationship_listing_filtering_pagination(
             "source_skill_id": "SK-202",
             "target_skill_id": "SK-201",
             "relationship_type": "BROADER_THAN",
+            "evidence_note": "TypeScript extends JavaScript",
         },
     )
     await client.post(
@@ -148,6 +175,7 @@ async def test_canonical_relationship_listing_filtering_pagination(
             "source_skill_id": "SK-203",
             "target_skill_id": "SK-201",
             "relationship_type": "RELATED_TO",
+            "evidence_note": "React is a JavaScript library",
         },
     )
 
@@ -371,10 +399,10 @@ async def test_candidate_relationship_review_workflow(
 @pytest.mark.anyio
 async def test_skill_and_role_domain_associations(client: AsyncClient, admin_headers, user_headers):
     await create_test_domain(client, admin_headers, "DOM-10", "CLOUD", "Cloud Computing")
-    await create_test_skill(client, admin_headers, "SK-601", "Kubernetes")
+    await create_test_skill(client, admin_headers, "SK-601", "Kubernetes", domain_ids=["DOM-IT"])
     await create_test_role(client, admin_headers, "RL-601", "Cloud Architect")
 
-    assert (await client.get("/ssks/skills/SK-601/domains", headers=user_headers)).json() == []
+    assert [d["domain_id"] for d in (await client.get("/ssks/skills/SK-601/domains", headers=user_headers)).json()] == ["DOM-IT"]
 
     res_s_put = await client.put("/ssks/skills/SK-601/domains/DOM-10", headers=admin_headers)
     assert res_s_put.status_code == 200
@@ -384,12 +412,14 @@ async def test_skill_and_role_domain_associations(client: AsyncClient, admin_hea
 
     res_s_list = await client.get("/ssks/skills/SK-601/domains", headers=user_headers)
     assert res_s_list.status_code == 200
-    assert len(res_s_list.json()) == 1
-    assert res_s_list.json()[0]["domain_id"] == "DOM-10"
+    assert len(res_s_list.json()) == 2
+    assert {d["domain_id"] for d in res_s_list.json()} == {"DOM-IT", "DOM-10"}
 
     assert (await client.delete("/ssks/skills/SK-601/domains/DOM-10", headers=admin_headers)).status_code == 204
-    assert (await client.get("/ssks/skills/SK-601/domains", headers=user_headers)).json() == []
+    assert [d["domain_id"] for d in (await client.get("/ssks/skills/SK-601/domains", headers=user_headers)).json()] == ["DOM-IT"]
     assert (await client.delete("/ssks/skills/SK-601/domains/DOM-10", headers=admin_headers)).status_code == 404
+    # Cannot remove the final active domain from an ACTIVE skill
+    assert (await client.delete("/ssks/skills/SK-601/domains/DOM-IT", headers=admin_headers)).status_code == 409
 
     assert (await client.put("/ssks/skills/SK-NONEXISTENT/domains/DOM-10", headers=admin_headers)).status_code == 404
     assert (await client.put("/ssks/skills/SK-601/domains/DOM-NONEXISTENT", headers=admin_headers)).status_code == 404
@@ -457,6 +487,7 @@ async def test_directionality_not_reversed_automatically(client: AsyncClient, ad
             "source_skill_id": "SK-702",
             "target_skill_id": "SK-701",
             "relationship_type": "PART_OF",
+            "evidence_note": "Calculus is a branch of mathematics",
         },
     )
     assert res.status_code == 201
@@ -497,6 +528,7 @@ async def test_candidate_approval_rollback_on_canonical_conflict(
             "source_skill_id": "SK-801",
             "target_skill_id": "SK-802",
             "relationship_type": "RELATED_TO",
+            "evidence_note": "Kotlin runs on the JVM alongside Java",
         },
     )
     assert rel_res.status_code == 201
@@ -504,7 +536,7 @@ async def test_candidate_approval_rollback_on_canonical_conflict(
     approve_res = await client.patch(
         f"/ssks/candidates/relationships/{cand_id}/review",
         headers=hr_headers,
-        json={"action": "APPROVED"},
+        json={"action": "APPROVED", "review_note": "Duplicate edge approval attempt"},
     )
     assert approve_res.status_code == 409
     assert "already exists" in approve_res.json()["detail"].lower()

@@ -4,7 +4,8 @@ from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import normalize_name
-from app.models.core import Domain, Skill, Role
+from app.models.core import Domain, Skill, Role, SkillMergeMapping, RoleMergeMapping
+from app.models.embeddings import SkillEmbeddingStatus
 from app.models.relationships import SkillDomain
 from app.repositories.base import ConflictError, commit_or_conflict, generate_prefixed_sequence_id
 from app.schemas.core import DomainCreate, DomainUpdate, SkillCreate, SkillUpdate, RoleCreate, RoleUpdate
@@ -33,8 +34,38 @@ class DomainRepository:
         return {d.domain_id: d for d in result.scalars().all()}
 
     async def get_by_code(self, code: str) -> Domain | None:
-        result = await self.session.execute(select(Domain).where(Domain.code == code))
+        result = await self.session.execute(select(Domain).where(func.upper(Domain.code) == code.strip().upper()))
         return result.scalars().first()
+
+    async def get_by_normalized_name(self, name: str, *, exclude_domain_id: str | None = None) -> Domain | None:
+        target_norm = normalize_name(name)
+        for dom in await self.get_all():
+            if exclude_domain_id and dom.domain_id == exclude_domain_id:
+                continue
+            if normalize_name(dom.name) == target_norm:
+                return dom
+        return None
+
+    async def count_active_references(self, domain_id: str) -> tuple[int, int]:
+        active_roles = (
+            await self.session.execute(
+                select(func.count(Role.role_id)).where(
+                    Role.domain_id == domain_id,
+                    Role.status == "ACTIVE",
+                )
+            )
+        ).scalar_one()
+        active_skills = (
+            await self.session.execute(
+                select(func.count(SkillDomain.skill_id))
+                .join(Skill, Skill.skill_id == SkillDomain.skill_id)
+                .where(
+                    SkillDomain.domain_id == domain_id,
+                    Skill.status == "ACTIVE",
+                )
+            )
+        ).scalar_one()
+        return int(active_roles), int(active_skills)
 
     async def create(self, data: DomainCreate) -> Domain:
         domain_dict = data.model_dump()
@@ -137,7 +168,9 @@ class SkillRepository:
                 text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
                 {"lock_key": "ssks_skill_id_seq"},
             )
-        skill_id = await generate_prefixed_sequence_id(self.session, Skill.skill_id, "SK-")
+        skill_id = await generate_prefixed_sequence_id(
+            self.session, Skill.skill_id, "SK-", sequence_name="seq_skill_id"
+        )
         skill = Skill(
             skill_id=skill_id,
             preferred_name=preferred_name,
@@ -147,37 +180,111 @@ class SkillRepository:
             status="ACTIVE",
         )
         self.session.add(skill)
+        self.session.add(
+            SkillEmbeddingStatus(
+                skill_id=skill_id,
+                sync_status="PENDING",
+            )
+        )
         await self.session.flush()
         return skill
 
     async def create(self, data: SkillCreate) -> Skill:
+        payload = data.model_dump(exclude={"domain_ids"})
+        domain_ids = list(data.domain_ids)
+
+        async def _persist(skill_id_val: str) -> Skill:
+            skill_obj = Skill(**{**payload, "skill_id": skill_id_val})
+            status_val = "NOT_REQUIRED" if skill_obj.status == "RETIRED" else "PENDING"
+            objs: list[object] = [
+                skill_obj,
+                SkillEmbeddingStatus(skill_id=skill_id_val, sync_status=status_val),
+            ]
+            for dom_id in domain_ids:
+                objs.append(SkillDomain(skill_id=skill_id_val, domain_id=dom_id))
+            await commit_or_conflict(self.session, *objs, refresh_targets=(skill_obj,))
+            return skill_obj
+
         if data.skill_id and data.skill_id.strip():
-            return await commit_or_conflict(self.session, Skill(**data.model_dump()))
+            return await _persist(data.skill_id.strip())
 
         for attempt in range(10):
             candidate_id = await generate_prefixed_sequence_id(
-                self.session, Skill.skill_id, "SK-", offset=attempt
+                self.session,
+                Skill.skill_id,
+                "SK-",
+                offset=attempt,
+                sequence_name="seq_skill_id",
             )
-            skill_dict = data.model_dump()
-            skill_dict["skill_id"] = candidate_id
             try:
-                return await commit_or_conflict(self.session, Skill(**skill_dict))
+                return await _persist(candidate_id)
             except ConflictError:
                 if attempt == 9:
                     raise ConflictError("Could not safely generate unique skill ID after retries")
                 continue
         raise ConflictError("Could not safely generate unique skill ID after retries")
 
+    async def count_domains(self, skill_id: str, *, active_only: bool = True) -> int:
+        stmt = (
+            select(func.count(SkillDomain.domain_id))
+            .join(Domain, Domain.domain_id == SkillDomain.domain_id)
+            .where(SkillDomain.skill_id == skill_id)
+        )
+        if active_only:
+            stmt = stmt.where(Domain.status == "ACTIVE")
+        return int((await self.session.execute(stmt)).scalar_one())
+
+    async def get_merge_target(self, retired_skill_id: str) -> SkillMergeMapping | None:
+        stmt = select(SkillMergeMapping).where(SkillMergeMapping.retired_skill_id == retired_skill_id)
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def list_merge_mappings(
+        self,
+        *,
+        surviving_skill_id: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> Sequence[SkillMergeMapping]:
+        stmt = select(SkillMergeMapping)
+        if surviving_skill_id:
+            stmt = stmt.where(SkillMergeMapping.surviving_skill_id == surviving_skill_id)
+        stmt = stmt.order_by(SkillMergeMapping.retired_skill_id).limit(limit).offset(offset)
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def _upsert_embedding_sync(self, skill_id: str, sync_status: str) -> SkillEmbeddingStatus:
+        existing = await self.session.get(SkillEmbeddingStatus, skill_id)
+        now = datetime.now(timezone.utc)
+        if existing is None:
+            existing = SkillEmbeddingStatus(skill_id=skill_id, sync_status=sync_status, requested_at=now)
+        else:
+            existing.sync_status = sync_status
+            existing.requested_at = now
+        return existing
+
     async def update(self, skill: Skill, data: SkillUpdate) -> Skill:
+        text_changed = (
+            ("preferred_name" in data.model_fields_set and data.preferred_name != skill.preferred_name)
+            or ("description" in data.model_fields_set and data.description != skill.description)
+        )
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(skill, field, value)
         skill.updated_at = datetime.now(timezone.utc)
-        return await commit_or_conflict(self.session, skill, refresh_targets=(skill,))
+        extra_objs: list[object] = [skill]
+        if skill.status == "RETIRED":
+            extra_objs.append(await self._upsert_embedding_sync(skill.skill_id, "NOT_REQUIRED"))
+        elif text_changed:
+            extra_objs.append(await self._upsert_embedding_sync(skill.skill_id, "STALE"))
+        await commit_or_conflict(self.session, *extra_objs, refresh_targets=(skill,))
+        return skill
 
     async def retire(self, skill: Skill) -> Skill:
         skill.status = "RETIRED"
         skill.updated_at = datetime.now(timezone.utc)
-        return await commit_or_conflict(self.session, skill, refresh_targets=(skill,))
+        status_row = await self._upsert_embedding_sync(skill.skill_id, "NOT_REQUIRED")
+        await commit_or_conflict(self.session, skill, status_row, refresh_targets=(skill,))
+        return skill
 
 
 class RoleRepository:
@@ -255,7 +362,9 @@ class RoleRepository:
                 text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
                 {"lock_key": "ssks_role_id_seq"},
             )
-        role_id = await generate_prefixed_sequence_id(self.session, Role.role_id, "RL-")
+        role_id = await generate_prefixed_sequence_id(
+            self.session, Role.role_id, "RL-", sequence_name="seq_role_id"
+        )
         role = Role(
             role_id=role_id,
             preferred_name=preferred_name,
@@ -267,13 +376,32 @@ class RoleRepository:
         await self.session.flush()
         return role
 
+    async def get_merge_target(self, retired_role_id: str) -> RoleMergeMapping | None:
+        stmt = select(RoleMergeMapping).where(RoleMergeMapping.retired_role_id == retired_role_id)
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def list_merge_mappings(
+        self,
+        *,
+        surviving_role_id: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> Sequence[RoleMergeMapping]:
+        stmt = select(RoleMergeMapping)
+        if surviving_role_id:
+            stmt = stmt.where(RoleMergeMapping.surviving_role_id == surviving_role_id)
+        stmt = stmt.order_by(RoleMergeMapping.retired_role_id).limit(limit).offset(offset)
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
     async def create(self, data: RoleCreate) -> Role:
         if data.role_id and data.role_id.strip():
             return await commit_or_conflict(self.session, Role(**data.model_dump()))
 
         for attempt in range(10):
             candidate_id = await generate_prefixed_sequence_id(
-                self.session, Role.role_id, "RL-", offset=attempt
+                self.session, Role.role_id, "RL-", offset=attempt, sequence_name="seq_role_id"
             )
             role_dict = data.model_dump()
             role_dict["role_id"] = candidate_id

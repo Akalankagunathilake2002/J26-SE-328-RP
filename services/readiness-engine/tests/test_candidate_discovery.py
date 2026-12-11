@@ -728,7 +728,7 @@ def test_17_ssks_authorization_rejection_fails_fast_and_persists_error_summary(
     assert run.completed_at is not None
     assert run.error_summary is not None
     assert f"HTTP_{auth_status}" in run.error_summary
-    assert "require_hr_or_admin" in run.error_summary
+    assert "SSKS_INTERNAL_SERVICE_KEY" in run.error_summary
 
 
 def test_18_all_submissions_failing_with_server_errors_persist_failed_run(
@@ -864,3 +864,32 @@ def test_20_zero_readiness_credit_even_when_high_cosine_embeddings_submitted(syn
     # Discovery uses live ssks.skill_embeddings without affecting completed readiness score.
     assert float(analysis.readiness_percentage or 0) == 0.0
     assert c04_payload["readinessScore"] == 0.0
+
+
+def test_21_submit_candidate_sends_internal_service_key_header(monkeypatch):
+    from app.config.settings import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ssks_internal_service_key", "c03-test-service-secret")
+    captured_headers = {}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.update(dict(request.headers))
+        return httpx.Response(status_code=201, json={"candidate_relationship_id": "CR-201"})
+
+    async def _run():
+        transport = httpx.MockTransport(mock_handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await submit_candidate_to_ssks(
+                client=client,
+                ssks_base_url="http://ssks:8005",
+                source_skill_id="SK-01",
+                target_skill_id="SK-02",
+                similarity_score=0.88,
+                analysis_id=uuid.uuid4(),
+            )
+
+    success, outcome = run_coro(_run())
+    assert success is True
+    assert outcome == "CREATED"
+    assert captured_headers.get("x-internal-service-key") == "c03-test-service-secret"

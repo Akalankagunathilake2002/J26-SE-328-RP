@@ -15,13 +15,60 @@ from scripts.migration.common import ColumnContract, EXPECTED_NEON_V2_SCHEMA, TA
 
 
 def test_orm_models_match_neon_v2_schema_contract():
-    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql (post-006)."""
+    """Verify every SQLAlchemy table, column, nullability, and PK matches setup.sql (post-006 & post-007)."""
     expected_schema = {
         k: v for k, v in EXPECTED_NEON_V2_SCHEMA.items() if k != "role_domains"
     }
     roles_cols = list(expected_schema["roles"])
     roles_cols.insert(3, ColumnContract("domain_id", "varchar", 50, True))
     expected_schema["roles"] = roles_cols
+
+    cand_cols = list(expected_schema["candidate_entities"]) + [
+        ColumnContract("is_quarantined", "bool", None, False),
+        ColumnContract("quarantine_reason", "text", None, True),
+    ]
+    expected_schema["candidate_entities"] = cand_cols
+
+    cand_rel_cols = [
+        ColumnContract("reviewed_by", "uuid", None, True) if c.name == "reviewed_by" else c
+        for c in expected_schema["candidate_skill_relationships"]
+    ]
+    rev_idx = next(i for i, c in enumerate(cand_rel_cols) if c.name == "review_status") + 1
+    cand_rel_cols.insert(rev_idx, ColumnContract("assessment_outcome", "varchar", 50, True))
+    expected_schema["candidate_skill_relationships"] = cand_rel_cols
+
+    expected_schema["role_merge_mappings"] = [
+        ColumnContract("mapping_id", "uuid", None, False),
+        ColumnContract("retired_role_id", "varchar", 50, False),
+        ColumnContract("surviving_role_id", "varchar", 50, False),
+        ColumnContract("merge_reason", "text", None, True),
+        ColumnContract("merged_by", "uuid", None, True),
+        ColumnContract("merged_at", "timestamptz", None, False),
+    ]
+    expected_schema["skill_merge_mappings"] = [
+        ColumnContract("mapping_id", "uuid", None, False),
+        ColumnContract("retired_skill_id", "varchar", 50, False),
+        ColumnContract("surviving_skill_id", "varchar", 50, False),
+        ColumnContract("merge_reason", "text", None, True),
+        ColumnContract("merged_by", "uuid", None, True),
+        ColumnContract("merged_at", "timestamptz", None, False),
+    ]
+    expected_schema["skill_embedding_status"] = [
+        ColumnContract("skill_id", "varchar", 50, False),
+        ColumnContract("embedding_model", "varchar", 150, False),
+        ColumnContract("sync_status", "varchar", 30, False),
+        ColumnContract("expected_text_hash", "bpchar", 64, True),
+        ColumnContract("last_error", "text", None, True),
+        ColumnContract("requested_at", "timestamptz", None, False),
+        ColumnContract("synced_at", "timestamptz", None, True),
+    ]
+
+    expected_pks = {
+        **TABLE_PRIMARY_KEYS,
+        "role_merge_mappings": ("mapping_id",),
+        "skill_merge_mappings": ("mapping_id",),
+        "skill_embedding_status": ("skill_id",),
+    }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())
 
@@ -38,7 +85,7 @@ def test_orm_models_match_neon_v2_schema_contract():
                 assert isinstance(col.type, sa.Uuid), f"Expected UUID column for {table_name}.{spec.name}"
 
         actual_pk = tuple(col.name for col in table.primary_key.columns)
-        assert actual_pk == TABLE_PRIMARY_KEYS[table_name], f"PK mismatch on {table_name}"
+        assert actual_pk == expected_pks[table_name], f"PK mismatch on {table_name}"
 
 
 def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():
@@ -94,6 +141,20 @@ def test_postgresql_dialect_sql_compilation_for_vectors_and_uuid_search():
     assert "FOR UPDATE" in compiled_lock
 
 
+def test_normalize_asyncpg_url_for_neon_pooler():
+    """Verify libpq-style Neon URLs are translated cleanly for asyncpg and pooler search_path."""
+    from app.db.session import normalize_asyncpg_url
+
+    url, connect_args, schema = normalize_asyncpg_url(
+        "postgresql://user:pass@ep-test-pooler.aws.neon.tech/skillaro?sslmode=require&channel_binding=require",
+        db_schema="ssks",
+    )
+    assert url == "postgresql+asyncpg://user:pass@ep-test-pooler.aws.neon.tech/skillaro"
+    assert connect_args["ssl"] == "require"
+    assert connect_args["server_settings"] == {"search_path": "ssks, public"}
+    assert schema == "ssks"
+
+
 @pytest.mark.anyio
 async def test_postgres_live_readonly_compatibility_if_configured():
     """When SSKS_PG_TEST_URL is provided, verify ORM queries execute cleanly against PostgreSQL."""
@@ -101,15 +162,15 @@ async def test_postgres_live_readonly_compatibility_if_configured():
     if not pg_url:
         pytest.skip("SSKS_PG_TEST_URL not set; skipping live PostgreSQL test")
 
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.db.session import create_configured_async_engine
 
     schema = os.environ.get("DB_SCHEMA", "ssks")
-    engine = create_async_engine(
-        pg_url,
-        connect_args={"server_settings": {"search_path": f"{schema}, public"}},
-    )
+    engine = create_configured_async_engine(pg_url, db_schema=schema)
     try:
         async with AsyncSession(engine) as session:
+            active_schema = (await session.execute(sa.text("SELECT current_schema()"))).scalar_one()
+            assert active_schema == schema
             skills_count = (await session.execute(sa.text("SELECT count(*) FROM skills"))).scalar_one()
             emb_row = (await session.scalars(select(SkillEmbedding).limit(1))).first()
             rel_rows = (

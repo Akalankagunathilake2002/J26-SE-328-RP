@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.api.dependencies import (
     get_candidate_relationship_service,
+    require_hr_admin_or_service,
     require_hr_or_admin,
 )
 from app.core.security import Principal
@@ -27,7 +28,7 @@ router = APIRouter(prefix="/candidates/relationships", tags=["candidate-relation
 async def submit_candidate_relationship(
     data: CandidateRelationshipCreate,
     service: CandidateRelationshipService = Depends(get_candidate_relationship_service),
-    _=Depends(require_hr_or_admin),
+    _=Depends(require_hr_admin_or_service),
 ):
     return await service.submit_candidate(data)
 

@@ -1,0 +1,8 @@
+"mapping_id","retired_role_id","surviving_role_id","merge_reason","merged_by","merged_at"
+"29f08f83-6673-5d61-9829-d783f30adc27","RL-000020","RL-000011","Consolidate O*NET plural Marketing Managers into canonical Marketing Manager (RL-000011)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"b9394314-9aee-560f-bf48-e5a0567a1ca7","RL-000024","RL-000018","Consolidate O*NET plural Human Resources Managers into canonical Human Resources Manager (RL-000018)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"4e03470e-4ce4-5a11-bb1a-00e09c557fa7","RL-000032","RL-000015","Consolidate O*NET plural Web Developers into canonical Web Developer (RL-000015)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"e4225a65-4546-551d-a6d4-4dc1d3603b9b","RL-000034","RL-000006","Consolidate O*NET plural Data Scientists into canonical Data Scientist (RL-000006)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"4ab5b0f8-2b05-5249-b61a-b15712d5ea55","RL-000071","RL-000028","Consolidate Cybersecurity Analyst into Information Security Analyst (RL-000028)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"e530e6f0-3dc6-5d26-b59b-f14c58ab928d","RL-000078","RL-000016","Consolidate custom acronym HR Officer into canonical Human Resources Officer (RL-000016)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"
+"19785c2e-d711-596d-9c12-e69cfc6971bc","RL-000079","RL-000018","Consolidate custom acronym HR Manager into canonical Human Resources Manager (RL-000018)","e36ff966-a815-4cd1-a9a9-2cdfbf3faf1f","2026-12-11 12:00:00+00"

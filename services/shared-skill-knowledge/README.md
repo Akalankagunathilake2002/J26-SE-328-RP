@@ -12,7 +12,7 @@ SSKS provides a common source of skill knowledge so that each component does not
 |---|---|
 | C01 – Job Market Intelligence Engine | Normalizes skills extracted from job postings to canonical skill IDs. |
 | C02 – Student Skill Profile Builder | Normalizes skills submitted by students. |
-| C03 – Readiness Engine | Uses verified skill knowledge through a local cache for matching, skill-gap analysis, and readiness assessment. |
+| C03 – Readiness Engine | Reads SSKS knowledge directly via PostgreSQL read-only schema grants and `X-Internal-Service-Key` for candidate relationship submission. |
 | C04 – Personalized Learning | Can use skill relationships, especially prerequisites, to support learning paths. |
 
 **Boundary:** SSKS manages shared skill knowledge and its review workflows. It does not calculate student-job matching scores or career readiness scores.
@@ -35,41 +35,50 @@ services/shared-skill-knowledge/
 │   │   ├── aliases.py
 │   │   ├── relationships.py
 │   │   ├── sources.py
+│   │   ├── embeddings.py
 │   │   └── candidates.py
 │   ├── schemas/
 │   │   ├── core.py
+│   │   ├── aliases.py
 │   │   ├── normalization.py
 │   │   ├── relationships.py
 │   │   ├── candidates.py
-│   │   └── snapshots.py
+│   │   └── embeddings.py
 │   ├── repositories/
+│   │   ├── base.py
 │   │   ├── core.py
+│   │   ├── aliases.py
+│   │   ├── sources.py
 │   │   ├── candidates.py
 │   │   ├── relationships.py
-│   │   └── snapshots.py
+│   │   └── embeddings.py
 │   ├── services/
 │   │   ├── core.py
+│   │   ├── aliases.py
 │   │   ├── normalization.py
 │   │   ├── candidates.py
 │   │   ├── relationships.py
-│   │   └── snapshots.py
+│   │   └── embeddings.py
 │   └── api/
 │       ├── dependencies.py
 │       └── routers/
 │           ├── domains.py
 │           ├── skills.py
 │           ├── roles.py
+│           ├── aliases.py
 │           ├── skill_domains.py
 │           ├── normalization.py
 │           ├── candidates.py
 │           ├── relationships.py
 │           ├── candidate_relationships.py
-│           └── snapshots.py
+│           └── embeddings.py
 ├── migrations/
 ├── scripts/
 │   ├── db_import/
-│   └── import_prep/
+│   ├── import_prep/
+│   └── migration/
 ├── seed/
+│   ├── ssks_neon_import/
 │   └── import_ready/
 ├── tests/
 ├── Dockerfile
@@ -85,21 +94,22 @@ The structure follows a layered design:
 - **Repositories:** Handle database queries and persistence.
 - **Models:** Define the database entities and relationships.
 - **Scripts and seed files:** Support offline data preparation and import.
-- **Tests:** Check the API, business rules, review workflows, and snapshot behavior.
+- **Tests:** Check the API, business rules, taxonomy invariants, normalization, review workflows, and seed integrity.
 
 ## 3. Main Data Concepts
 
 | Concept | Purpose |
 |---|---|
-| Canonical skills | Authoritative skill records with stable `SK-xxxxxx` IDs. |
-| Canonical roles | Authoritative job-role records with stable `RL-xxxxxx` IDs and at most one canonical domain (`roles.domain_id`, `0..1`). |
-| Domains | Group skills (`0..N` via `skill_domains`) and roles (`0..1` via `roles.domain_id`) into areas such as IT, HR, and Business. |
-| Aliases | Store alternative names for canonical skills or roles. Only verified aliases are used for normalization. |
-| External IDs | Connect canonical entities to identifiers from external taxonomies. |
-| Knowledge sources | Record source systems such as ESCO, O*NET, and custom sources. |
-| Skill relationships | Store typed, directional links between canonical skills. |
-| Candidate entities | Hold proposed skills or roles awaiting review. |
-| Candidate relationships | Hold proposed relationships awaiting review. |
+| Canonical skills | Authoritative skill records with stable `SK-xxxxxx` IDs, `1..N` active domain assignments when `ACTIVE`, and historical `skill_merge_mappings` for retired duplicates. |
+| Canonical roles | Authoritative job-role records with stable `RL-xxxxxx` IDs, `0..1` canonical domain (`roles.domain_id`), and `role_merge_mappings` for retired duplicates. |
+| Domains | Governed functional areas (`DOM-IT`, `DOM-HR`, `DOM-BUS`, `DOM-AGR`, plus approved admin additions). Distinct from C01 industry sectors. |
+| Aliases | Store alternative names for canonical skills or roles (`VERIFIED` or `UNVERIFIED`), mutually exclusive with active canonical names and self-names. |
+| External IDs | Connect canonical entities to identifiers from external taxonomies (`ESCO`, `ONET`, `ONET_SOFTWARE`, `C02_CUSTOM`, `SSKS_CURATION`). |
+| Knowledge sources | Record source systems and sync metadata. |
+| Skill relationships | Store one-direction, verified/unverified acyclic links between active canonical skills (`EQUIVALENT_TO`, `BROADER_THAN`, `NARROWER_THAN`, `PART_OF`, `PREREQUISITE_OF`, `RELATED_TO`), with query-time inverse projection. |
+| Candidate entities | Hold proposed skills or roles awaiting review, with submission tracking, merge-as-alias support, and test-artifact quarantine. |
+| Candidate relationships | Hold proposed skill relationships (`PENDING`, `APPROVED`, `REJECTED`) and reviewer assessment outcomes (`ASSESSED`: `NO_RELATION` / `INSUFFICIENT_EVIDENCE`). |
+| Skill embeddings & sync status | Store 384-dim vectors alongside explicit `PENDING` / `STALE` / `READY` / `NOT_REQUIRED` sync tracking in `skill_embedding_status`. |
 
 A candidate is separate from a canonical entity until it is approved. In the current entity workflow, approval creates a canonical skill or role; approval as an alias is a possible future enhancement.
 
@@ -113,17 +123,23 @@ All endpoints use the `/ssks` prefix. The following are the current documented e
 |---|---|---|
 | GET | `/ssks/health` | Check service health. |
 | GET | `/ssks/domains/` | List domains. |
-| POST | `/ssks/domains/` | Create a domain. |
+| POST | `/ssks/domains/` | Create a governed domain (requires code & 10+ char description). |
+| PATCH | `/ssks/domains/{domain_id}` | Update domain metadata. |
+| POST | `/ssks/domains/{domain_id}/retire` | Retire an unreferenced domain. |
 | GET | `/ssks/skills/` | List skills, with pagination and filters. |
-| GET | `/ssks/skills/{skill_id}` | Retrieve a skill by ID. |
-| POST | `/ssks/skills/` | Create a canonical skill. |
+| GET | `/ssks/skills/merge-mappings` | List historical skill merge mappings (`retired_skill_id` -> `surviving_skill_id`). |
+| GET | `/ssks/skills/{skill_id}` | Retrieve a skill by ID (includes `merged_into_skill_id` when retired & merged). |
+| POST | `/ssks/skills/` | Create a canonical skill (`ACTIVE` skills require >=1 `domain_ids`). |
+| PATCH | `/ssks/skills/{skill_id}` | Update an active/inactive skill (marks embedding `STALE` on text changes). |
+| POST | `/ssks/skills/{skill_id}/retire` | Retire a canonical skill (marks embedding `NOT_REQUIRED`). |
 | GET | `/ssks/roles/` | List roles, with pagination and filters. |
-| GET | `/ssks/roles/{role_id}` | Retrieve a role by ID. |
+| GET | `/ssks/roles/merge-mappings` | List historical role merge mappings (`retired_role_id` -> `surviving_role_id`). |
+| GET | `/ssks/roles/{role_id}` | Retrieve a role by ID (includes `merged_into_role_id` when retired & merged). |
 | POST | `/ssks/roles/` | Create a canonical role. |
+| PATCH | `/ssks/roles/{role_id}` | Update an active/inactive role. |
+| POST | `/ssks/roles/{role_id}/retire` | Retire a canonical role. |
 
-The list endpoints support pagination and applicable filters, including status and domain. The skills endpoint also supports skill type and skill nature filters.
-
-**Note:** Update and delete operations for canonical skills and roles are planned enhancements, not part of the currently documented endpoint set.
+The list endpoints support pagination and applicable filters, including status and domain. The skills endpoint also supports skill type and skill nature filters. Retired entities are read-only and preserved for historical traceability.
 
 ### 4.2 Normalization
 
@@ -146,16 +162,19 @@ Fuzzy suggestions do not automatically create entities or confirm a match.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/ssks/candidates/entities` | Submit a candidate skill or role. |
+| POST | `/ssks/candidates/entities` | Submit a candidate skill or role (`is_quarantined=true` auto-flagged for test markers). |
 | GET | `/ssks/candidates/entities` | List candidates with applicable filters. |
+| POST | `/ssks/candidates/entities/status` | Batch lookup candidate resolution status. |
 | GET | `/ssks/candidates/entities/{id}` | Retrieve a candidate. |
-| PATCH | `/ssks/candidates/entities/{id}/review` | Approve or reject a candidate. |
+| PATCH | `/ssks/candidates/entities/{id}/review` | Review a candidate (`APPROVE_NEW`, `MAP_EXISTING`, `REJECT`; admin JWT). |
+| POST | `/ssks/candidates/entities/{id}/merge-as-alias` | Attach candidate as canonical alias (`admin` JWT). |
+| POST | `/ssks/candidates/entities/{id}/quarantine` | Quarantine a noisy/test candidate (`admin` JWT). |
 
 The current workflow checks for duplicate canonical names, verified aliases, and pending candidates before accepting a submission.
 
-When approved, a candidate becomes a canonical skill or role. When rejected, it remains a rejected candidate and does not become a canonical entity.
+When approved, a candidate becomes a canonical skill or role (with required domain assignment for active skills) or maps to an existing entity. Quarantined candidates cannot be approved into the canonical catalogue.
 
-Review endpoints currently require a non-empty `X-Reviewer-Id` header. This is a placeholder check, not full authentication or role-based authorization.
+All review endpoints require authenticated JWTs with the required role (`hr` or `admin`).
 
 ### 4.4 Canonical skill relationships
 
@@ -169,16 +188,16 @@ Review endpoints currently require a non-empty `X-Reviewer-Id` header. This is a
 
 Supported types are `EQUIVALENT_TO`, `BROADER_THAN`, `NARROWER_THAN`, `PART_OF`, `PREREQUISITE_OF`, and `RELATED_TO`.
 
-Relationships are directional. SSKS does not automatically create a reverse relationship. Self-referencing relationships and duplicate relationships of the same type are rejected.
+Relationships are stored in one authoritative direction. Passing `include_inverses=true` to `GET /ssks/relationships` projects symmetric/inverse edges at query time (`is_derived_inverse=true`). Self-references, symmetric/inverse duplicates, inactive endpoints, `VERIFIED` edges without evidence, and hierarchical DAG cycles (`PART_OF`, `PREREQUISITE_OF`, `BROADER_THAN`/`NARROWER_THAN`) are rejected.
 
 ### 4.5 Candidate relationship workflow: Refine & Verify Workbench
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/ssks/candidates/relationships` | Submit a proposed relationship between existing skills. |
+| POST | `/ssks/candidates/relationships` | Submit a proposed relationship (`hr`, `admin`, or C03 `X-Internal-Service-Key`). |
 | GET | `/ssks/candidates/relationships` | List relationship candidates with filters and pagination. |
 | GET | `/ssks/candidates/relationships/{id}` | Retrieve a relationship candidate by ID. |
-| PATCH | `/ssks/candidates/relationships/{id}/review` | Review candidate (approve with overrides and evidence, or reject). |
+| PATCH | `/ssks/candidates/relationships/{id}/review` | Review candidate (`APPROVE`, `REJECT`, or `ASSESS` with `NO_RELATION` / `INSUFFICIENT_EVIDENCE`; `hr` or `admin` JWT only). |
 
 #### Candidate Review Request Schema (`PATCH /ssks/candidates/relationships/{id}/review`)
 
@@ -196,25 +215,25 @@ The review endpoint enables an administrator to refine and verify candidate rela
 }
 ```
 
-- **`action`** (*required*): `"APPROVE"` or `"REJECT"`.
+- **`action`** (*required*): `"APPROVE"`, `"REJECT"`, or `"ASSESS"`.
+- **`assessment_outcome`** (*required for `ASSESS`*): `"NO_RELATION"` or `"INSUFFICIENT_EVIDENCE"` (or optional metadata on `REJECT`). Assessment outcomes remain on `candidate_skill_relationships` and do not insert edges into canonical `skill_relationships`.
 - **`source_skill_id`** (*optional override*): The reviewed source skill ID. Falls back to candidate proposal if omitted.
 - **`target_skill_id`** (*optional override*): The reviewed target skill ID. Falls back to candidate proposal if omitted.
 - **`relationship_type`** (*optional override*): One of the 6 canonical SSKS relationship types (`EQUIVALENT_TO`, `BROADER_THAN`, `NARROWER_THAN`, `PART_OF`, `PREREQUISITE_OF`, `RELATED_TO`). Falls back to candidate proposal if omitted.
 - **`review_note`** (*optional*): Administrative review comment or audit note.
-- **`evidence_description`** (*optional*): Technical justification or reference explanation supporting the relationship.
+- **`evidence_description`** (*optional*): Technical justification or reference explanation supporting the relationship (required alongside `review_note` when approving `VERIFIED`).
 - **`evidence_url`** (*optional*): Valid HTTP/HTTPS URL referencing authoritative documentation or external specifications.
 
 #### Validation & Approval Behavior
 
 1. **Review Status Eligibility:** Only candidates with `review_status = "PENDING"` can be reviewed. Submitting a review for an already-reviewed candidate returns `409 Conflict`.
 2. **Self-Referential Check:** Source and target skill IDs must be different (`422 Unprocessable Entity`).
-3. **Relationship Types:** Must match one of the 6 canonical ontology types (`422 Unprocessable Entity`). Directional semantics are strictly preserved (e.g. `React → PART_OF → MERN Stack`).
-4. **Canonical Skill Existence:** Both resolved skills must exist in the canonical skills table (`404 Not Found`).
-5. **Duplicate / Conflict Prevention:** Checks whether a canonical relationship of that type already exists between the skills (`409 Conflict`).
-6. **Transactional Atomicity:** Canonical relationship creation and candidate approval are executed in the same database transaction. Any failure or conflict rolls back both operations, leaving the candidate `PENDING`.
-7. **Provenance Persistence:** `evidence_description`, `evidence_url`, `reviewed_by` (from `X-Reviewer-Id`), and review timestamp are persisted onto both the `skill_relationships` record and the `candidate_skill_relationships` audit record, with `canonical_relationship_id` linking the two.
-8. **Knowledge Publication:** Approving a relationship updates the computed snapshot content hash (`vYYYYMMDD-{hash}`). The new relationship is immediately exported via `/ssks/snapshots/export` and reported in `/ssks/snapshots/metadata`.
-9. **Rejection Safety:** Rejecting a candidate records the `review_note` and reviewer identity without creating any canonical relationship or updating snapshot versions.
+3. **Relationship Types:** Must match one of the 6 canonical ontology types (`422 Unprocessable Entity`). Directional semantics are strictly preserved (e.g. `React -> PART_OF -> MERN Stack`).
+4. **Canonical Skill Existence & Active Status:** Both resolved skills must exist and be `ACTIVE` (`404`/`422`).
+5. **Duplicate / Conflict / Cycle Prevention:** Blocks duplicate edges, inverse/symmetric conflicts (`409 Conflict`), and hierarchical DAG cycles (`422 Unprocessable Entity`).
+6. **Transactional Atomicity:** Canonical relationship creation and candidate approval execute atomically; failures roll back leaving the candidate `PENDING`.
+7. **Provenance Persistence:** `evidence_description`, `evidence_url`, `reviewed_by` (authenticated reviewer UUID), and review timestamp are persisted onto both records.
+8. **Assessment & Rejection Safety:** `ASSESS` (`NO_RELATION` / `INSUFFICIENT_EVIDENCE`) and `REJECT` record reviewer identity and rationale without creating canonical relationship edges.
 
 ### 4.6 Domain associations
 
@@ -228,58 +247,51 @@ The review endpoint enables an administrator to refine and verify candidate rela
 
 These endpoints manage many-to-many domain associations separately from creating canonical skills or roles.
 
-### 4.7 Knowledge snapshots
+### 4.7 Skill embeddings & sync tracking
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/ssks/snapshots/export` | Export a knowledge snapshot. |
-| POST | `/ssks/snapshots/export` | Alternative snapshot export endpoint. |
-| GET | `/ssks/snapshots/metadata` | Retrieve snapshot version and entity counts. |
-| GET | `/ssks/snapshots/validate` | Check whether a cached version is current. |
-
-The `consumer` query parameter defaults to `SkillGap` in the current implementation. The consuming component is referred to here as the Readiness Engine (C03).
-
-The current snapshot includes active skills and domains, verified aliases, verified relationships between active skills, skill-domain information, skill external identifiers, and registered knowledge sources. Skill descriptions are included in the export.
-
-The version fingerprint helps detect changes in exported knowledge. The Readiness Engine is responsible for its own cache storage and synchronization schedule. Role snapshots are not currently included in the export schema.
+| GET | `/ssks/embeddings/skills/status` | List explicit skill embedding sync states (`PENDING`, `STALE`, `READY`, `NOT_REQUIRED`; `admin` JWT). |
+| GET | `/ssks/embeddings/skills` | List stored 384-dim skill embeddings (`admin` JWT). |
+| GET | `/ssks/embeddings/skills/{skill_id}` | Get embeddings for a skill (`admin` JWT). |
+| PUT | `/ssks/embeddings/skills/{skill_id}` | Upsert a 384-dim skill embedding and mark sync state `READY` (`admin` JWT). |
+| POST | `/ssks/embeddings/skills/batch-upsert` | Batch upsert skill embeddings (`admin` JWT). |
+| DELETE | `/ssks/embeddings/skills/{skill_id}` | Delete embeddings and reset sync state to `PENDING` (`admin` JWT). |
 
 ## 5. Knowledge Flow
 
 The intended flow between components is:
 
-1. C01 and C02 submit skill or role names for normalization.
+1. C01 and C02 submit skill or role names for normalization (`POST /ssks/normalize/*`).
 2. SSKS returns canonical matches, verified-alias matches, fuzzy suggestions, or unmatched results.
-3. Unknown entities can be submitted for review instead of being added automatically.
-4. Authorized review processes can promote approved candidates into canonical knowledge.
-5. C03 retrieves a knowledge snapshot and maintains its own local cache.
-6. C03 applies its matching and readiness rules using the relevant cached knowledge.
+3. Unknown entities are submitted as candidates (`POST /ssks/candidates/entities`) with suggested domain IDs and reviewed cleanly by admins.
+4. C03 reads active SSKS tables/embeddings directly from PostgreSQL and proposes candidate relationships via `POST /ssks/candidates/relationships` using `X-Internal-Service-Key`.
+5. HR/Admin reviewers approve positive relationships (requiring evidence and cycle checks) or record `ASSESSED` (`NO_RELATION` / `INSUFFICIENT_EVIDENCE`) outcomes.
 
-SSKS remains the authoritative source. A local cache in C03 is a copy used for performance, not a replacement for SSKS ownership.
+## 6. Current Implementation and Authentication
 
-## 6. Current Implementation and Limitations
-
-The current implementation includes core entity endpoints, normalization, candidate workflows, relationship management, domain associations, and snapshot export and validation.
+The current implementation includes core entity endpoints, historical merge-mapping lookups, normalization, candidate entity/relationship workflows, ontology governance, domain associations, and embedding synchronization tracking.
 
 ### Authentication, Human RBAC, and Internal Service Auth
 
 SSKS verifies human callers via `Authorization: Bearer <jwt>` (signed with `JWT_SECRET`, resolving missing `role` claims via `AUTH_URL/me`) using the authoritative Auth roles:
 
-- `user`: Read published canonical knowledge, read verified aliases/relationships, and call skill/role normalization.
-- `hr`: All `user` permissions, plus view unverified aliases/relationships, submit candidate entities, view candidate queues, and approve/reject candidates.
-- `admin`: Full SSKS management permissions (canonical CRUD/retire, alias/relationship CRUD & verification, merge-as-alias, domain associations, embeddings).
+- `user`: Read published canonical knowledge, read verified aliases/relationships, read merge mappings, and call skill/role normalization.
+- `hr`: All `user` permissions, plus view unverified aliases/relationships, submit and review candidate relationships, and submit candidate entities.
+- `admin`: Full SSKS management permissions (canonical CRUD/retire, alias/relationship CRUD & verification, merge-as-alias, quarantine, domain associations, embeddings).
 
-#### Internal Service-to-Service Authentication (C01 & C02)
+#### Internal Service-to-Service Authentication (C01, C02 & C03)
 
-Automated internal services (such as C01 and C02) authenticate without impersonating human HR/Admin accounts by sending a dedicated shared credential header:
+Automated internal services authenticate without impersonating human HR/Admin accounts by sending a dedicated shared credential header:
 
 - **Header:** `X-Internal-Service-Key: <key>`
-- **Environment variable:** `INTERNAL_SERVICE_KEY` (or `SSKS_INTERNAL_SERVICE_KEY` in `infrastructure/.env`), minimum 32 characters. Fails closed (`503` if unconfigured, `401` if invalid).
+- **Environment variable:** `INTERNAL_SERVICE_KEY` (or `SSKS_INTERNAL_SERVICE_KEY`), minimum 32 characters. Fails closed (`503` if unconfigured, `401` if invalid).
 - **Permitted endpoints (least privilege):**
-  - `POST /ssks/normalize/skills`
-  - `POST /ssks/normalize/roles`
-  - `POST /ssks/candidates/entities`
-  - `GET /ssks/roles/` and `GET /ssks/roles/{role_id}` (read-only; C01 fills its role profiles' `domain_id` from `RoleOut.domain_id`)
-- **Denied:** Candidate review, candidate queues, merge-as-alias, canonical CRUD/retire, alias verification, embeddings, and all administrative operations.
+  - `POST /ssks/normalize/skills` and `POST /ssks/normalize/roles`
+  - `POST /ssks/candidates/entities` and batch/read status lookups
+  - `POST /ssks/candidates/relationships` (C03 automated discovery submission; always lands `PENDING`)
+  - `GET /ssks/roles/`, `GET /ssks/roles/{role_id}`, `GET /ssks/roles/merge-mappings`, and `GET /ssks/skills/merge-mappings`
+- **Denied:** Candidate review, merge-as-alias, quarantine, canonical CRUD/retire, alias verification, embeddings mutations, and all administrative operations.
 
 Example request from C01/C02:
 
@@ -294,10 +306,8 @@ Content-Type: application/json
 
 Important boundaries:
 
-- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or (for normalization, candidate entity submission, and reading canonical roles) a valid `X-Internal-Service-Key`.
-- **Consumer Cache Synchronization (C03):** SSKS exports immutable, version-fingerprinted snapshots (`vYYYYMMDD-{hash}`) on demand. The Readiness Engine (C03) maintains an independent local cache in PostgreSQL. Automatic cache push/invalidation (e.g. webhooks or event bus) is not currently implemented; C03 must synchronize via periodic snapshot validation (`/ssks/snapshots/validate`) or manual snapshot import scripts.
-- **Test Suite Environment:** The automated test suite executes on SQLite + aiosqlite for fast, isolated verification. Live PostgreSQL schema migrations are managed via idempotent SQL migrations in `migrations/003_refine_and_verify_candidate_relationships.sql` and `app/db/session.py`.
-- **Snapshot Scope:** The snapshot schema exports canonical skills, verified aliases, active domains, and verified canonical relationships. Role snapshots are not currently included in the snapshot export schema.
+- **Authorization Model:** Health (`GET /ssks/health`) is public. All other endpoints require a valid Bearer JWT or a valid `X-Internal-Service-Key` on permitted service routes.
+- **Test Suite Environment:** The unit/API suite runs on SQLite + aiosqlite for fast, isolated verification; PostgreSQL-specific concurrency and schema checks require `SSKS_PG_TEST_URL` pointing to the disposable test branch's `/skillaro` database (with `DB_SCHEMA=ssks`, never `/neondb` or production). Authoritative seeds live in `seed/ssks_neon_import/` and schema/data migrations in `migrations/`. See [docs/SSKS_NEON_DEPLOYMENT_RUNBOOK.md](docs/SSKS_NEON_DEPLOYMENT_RUNBOOK.md) for PgBouncer (`-pooler`), backup, and rollback procedures.
 
 ## 7. Planned Improvements
 
@@ -347,8 +357,8 @@ Run the automated tests from the service directory:
 pytest
 ```
 
-The tests cover core APIs, normalization, candidate review, relationships, domain associations, snapshots, and seed/import validation. Passing SQLite-based tests does not by itself prove that the service has been integrated successfully with a live PostgreSQL instance.
+The tests cover core APIs, normalization, taxonomy/seed invariants, candidate review, relationship governance, domain associations, embedding status tracking, and remediation quality gates. SQLite results must not be treated as proof of PostgreSQL concurrency without running `SSKS_PG_TEST_URL` (`/skillaro`, `DB_SCHEMA=ssks`) tests.
 
 ## 9. Key Takeaway
 
-**SSKS is the authoritative knowledge layer of Skillaro.** It centralizes canonical skills and roles, normalization, directional relationships, candidate review, and knowledge snapshot exports. The other components use this shared knowledge to perform their own tasks, while future authentication, provenance, alias-review, and synchronization improvements will strengthen the service's governance and integration.
+**SSKS is the authoritative knowledge layer of Skillaro.** It centralizes canonical skills and roles, historical merge mappings, normalization, directional acyclic relationships, candidate review, and embedding sync state.

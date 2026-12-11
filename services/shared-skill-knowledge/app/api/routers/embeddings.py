@@ -4,10 +4,36 @@ from app.api.dependencies import (
     get_embedding_service,
     require_admin,
 )
-from app.schemas.embeddings import SkillEmbeddingOut, SkillEmbeddingSummaryOut, SkillEmbeddingUpsert
+from app.schemas.embeddings import (
+    SkillEmbeddingOut,
+    SkillEmbeddingStatusOut,
+    SkillEmbeddingSummaryOut,
+    SkillEmbeddingUpsert,
+)
 from app.services.embeddings import EmbeddingService
 
 router = APIRouter(prefix="/embeddings", tags=["embeddings"])
+
+
+@router.get(
+    "/skills/status",
+    response_model=list[SkillEmbeddingStatusOut],
+    summary="List explicit skill embedding synchronization statuses (admin only)",
+)
+async def list_skill_embedding_statuses(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    sync_status: str | None = None,
+    skill_id: str | None = None,
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.list_sync_statuses(
+        limit=limit,
+        offset=offset,
+        sync_status=sync_status,
+        skill_id=skill_id,
+    )
 
 
 @router.get(

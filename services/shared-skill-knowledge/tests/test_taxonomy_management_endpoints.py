@@ -4,13 +4,39 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from app.models.core import Domain
 from app.models.sources import KnowledgeSource, RoleExternalId, SkillExternalId
 from tests.conftest import ADMIN_UUID, HR_UUID, TestingSessionLocal
+
+
+async def _seed_default_domain():
+    async with TestingSessionLocal() as session:
+        if await session.get(Domain, "DOM-IT") is None:
+            session.add(
+                Domain(
+                    domain_id="DOM-IT",
+                    code="IT",
+                    name="Information Technology",
+                    description="Information technology and software skills domain",
+                    status="ACTIVE",
+                )
+            )
+            await session.commit()
 
 
 async def _seed_core_and_sources():
     source_id = uuid.uuid4()
     async with TestingSessionLocal() as session:
+        if await session.get(Domain, "DOM-IT") is None:
+            session.add(
+                Domain(
+                    domain_id="DOM-IT",
+                    code="IT",
+                    name="Information Technology",
+                    description="Information technology and software skills domain",
+                    status="ACTIVE",
+                )
+            )
         session.add(
             KnowledgeSource(
                 source_id=source_id,
@@ -29,10 +55,11 @@ async def test_canonical_update_retire_and_duplicate_name_detection(
     client: AsyncClient, admin_headers, user_headers
 ):
     # Create domain, update, retire
+    await _seed_default_domain()
     d_res = await client.post(
         "/ssks/domains/",
         headers=admin_headers,
-        json={"code": "DATA", "name": "Data Science"},
+        json={"code": "DATA", "name": "Data Science", "description": "Data engineering and analytics domain"},
     )
     assert d_res.status_code == 201
     dom_id = d_res.json()["domain_id"]
@@ -41,7 +68,7 @@ async def test_canonical_update_retire_and_duplicate_name_detection(
     d_patch = await client.patch(
         f"/ssks/domains/{dom_id}",
         headers=admin_headers,
-        json={"name": "Data & Analytics", "description": "Updated"},
+        json={"name": "Data & Analytics", "description": "Updated analytics domain description"},
     )
     assert d_patch.status_code == 200
     assert d_patch.json()["name"] == "Data & Analytics"
@@ -54,7 +81,7 @@ async def test_canonical_update_retire_and_duplicate_name_detection(
     s1 = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json={"preferred_name": "PostgreSQL", "skill_type": "SOFTWARE_OR_TOOL"},
+        json={"preferred_name": "PostgreSQL", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
     )
     assert s1.status_code == 201
     s1_id = s1.json()["skill_id"]
@@ -62,14 +89,14 @@ async def test_canonical_update_retire_and_duplicate_name_detection(
     dup_s = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json={"preferred_name": "  postgresql  ", "skill_type": "SOFTWARE_OR_TOOL"},
+        json={"preferred_name": "  postgresql  ", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
     )
     assert dup_s.status_code == 409
 
     s2 = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json={"preferred_name": "MySQL", "skill_type": "SOFTWARE_OR_TOOL"},
+        json={"preferred_name": "MySQL", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
     )
     assert s2.status_code == 201
     s2_id = s2.json()["skill_id"]
@@ -128,7 +155,7 @@ async def test_alias_crud_verification_and_normalization(client: AsyncClient, ad
         await client.post(
             "/ssks/skills/",
             headers=admin_headers,
-            json={"preferred_name": "Kubernetes", "skill_type": "SOFTWARE_OR_TOOL"},
+            json={"preferred_name": "Kubernetes", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
         )
     ).json()
     rl = (
@@ -205,11 +232,12 @@ async def test_alias_crud_verification_and_normalization(client: AsyncClient, ad
 async def test_candidate_merge_as_alias_for_pending_and_approved_candidates(
     client: AsyncClient, admin_headers, hr_headers, user_headers
 ):
+    await _seed_default_domain()
     sk = (
         await client.post(
             "/ssks/skills/",
             headers=admin_headers,
-            json={"preferred_name": "PostgreSQL", "skill_type": "SOFTWARE_OR_TOOL"},
+            json={"preferred_name": "PostgreSQL", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
         )
     ).json()
     rl = (
@@ -303,14 +331,14 @@ async def test_sources_external_ids_and_source_existence_validation(
         await client.post(
             "/ssks/skills/",
             headers=admin_headers,
-            json={"preferred_name": "Python", "skill_type": "PROGRAMMING_LANGUAGE"},
+            json={"preferred_name": "Python", "skill_type": "PROGRAMMING_LANGUAGE", "domain_ids": ["DOM-IT"]},
         )
     ).json()
     sk2 = (
         await client.post(
             "/ssks/skills/",
             headers=admin_headers,
-            json={"preferred_name": "FastAPI", "skill_type": "SOFTWARE_OR_TOOL"},
+            json={"preferred_name": "FastAPI", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
         )
     ).json()
     rl = (
@@ -390,11 +418,12 @@ async def test_sources_external_ids_and_source_existence_validation(
 
 @pytest.mark.anyio
 async def test_embeddings_crud_and_validation(client: AsyncClient, admin_headers, service_headers):
+    await _seed_default_domain()
     sk = (
         await client.post(
             "/ssks/skills/",
             headers=admin_headers,
-            json={"preferred_name": "Docker", "skill_type": "SOFTWARE_OR_TOOL"},
+            json={"preferred_name": "Docker", "skill_type": "SOFTWARE_OR_TOOL", "domain_ids": ["DOM-IT"]},
         )
     ).json()
     sk_id = sk["skill_id"]

@@ -1,14 +1,16 @@
-from app.models.core import Skill, Role, Domain
+from app.models.core import Skill, Role, Domain, SkillMergeMapping, RoleMergeMapping
 from app.models.sources import KnowledgeSource, SkillExternalId, RoleExternalId
 from app.models.aliases import SkillAlias, RoleAlias
 from app.models.relationships import SkillDomain, SkillRelationship, CandidateSkillRelationship
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
-from app.models.embeddings import SkillEmbedding
+from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
 
 __all__ = [
     "Skill",
     "Role",
     "Domain",
+    "SkillMergeMapping",
+    "RoleMergeMapping",
     "KnowledgeSource",
     "SkillExternalId",
     "RoleExternalId",
@@ -20,4 +22,5 @@ __all__ = [
     "CandidateEntity",
     "CandidateEntitySubmission",
     "SkillEmbedding",
+    "SkillEmbeddingStatus",
 ]

@@ -446,14 +446,14 @@ test("createSsksDomain surfaces 401 authentication errors and 409 duplicate doma
   }
 });
 
-test("DomainsManagementView Create Domain form uses Domain Code AGR terminology without manual canonical ID entry", () => {
+test("DomainsManagementView Create Domain form enforces governed domain metadata without sector placeholders", () => {
   const viewSource = fs.readFileSync(
     path.join(SRC_DIR, "components/admin/knowledge/DomainsManagementView.tsx"),
     "utf8",
   );
-  assert.match(viewSource, /placeholder="e\.g\. Agriculture"/);
-  assert.match(viewSource, /placeholder="e\.g\. AGR"/);
-  assert.match(viewSource, /SSKS automatically assigns the canonical domain ID from the domain code/);
+  assert.doesNotMatch(viewSource, /placeholder="e\.g\. Agriculture"/);
+  assert.doesNotMatch(viewSource, /placeholder="e\.g\. AGR"/);
+  assert.match(viewSource, /distinct from employer industry sectors/);
   assert.doesNotMatch(viewSource, /DOM-DATA/);
   assert.doesNotMatch(viewSource, /DOM-\{CODE\}/);
 });

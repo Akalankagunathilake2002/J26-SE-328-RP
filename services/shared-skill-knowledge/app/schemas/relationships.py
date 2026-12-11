@@ -14,8 +14,9 @@ SkillRelationshipType = Literal[
 ]
 
 RelationshipVerificationStatus = Literal["VERIFIED", "UNVERIFIED"]
-CandidateRelationshipReviewStatus = Literal["PENDING", "APPROVED", "REJECTED"]
-CandidateRelationshipReviewAction = Literal["APPROVE", "REJECT", "APPROVED", "REJECTED"]
+CandidateAssessmentOutcome = Literal["RELATED_TO", "NO_RELATION", "INSUFFICIENT_EVIDENCE"]
+CandidateRelationshipReviewStatus = Literal["PENDING", "APPROVED", "REJECTED", "ASSESSED"]
+CandidateRelationshipReviewAction = Literal["APPROVE", "REJECT", "ASSESS", "APPROVED", "REJECTED", "ASSESSED"]
 
 Id50 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
 
@@ -80,6 +81,7 @@ class SkillRelationshipOut(BaseModel):
     reviewed_by: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
+    is_derived_inverse: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -102,6 +104,7 @@ class CandidateRelationshipCreate(BaseModel):
 
 class CandidateRelationshipReview(BaseModel):
     action: CandidateRelationshipReviewAction
+    assessment_outcome: CandidateAssessmentOutcome | None = None
     source_skill_id: Id50 | None = None
     target_skill_id: Id50 | None = None
     relationship_type: SkillRelationshipType | None = None
@@ -122,11 +125,12 @@ class CandidateRelationshipOut(BaseModel):
     proposed_relationship_type: SkillRelationshipType
     confidence_score: float | None = None
     review_status: CandidateRelationshipReviewStatus
+    assessment_outcome: CandidateAssessmentOutcome | None = None
     source_id: uuid.UUID | None = None
     review_note: str | None = None
     evidence_description: str | None = None
     evidence_url: str | None = None
-    reviewed_by: str | None = None
+    reviewed_by: uuid.UUID | None = None
     canonical_relationship_id: uuid.UUID | None = None
     canonical_relationship: SkillRelationshipOut | None = None
     created_at: datetime

@@ -1,10 +1,23 @@
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import HR_UUID
+from app.models.core import Domain
+from tests.conftest import HR_UUID, TestingSessionLocal
 
 
 async def create_test_skill(client: AsyncClient, admin_headers: dict, skill_id: str, name: str):
+    async with TestingSessionLocal() as session:
+        if await session.get(Domain, "DOM-IT") is None:
+            session.add(
+                Domain(
+                    domain_id="DOM-IT",
+                    code="IT",
+                    name="Information Technology",
+                    description="Information technology and software skills domain",
+                    status="ACTIVE",
+                )
+            )
+            await session.commit()
     res = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
@@ -13,6 +26,7 @@ async def create_test_skill(client: AsyncClient, admin_headers: dict, skill_id: 
             "preferred_name": name,
             "skill_type": "PROGRAMMING_SKILL",
             "status": "ACTIVE",
+            "domain_ids": ["DOM-IT"],
         },
     )
     assert res.status_code == 201, res.text
@@ -53,7 +67,7 @@ async def test_approve_candidate_without_overrides(client: AsyncClient, admin_he
 
     res = await client.patch(
         f"/ssks/candidates/relationships/{cand_id}/review",
-        json={"action": "APPROVE"},
+        json={"action": "APPROVE", "review_note": "Verified SQL to PostgreSQL broader hierarchy"},
         headers=hr_headers,
     )
     assert res.status_code == 200, res.text
@@ -162,7 +176,7 @@ async def test_persist_reviewer_and_review_timestamp_ignores_spoofed_headers(
 
     res = await client.patch(
         f"/ssks/candidates/relationships/{cand_id}/review",
-        json={"action": "APPROVE"},
+        json={"action": "APPROVE", "review_note": "Verified SQL to PostgreSQL broader hierarchy"},
         headers={
             **hr_headers,
             "X-Reviewer-Id": "spoofed-reviewer-id",
@@ -240,18 +254,24 @@ async def test_handle_duplicate_canonical_relationships(client: AsyncClient, adm
     await create_test_skill(client, admin_headers, "SK-I1", "C++")
     await create_test_skill(client, admin_headers, "SK-I2", "Rust")
 
-    await client.post(
+    setup_rel = await client.post(
         "/ssks/relationships",
         headers=admin_headers,
-        json={"source_skill_id": "SK-I1", "target_skill_id": "SK-I2", "relationship_type": "RELATED_TO"},
+        json={
+            "source_skill_id": "SK-I1",
+            "target_skill_id": "SK-I2",
+            "relationship_type": "RELATED_TO",
+            "evidence_note": "Systems languages",
+        },
     )
+    assert setup_rel.status_code == 201
 
     cand = await submit_candidate(client, hr_headers, "SK-I1", "SK-I2", "EQUIVALENT_TO")
     cand_id = cand["candidate_relationship_id"]
 
     res = await client.patch(
         f"/ssks/candidates/relationships/{cand_id}/review",
-        json={"action": "APPROVE", "relationship_type": "RELATED_TO"},
+        json={"action": "APPROVE", "relationship_type": "RELATED_TO", "review_note": "Duplicate edge test"},
         headers=hr_headers,
     )
     assert res.status_code == 409

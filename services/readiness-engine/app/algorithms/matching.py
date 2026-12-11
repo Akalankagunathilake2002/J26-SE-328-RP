@@ -1,3 +1,4 @@
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -258,11 +259,31 @@ def is_requirement_assessable(req: RequirementInput) -> bool:
     return True
 
 
-# Normalize skill term for case-insensitive and whitespace-invariant alias lookup
+_DASH_TRANSLATION = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u2032": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+    }
+)
+
+
+# Match SSKS normalize_name: strip format chars, NFKC normalize, translate dashes/quotes, casefold, collapse spaces.
 def normalize_term(term: str | None) -> str:
     if not term:
         return ""
-    return term.strip().lower()
+    cleaned = "".join(ch for ch in term if unicodedata.category(ch) != "Cf")
+    normalized = unicodedata.normalize("NFKC", cleaned).translate(_DASH_TRANSLATION)
+    return " ".join(normalized.casefold().split())
 
 
 # Index verified aliases by normalized alias text mapping to canonical skill ID

@@ -50,7 +50,7 @@ async def test_crud_domains(client, admin_headers, user_headers):
             "domain_id": "DOM-1",
             "name": "Information Technology",
             "code": "IT",
-            "description": "IT Domain",
+            "description": "Information Technology Domain",
         },
     )
     assert res.status_code == 201
@@ -73,8 +73,18 @@ async def _seed_domains():
         await session.commit()
 
 
-def _skill(skill_id="SK-1", **extra):
-    return {"skill_id": skill_id, "preferred_name": f"Skill {skill_id}", "skill_type": "KNOWLEDGE", **extra}
+def _skill(skill_id="SK-1", domain_ids=None, **extra):
+    payload = {
+        "skill_id": skill_id,
+        "preferred_name": f"Skill {skill_id}",
+        "skill_type": "KNOWLEDGE",
+        **extra,
+    }
+    if domain_ids is not None:
+        payload["domain_ids"] = domain_ids
+    elif payload.get("status", "ACTIVE") == "ACTIVE":
+        payload["domain_ids"] = ["DOM-IT"]
+    return payload
 
 
 @pytest.mark.anyio
@@ -84,11 +94,15 @@ async def test_domain_duplicates_and_required_fields(client, admin_headers, user
     assert [d["domain_id"] for d in before] == ["DOM-BUS", "DOM-HR", "DOM-IT"]
 
     dup_id = await client.post(
-        "/ssks/domains/", headers=admin_headers, json={"domain_id": "DOM-IT", "name": "X", "code": "X1"}
+        "/ssks/domains/",
+        headers=admin_headers,
+        json={"domain_id": "DOM-IT", "name": "X", "code": "X1", "description": "Duplicate domain id check"},
     )
     assert dup_id.status_code == 409
     dup_code = await client.post(
-        "/ssks/domains/", headers=admin_headers, json={"domain_id": "DOM-X", "name": "X", "code": "IT"}
+        "/ssks/domains/",
+        headers=admin_headers,
+        json={"domain_id": "DOM-X", "name": "X", "code": "IT", "description": "Duplicate domain code check"},
     )
     assert dup_code.status_code == 409
     missing = await client.post(
@@ -105,6 +119,7 @@ async def test_domain_duplicates_and_required_fields(client, admin_headers, user
 
 @pytest.mark.anyio
 async def test_skill_create_get_and_errors(client, admin_headers, user_headers):
+    await _seed_domains()
     res = await client.post(
         "/ssks/skills/", headers=admin_headers, json=_skill("SK-1", skill_nature="TECHNICAL")
     )
@@ -140,6 +155,7 @@ async def test_skill_create_get_and_errors(client, admin_headers, user_headers):
     ],
 )
 async def test_skill_type_allowed_values(client, admin_headers, skill_type):
+    await _seed_domains()
     res = await client.post("/ssks/skills/", headers=admin_headers, json=_skill("SK-T", skill_type=skill_type))
     assert res.status_code == 201
 
@@ -150,21 +166,18 @@ async def test_skill_pagination_and_filters(client, admin_headers, user_headers)
     await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json=_skill("SK-1", skill_type="KNOWLEDGE", skill_nature="TECHNICAL"),
+        json=_skill("SK-1", skill_type="KNOWLEDGE", skill_nature="TECHNICAL", domain_ids=["DOM-BUS"]),
     )
     await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json=_skill("SK-2", skill_type="PROGRAMMING_LANGUAGE", skill_nature="TECHNICAL"),
+        json=_skill("SK-2", skill_type="PROGRAMMING_LANGUAGE", skill_nature="TECHNICAL", domain_ids=["DOM-IT"]),
     )
     await client.post(
         "/ssks/skills/",
         headers=admin_headers,
         json=_skill("SK-3", skill_type="KNOWLEDGE", skill_nature="BEHAVIOURAL", status="INACTIVE"),
     )
-    async with TestingSessionLocal() as session:
-        session.add(SkillDomain(skill_id="SK-2", domain_id="DOM-IT"))
-        await session.commit()
 
     ids = lambda r: [s["skill_id"] for s in r.json()]
     assert ids(await client.get("/ssks/skills/", headers=user_headers)) == ["SK-1", "SK-2", "SK-3"]
@@ -207,6 +220,7 @@ async def test_repository_rolls_back_on_conflict(setup_db):
     from app.repositories.core import ConflictError, SkillRepository
     from app.schemas.core import SkillCreate
 
+    await _seed_domains()
     async with TestingSessionLocal() as session:
         repo = SkillRepository(session)
         await repo.create(SkillCreate(**_skill("SK-1")))
@@ -229,7 +243,7 @@ async def test_auto_generated_ids_and_search(client, admin_headers, user_headers
     res_skill1 = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json={"preferred_name": "Deep Learning", "skill_type": "KNOWLEDGE", "skill_nature": "TECHNICAL"},
+        json={"preferred_name": "Deep Learning", "skill_type": "KNOWLEDGE", "skill_nature": "TECHNICAL", "domain_ids": ["DOM-AI"]},
     )
     assert res_skill1.status_code == 201
     skill1_data = res_skill1.json()
@@ -238,7 +252,7 @@ async def test_auto_generated_ids_and_search(client, admin_headers, user_headers
     res_skill2 = await client.post(
         "/ssks/skills/",
         headers=admin_headers,
-        json={"preferred_name": "Neural Networks", "skill_type": "KNOWLEDGE", "skill_nature": "TECHNICAL"},
+        json={"preferred_name": "Neural Networks", "skill_type": "KNOWLEDGE", "skill_nature": "TECHNICAL", "domain_ids": ["DOM-AI"]},
     )
     assert res_skill2.status_code == 201
     skill2_data = res_skill2.json()
@@ -269,6 +283,7 @@ async def test_auto_generated_ids_and_search(client, admin_headers, user_headers
             "source_skill_id": skill1_data["skill_id"],
             "target_skill_id": skill2_data["skill_id"],
             "relationship_type": "RELATED_TO",
+            "evidence_note": "Deep learning uses neural networks",
         },
     )
     assert res_rel.status_code == 201

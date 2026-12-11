@@ -61,13 +61,14 @@ class CandidateSkillRelationship(Base):
     proposed_relationship_type: Mapped[str] = mapped_column(String(50))
     confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     review_status: Mapped[str] = mapped_column(String(50), default="PENDING")
+    assessment_outcome: Mapped[str | None] = mapped_column(String(50), nullable=True)
     source_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("knowledge_sources.source_id", ondelete="SET NULL"), nullable=True
     )
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    reviewed_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     canonical_relationship_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("skill_relationships.relationship_id", ondelete="SET NULL"), nullable=True
     )
@@ -82,5 +83,12 @@ class CandidateSkillRelationship(Base):
             "proposed_relationship_type IN ('EQUIVALENT_TO', 'BROADER_THAN', 'NARROWER_THAN', 'PART_OF', 'PREREQUISITE_OF', 'RELATED_TO')",
             name="check_valid_candidate_relationship_type",
         ),
-        CheckConstraint("review_status IN ('PENDING', 'APPROVED', 'REJECTED')", name="check_valid_review_status"),
+        CheckConstraint(
+            "review_status IN ('PENDING', 'APPROVED', 'REJECTED', 'ASSESSED')",
+            name="check_valid_review_status",
+        ),
+        CheckConstraint(
+            "assessment_outcome IN ('RELATED_TO', 'NO_RELATION', 'INSUFFICIENT_EVIDENCE') OR assessment_outcome IS NULL",
+            name="check_valid_candidate_assessment_outcome",
+        ),
     )

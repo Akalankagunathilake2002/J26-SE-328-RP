@@ -128,9 +128,17 @@ async def submit_candidate_to_ssks(
     similarity_score: float,
     analysis_id: uuid.UUID,
     max_retries: int = 3,
+    service_key: str | None = None,
 ) -> tuple[bool, str]:
     """Submit a proposed RELATED_TO candidate pair to SSKS with bounded transient retries."""
+    if service_key is None:
+        service_key = get_settings().ssks_internal_service_key
     endpoint = f"{ssks_base_url.rstrip('/')}/ssks/candidates/relationships"
+    headers = (
+        {"X-Internal-Service-Key": service_key.strip()}
+        if service_key and service_key.strip()
+        else None
+    )
     payload = {
         "source_skill_id": source_skill_id,
         "target_skill_id": target_skill_id,
@@ -145,7 +153,7 @@ async def submit_candidate_to_ssks(
 
     for attempt in range(max_retries):
         try:
-            response = await client.post(endpoint, json=payload)
+            response = await client.post(endpoint, json=payload, headers=headers)
             if response.status_code == 201:
                 return True, "CREATED"
             if response.status_code == 409:
@@ -156,7 +164,6 @@ async def submit_candidate_to_ssks(
                 )
                 return True, "ALREADY_EXISTS"
             if response.status_code in (401, 403):
-                # SSKS POST /ssks/candidates/relationships requires HR/Admin JWT, so fail fast.
                 logger.warning(
                     "SSKS candidate submission blocked by authorization (%d): %s",
                     response.status_code,
@@ -203,8 +210,8 @@ def _build_error_summary(
         auth_code = next(o for o in outcomes if o in _AUTH_ERROR_OUTCOMES)
         return (
             f"SSKS candidate relationship submission rejected ({auth_code}): "
-            "POST /ssks/candidates/relationships enforces require_hr_or_admin Bearer JWT "
-            "and rejects internal service credentials. Discovery stopped without affecting readiness scoring."
+            "verify SSKS_INTERNAL_SERVICE_KEY matches SSKS configuration. "
+            "Discovery stopped without affecting readiness scoring."
         )
     if newly_submitted_count > 0:
         return (
@@ -391,6 +398,7 @@ class CandidateDiscoveryService:
                             similarity_score=cand.similarity_score,
                             analysis_id=analysis_id,
                             max_retries=max(1, effective_retries),
+                            service_key=settings.ssks_internal_service_key,
                         )
                         if success:
                             if outcome == "CREATED":

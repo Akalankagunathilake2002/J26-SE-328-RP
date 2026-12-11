@@ -72,6 +72,9 @@ RESET ROLE;
 
 -- ================================================================ ssks  (login ssks_svc)
 SET ROLE ssks_svc;
+CREATE SEQUENCE IF NOT EXISTS ssks.seq_skill_id AS bigint START WITH 1;
+CREATE SEQUENCE IF NOT EXISTS ssks.seq_role_id AS bigint START WITH 1;
+
 CREATE TABLE IF NOT EXISTS ssks.skills (
     skill_id varchar(50) NOT NULL,
     preferred_name varchar(255) NOT NULL,
@@ -81,7 +84,10 @@ CREATE TABLE IF NOT EXISTS ssks.skills (
     status varchar(50) NOT NULL,
     created_at timestamptz DEFAULT now() NOT NULL,
     updated_at timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT pk_skills PRIMARY KEY (skill_id)
+    CONSTRAINT pk_skills PRIMARY KEY (skill_id),
+    CONSTRAINT check_valid_skill_type CHECK (skill_type IN ('PROGRAMMING_LANGUAGE', 'PROGRAMMING_SKILL', 'PROGRAMMING_PARADIGM', 'SOFTWARE_OR_TOOL', 'KNOWLEDGE', 'OTHER_SKILL')),
+    CONSTRAINT check_valid_skill_nature CHECK (skill_nature IN ('TECHNICAL', 'BEHAVIOURAL', 'OTHER') OR skill_nature IS NULL),
+    CONSTRAINT check_valid_skill_status CHECK (status IN ('ACTIVE', 'INACTIVE', 'RETIRED'))
 );
 
 CREATE TABLE IF NOT EXISTS ssks.domains (
@@ -90,7 +96,8 @@ CREATE TABLE IF NOT EXISTS ssks.domains (
     code varchar(50) NOT NULL UNIQUE,
     description text,
     status varchar(50) NOT NULL,
-    CONSTRAINT pk_domains PRIMARY KEY (domain_id)
+    CONSTRAINT pk_domains PRIMARY KEY (domain_id),
+    CONSTRAINT check_valid_domain_status CHECK (status IN ('ACTIVE', 'INACTIVE', 'RETIRED'))
 );
 
 CREATE TABLE IF NOT EXISTS ssks.roles (
@@ -102,17 +109,46 @@ CREATE TABLE IF NOT EXISTS ssks.roles (
     created_at timestamptz DEFAULT now() NOT NULL,
     updated_at timestamptz DEFAULT now() NOT NULL,
     CONSTRAINT pk_roles PRIMARY KEY (role_id),
-    CONSTRAINT fk_roles_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id)
+    CONSTRAINT fk_roles_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id),
+    CONSTRAINT check_valid_role_status CHECK (status IN ('ACTIVE', 'INACTIVE', 'RETIRED'))
 );
 
 CREATE INDEX IF NOT EXISTS ix_roles_domain_id ON ssks.roles (domain_id);
+
+CREATE TABLE IF NOT EXISTS ssks.role_merge_mappings (
+    mapping_id uuid NOT NULL,
+    retired_role_id varchar(50) NOT NULL UNIQUE,
+    surviving_role_id varchar(50) NOT NULL,
+    merge_reason text,
+    merged_by uuid,
+    merged_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_role_merge_mappings PRIMARY KEY (mapping_id),
+    CONSTRAINT fk_role_merge_mappings_retired FOREIGN KEY (retired_role_id) REFERENCES ssks.roles (role_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_role_merge_mappings_surviving FOREIGN KEY (surviving_role_id) REFERENCES ssks.roles (role_id) ON DELETE RESTRICT,
+    CONSTRAINT chk_role_merge_no_self CHECK (retired_role_id <> surviving_role_id)
+);
+CREATE INDEX IF NOT EXISTS ix_role_merge_mappings_surviving ON ssks.role_merge_mappings (surviving_role_id);
+
+CREATE TABLE IF NOT EXISTS ssks.skill_merge_mappings (
+    mapping_id uuid NOT NULL,
+    retired_skill_id varchar(50) NOT NULL UNIQUE,
+    surviving_skill_id varchar(50) NOT NULL,
+    merge_reason text,
+    merged_by uuid,
+    merged_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_skill_merge_mappings PRIMARY KEY (mapping_id),
+    CONSTRAINT fk_skill_merge_mappings_retired FOREIGN KEY (retired_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_skill_merge_mappings_surviving FOREIGN KEY (surviving_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE RESTRICT,
+    CONSTRAINT chk_skill_merge_no_self CHECK (retired_skill_id <> surviving_skill_id)
+);
+CREATE INDEX IF NOT EXISTS ix_skill_merge_mappings_surviving ON ssks.skill_merge_mappings (surviving_skill_id);
 
 CREATE TABLE IF NOT EXISTS ssks.skill_domains (
     skill_id varchar(50) NOT NULL,
     domain_id varchar(50) NOT NULL,
     CONSTRAINT pk_skill_domains PRIMARY KEY (skill_id, domain_id),
-    CONSTRAINT fk_skill_domains_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_skill_domains_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id)
+    CONSTRAINT fk_skill_domains_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_skill_domains_domain_id FOREIGN KEY (domain_id) REFERENCES ssks.domains (domain_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS ssks.candidate_entities (
@@ -140,6 +176,8 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_entities (
     submission_count integer DEFAULT 1 NOT NULL,
     submitted_by uuid,
     updated_at timestamptz DEFAULT now() NOT NULL,
+    is_quarantined boolean DEFAULT false NOT NULL,
+    quarantine_reason text,
     CONSTRAINT pk_candidate_entities PRIMARY KEY (candidate_entity_id),
     CONSTRAINT check_valid_candidate_entity_type CHECK (entity_type IN ('SKILL', 'ROLE')),
     CONSTRAINT check_valid_candidate_review_status CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED')),
@@ -185,8 +223,9 @@ CREATE TABLE IF NOT EXISTS ssks.skill_external_ids (
     source_id uuid NOT NULL,
     external_identifier varchar(255) NOT NULL,
     CONSTRAINT pk_skill_external_ids PRIMARY KEY (external_id),
-    CONSTRAINT fk_skill_external_ids_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_skill_external_ids_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id)
+    CONSTRAINT fk_skill_external_ids_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_skill_external_ids_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT uq_skill_ext_id_source UNIQUE (source_id, external_identifier)
 );
 
 CREATE TABLE IF NOT EXISTS ssks.role_external_ids (
@@ -195,8 +234,9 @@ CREATE TABLE IF NOT EXISTS ssks.role_external_ids (
     source_id uuid NOT NULL,
     external_identifier varchar(255) NOT NULL,
     CONSTRAINT pk_role_external_ids PRIMARY KEY (external_id),
-    CONSTRAINT fk_role_external_ids_role_id FOREIGN KEY (role_id) REFERENCES ssks.roles (role_id),
-    CONSTRAINT fk_role_external_ids_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id)
+    CONSTRAINT fk_role_external_ids_role_id FOREIGN KEY (role_id) REFERENCES ssks.roles (role_id) ON DELETE CASCADE,
+    CONSTRAINT fk_role_external_ids_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT uq_role_ext_id_source UNIQUE (source_id, external_identifier)
 );
 
 CREATE TABLE IF NOT EXISTS ssks.skill_embeddings (
@@ -211,6 +251,20 @@ CREATE TABLE IF NOT EXISTS ssks.skill_embeddings (
     CONSTRAINT chk_skill_embedding_dimension CHECK (embedding_dimension = 384)
 );
 
+CREATE TABLE IF NOT EXISTS ssks.skill_embedding_status (
+    skill_id varchar(50) NOT NULL,
+    embedding_model varchar(150) DEFAULT 'sentence-transformers/all-MiniLM-L6-v2' NOT NULL,
+    sync_status varchar(30) DEFAULT 'PENDING' NOT NULL,
+    expected_text_hash char(64),
+    last_error text,
+    requested_at timestamptz DEFAULT now() NOT NULL,
+    synced_at timestamptz,
+    CONSTRAINT pk_skill_embedding_status PRIMARY KEY (skill_id),
+    CONSTRAINT fk_skill_embedding_status_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT chk_skill_embedding_sync_status CHECK (sync_status IN ('PENDING', 'STALE', 'READY', 'NOT_REQUIRED'))
+);
+CREATE INDEX IF NOT EXISTS idx_skill_embedding_status_sync_status ON ssks.skill_embedding_status (sync_status);
+
 CREATE TABLE IF NOT EXISTS ssks.skill_aliases (
     alias_id uuid NOT NULL,
     skill_id varchar(50) NOT NULL,
@@ -219,9 +273,12 @@ CREATE TABLE IF NOT EXISTS ssks.skill_aliases (
     source_id uuid,
     verification_status varchar(50) NOT NULL,
     CONSTRAINT pk_skill_aliases PRIMARY KEY (alias_id),
-    CONSTRAINT fk_skill_aliases_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_skill_aliases_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id)
+    CONSTRAINT fk_skill_aliases_skill_id FOREIGN KEY (skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_skill_aliases_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE SET NULL,
+    CONSTRAINT check_valid_skill_alias_verification_status CHECK (verification_status IN ('VERIFIED', 'UNVERIFIED')),
+    CONSTRAINT uq_skill_aliases_entity_norm UNIQUE (skill_id, normalized_alias)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_skill_aliases_verified_norm ON ssks.skill_aliases (normalized_alias) WHERE verification_status = 'VERIFIED';
 
 CREATE TABLE IF NOT EXISTS ssks.role_aliases (
     alias_id uuid NOT NULL,
@@ -231,9 +288,12 @@ CREATE TABLE IF NOT EXISTS ssks.role_aliases (
     source_id uuid,
     verification_status varchar(50) NOT NULL,
     CONSTRAINT pk_role_aliases PRIMARY KEY (alias_id),
-    CONSTRAINT fk_role_aliases_role_id FOREIGN KEY (role_id) REFERENCES ssks.roles (role_id),
-    CONSTRAINT fk_role_aliases_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id)
+    CONSTRAINT fk_role_aliases_role_id FOREIGN KEY (role_id) REFERENCES ssks.roles (role_id) ON DELETE CASCADE,
+    CONSTRAINT fk_role_aliases_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE SET NULL,
+    CONSTRAINT check_valid_role_alias_verification_status CHECK (verification_status IN ('VERIFIED', 'UNVERIFIED')),
+    CONSTRAINT uq_role_aliases_entity_norm UNIQUE (role_id, normalized_alias)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_role_aliases_verified_norm ON ssks.role_aliases (normalized_alias) WHERE verification_status = 'VERIFIED';
 
 CREATE TABLE IF NOT EXISTS ssks.skill_relationships (
     relationship_id uuid NOT NULL,
@@ -249,9 +309,9 @@ CREATE TABLE IF NOT EXISTS ssks.skill_relationships (
     created_at timestamptz DEFAULT now() NOT NULL,
     updated_at timestamptz DEFAULT now() NOT NULL,
     CONSTRAINT pk_skill_relationships PRIMARY KEY (relationship_id),
-    CONSTRAINT fk_skill_relationships_source_skill_id FOREIGN KEY (source_skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_skill_relationships_target_skill_id FOREIGN KEY (target_skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_skill_relationships_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id),
+    CONSTRAINT fk_skill_relationships_source_skill_id FOREIGN KEY (source_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_skill_relationships_target_skill_id FOREIGN KEY (target_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_skill_relationships_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE SET NULL,
     CONSTRAINT chk_skill_relationships_type CHECK (relationship_type IN ('EQUIVALENT_TO', 'BROADER_THAN', 'NARROWER_THAN', 'PART_OF', 'PREREQUISITE_OF', 'RELATED_TO')),
     CONSTRAINT chk_skill_relationships_verification_status CHECK (verification_status IN ('VERIFIED', 'UNVERIFIED')),
     CONSTRAINT chk_skill_relationships_no_self_reference CHECK (source_skill_id <> target_skill_id),
@@ -265,19 +325,24 @@ CREATE TABLE IF NOT EXISTS ssks.candidate_skill_relationships (
     proposed_relationship_type varchar(50) NOT NULL,
     confidence_score double precision,
     review_status varchar(50) NOT NULL,
+    assessment_outcome varchar(50),
     source_id uuid,
     review_note text,
     evidence_description text,
     evidence_url varchar(500),
-    reviewed_by varchar(100),
+    reviewed_by uuid,
     canonical_relationship_id uuid,
     created_at timestamptz DEFAULT now() NOT NULL,
     reviewed_at timestamptz,
     CONSTRAINT pk_candidate_skill_relationships PRIMARY KEY (candidate_relationship_id),
-    CONSTRAINT fk_candidate_skill_relationships_source_skill_id FOREIGN KEY (source_skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_candidate_skill_relationships_target_skill_id FOREIGN KEY (target_skill_id) REFERENCES ssks.skills (skill_id),
-    CONSTRAINT fk_candidate_skill_relationships_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id),
-    CONSTRAINT fk_candidate_skill_relationships_canonical_relationship_id FOREIGN KEY (canonical_relationship_id) REFERENCES ssks.skill_relationships (relationship_id)
+    CONSTRAINT fk_candidate_skill_relationships_source_skill_id FOREIGN KEY (source_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_candidate_skill_relationships_target_skill_id FOREIGN KEY (target_skill_id) REFERENCES ssks.skills (skill_id) ON DELETE CASCADE,
+    CONSTRAINT fk_candidate_skill_relationships_source_id FOREIGN KEY (source_id) REFERENCES ssks.knowledge_sources (source_id) ON DELETE SET NULL,
+    CONSTRAINT fk_candidate_skill_relationships_canonical_relationship_id FOREIGN KEY (canonical_relationship_id) REFERENCES ssks.skill_relationships (relationship_id) ON DELETE SET NULL,
+    CONSTRAINT check_candidate_no_self_reference CHECK (source_skill_id <> target_skill_id),
+    CONSTRAINT check_valid_candidate_relationship_type CHECK (proposed_relationship_type IN ('EQUIVALENT_TO', 'BROADER_THAN', 'NARROWER_THAN', 'PART_OF', 'PREREQUISITE_OF', 'RELATED_TO')),
+    CONSTRAINT check_valid_review_status CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED', 'ASSESSED')),
+    CONSTRAINT check_valid_candidate_assessment_outcome CHECK (assessment_outcome IN ('RELATED_TO', 'NO_RELATION', 'INSUFFICIENT_EVIDENCE') OR assessment_outcome IS NULL)
 );
 
 CREATE INDEX IF NOT EXISTS idx_skill_embeddings_model ON ssks.skill_embeddings (embedding_model);
@@ -285,11 +350,12 @@ CREATE INDEX IF NOT EXISTS ix_candidate_entities_normalized_name ON ssks.candida
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_review_status ON ssks.candidate_entities (review_status);
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_source_component ON ssks.candidate_entities (source_component);
 CREATE INDEX IF NOT EXISTS ix_candidate_entities_matched_entity_id ON ssks.candidate_entities (matched_entity_id);
+CREATE INDEX IF NOT EXISTS ix_candidate_entities_is_quarantined ON ssks.candidate_entities (is_quarantined);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_entities_pending_type_norm ON ssks.candidate_entities (entity_type, normalized_name) WHERE review_status = 'PENDING';
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_candidate_entity_id ON ssks.candidate_entity_submissions (candidate_entity_id);
 CREATE INDEX IF NOT EXISTS ix_candidate_entity_submissions_source_component ON ssks.candidate_entity_submissions (source_component);
 GRANT USAGE ON SCHEMA ssks TO readiness_svc;
-GRANT SELECT ON ssks.skills, ssks.roles, ssks.domains, ssks.skill_aliases, ssks.role_aliases, ssks.skill_domains, ssks.skill_relationships, ssks.skill_embeddings TO readiness_svc;
+GRANT SELECT ON ssks.skills, ssks.roles, ssks.domains, ssks.role_merge_mappings, ssks.skill_merge_mappings, ssks.skill_aliases, ssks.role_aliases, ssks.skill_domains, ssks.skill_relationships, ssks.skill_embeddings, ssks.skill_embedding_status TO readiness_svc;
 RESET ROLE;
 
 -- ================================================================ job_market  (login job_market_svc)

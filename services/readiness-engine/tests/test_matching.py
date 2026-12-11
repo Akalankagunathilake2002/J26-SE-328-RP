@@ -583,3 +583,11 @@ def test_18_idempotent_and_deterministic_outputs():
     assert run1[0].selected_student_skill_id == run2[0].selected_student_skill_id
     assert run1[0].coverage_credit == run2[0].coverage_credit
     assert run1[0].match_type == run2[0].match_type
+
+
+def test_19_normalize_term_matches_ssks_unicode_and_dash_rules():
+    from app.algorithms.matching import normalize_term
+
+    assert normalize_term("  \u200bNode\u2014JS  \t Framework ") == "node-js framework"
+    assert normalize_term("Full\u2013Stack\u00a0Developer") == "full-stack developer"
+    assert normalize_term("ﬁnance") == "finance"
