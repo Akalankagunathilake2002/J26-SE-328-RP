@@ -19,7 +19,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | Service setup | ✅ Done |
 | 1. Evidence types and reference skill dictionary | ✅ Done |
 | 2. Collect multi-source student data | ✅ Several documents (CV, project reports, academic documents, certificates, work samples) + GitHub links, fused into one profile |
-| 3. Extract and preprocess document text | ✅ Done (PDF, DOCX, TXT; cleaning; sections) |
+| 3. Extract and preprocess document text | ✅ Done (PDF, DOCX, JPG/PNG with OCR, scanned PDFs with OCR; cleaning; sections) |
 | 4. Hybrid NLP skill extraction | ✅ Two layers: dictionary (spaCy) + GLiNER zero-shot AI; LLM layer planned |
 | 5. Standardise and map skill terms | ✅ First version: exact → cleaned → fuzzy → semantic (BERT) → re-rank; 84.9% on the dev set |
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
@@ -44,12 +44,25 @@ a database session for PostgreSQL, and a health check.
 | `project_demonstrated` | "Built the backend with FastAPI" |
 | `certificate_supported` | "AWS Certified Cloud Practitioner" |
 | `portfolio_supported` | GitHub repository written in TypeScript |
+| `experience_supported` | An internship letter: "completed an internship in our IT department" |
 | `academic_exposure` | Covered in a university module |
 | `cv_self_reported` | Listed in the CV skills section |
 | `unverified_mention` | "Interested in learning Kubernetes" |
 
 It also defines the source types a student can submit: `cv`, `project_description`,
-`academic_document`, `certificate`, `portfolio_link`.
+`academic_document`, `certificate`, `portfolio_link`, `experience_letter` (a letter from an
+organisation confirming an internship, a job, volunteering or a society role). An `other` type for
+documents that are no evidence at all (offer letters, policies, forms) is future work: it can only
+be trained safely once real project reports and transcripts are collected, or genuine student
+work would be pushed into it.
+
+The types say **how** a skill is proven, not in which field, so they suit every student the system
+serves: undergraduates in any year, in IT, HR, Management or Agriculture. Employer surveys value
+practical experience above grades (CBI Economics for University Alliance, 2024: 252 UK employers;
+85% say work experience improves graduate performance), and students outside IT rarely have a
+GitHub portfolio, so experience letters give them a strong, checkable kind of evidence too. Early
+undergraduates usually have coursework projects, participation certificates and society roles;
+later ones add internship letters and professional certificates.
 
 ### Reference skill dictionary (TAF task 1)
 
@@ -84,7 +97,10 @@ fix. C02 does not edit SSKS files.
 
 `app/extraction/` turns a document into a list of skill mentions:
 
-1. **Read** (`reader.py`): PDF with `pdfplumber`, DOCX with `python-docx`, TXT.
+1. **Read** (`reader.py`): PDF with `pdfplumber`, DOCX with `python-docx`, JPG/PNG photos with
+   OCR (`ocr.py`, RapidOCR). A scanned PDF (fewer than 20 words of text) is read with OCR too, at
+   most its first 5 pages. TXT is also read, for the scripts and tests; the upload page does not
+   offer it.
 2. **Clean** (`cleaner.py`): fixes broken characters, removes bullets, empty and repeated lines,
    and joins sentences split across lines by the PDF layout.
 3. **Split into sections** (`sections.py`): Summary, Skills, Experience, Projects, Education,
@@ -251,10 +267,10 @@ Demo with the made-up documents in `data/samples/` (`python -m scripts.build_pro
 
 | Skill | CV only | CV + project report + certificate |
 |---|---|---|
-| Python | 0.25 weak | 0.92 strong |
-| React | 0.25 weak | 0.59 moderate |
-| FastAPI | 0.19 weak | 0.56 moderate |
-| Docker | 0.08 weak (listed) | 0.51 moderate (used in the project) |
+| Python | 0.24 weak | 0.91 strong |
+| React | 0.24 weak | 0.56 moderate |
+| FastAPI | 0.18 weak | 0.52 moderate |
+| Docker | 0.08 weak (listed) | 0.47 moderate (used in the project) |
 | JavaScript | 0.08 weak | 0.08 weak (no other proof) |
 
 Known gap seen in the demo: "interested in learning Kubernetes" is classified `academic_exposure`,
@@ -268,18 +284,107 @@ otherwise get the strongest weight. `app/collection/document_type.py` detects it
 
 1. **Structure:** at least two standard CV sections (skills, experience, education, summary,
    projects, certifications) → CV.
-2. **Meaning (zero-shot):** otherwise the opening of the document is embedded with the same
-   sentence-transformer as the skill index and compared with short descriptions of a certificate,
-   a project report and an academic document; the closest wins. A CV is recognised only by its
-   structure (a short project report was otherwise judged slightly closer to "CV").
+2. **Certificate model (Look + Read):** the first page of a PDF, or a JPG/PNG photo, is shown to a trained model
+   (`app/collection/certificate_model.py`). It is a certificate only if the page both **looks**
+   like one (SigLIP image vector + logistic regression) and **reads** like one (RapidOCR text →
+   MiniLM vector + logistic regression). Read runs only when Look says yes. DOCX files have no
+   page image and are never certificates.
+3. **Experience letter model:** the opening of the text is shown to a trained model
+   (`app/collection/experience_model.py`, MiniLM vector + logistic regression): a letter from an
+   organisation confirming an internship, a job, volunteering or a society role. Offer and
+   application letters are not experience letters: they say what a student *will* do.
+4. **Meaning (zero-shot):** otherwise the opening of the document is embedded with the same
+   sentence-transformer as the skill index and compared with short descriptions of a project
+   report (including business plans, case studies and field reports) and an academic document;
+   the closer wins. A CV is recognised only by its structure (a short project report was
+   otherwise judged slightly closer to "CV").
+
+#### How the certificate model was trained and tested
+
+The old rule ("short document with words like *certified by*, *awarded to*") called letters,
+reports and posters certificates. The model is trained on public data:
+
+| Data | Pages | Licence |
+|---|---|---|
+| Roboflow certificate sets (MIT, Caltech, Certificate detection, two university sets) | 260 different certificates, 224 designs | CC BY 4.0 |
+| Hugging Face `agents-course/certificates` (one design, training only) | 300 | Apache 2.0 |
+| RVL-CDIP (letters, forms, memos, invoices… 16 types) | 800 | research use |
+| RVL-CDIP-N (modern documents, 12 types) | 471 | CC BY 3.0 |
+| Generated: certificates (training only), look-alike pages, hard look-alikes (posters, invitations, award letters, report covers, ID cards) | 900 | made by the script |
+
+`scripts/prepare_certificate_dataset.py` builds the set (greyscale, duplicates removed, 70/15/15
+split; each certificate design stays in one split, so the test has only designs never seen).
+`scripts/train_certificate_model.py` trains the two classifiers (strength chosen on the validation
+pages) and compares detectors on the 403 test pages:
+
+| Detector | Other pages called certificates (of 364) | Certificates missed (of 39) | Accuracy |
+|---|---|---|---|
+| Old word rules | 246 | 8 | 37.0% |
+| Zero-shot SigLIP (no training) | 73 | 1 | 81.6% |
+| Look only | 5 | 1 | 98.5% |
+| Read only | 11 | 2 | 96.8% |
+| **Look + Read (used)** | **0** | **2** | **99.5%** |
+| Look + Read + four parts (person, issuer, date, achievement) | 0 | 6 | 98.5% |
+
+Limits: the test has only 39 real certificates (public certificate data is small), and the hard
+look-alikes used in training and testing come from the same drawing code (with different issuers
+and names), so a real poster may still be harder than the test ones. The 193 real public documents
+in the test were all correct. A missed certificate is not lost: it is still evidence, with a
+lower weight.
+
+The two classifiers are only weights (`data/certificate_probes/`, a few KB) and are committed; the
+datasets are not (they live outside the repository). Set `CERTIFICATE_DETECTOR=rules` to use the
+old word rules instead; without the model files the service also falls back to them with a
+warning.
+
+```bash
+python -m scripts.prepare_certificate_dataset          # builds ../../../cert-datasets/prepared
+python -m scripts.train_certificate_model --workers 6  # trains, prints the table, saves data/certificate_probes
+```
+
+#### How the experience letter model was trained and tested
+
+A zero-shot description of an experience letter (no training) got only 26 of 42 public letters
+right, so a model is trained. There is no public dataset of experience letters, so one was made
+from the Roboflow set `certificates-zbdhx` (CC BY 4.0): photos of 500 Indian students' internship
+documents, read with OCR and **labelled by hand**: 171 experience letters, 81 offer or application
+letters, 7 project report pages and 112 designed internship certificates (left out: the
+certificate model decides those). The same letter was often photographed more than once, so texts
+sharing at least half of their words form one group and a group stays in one split (259 photos, 201
+different documents). Negatives also include the 1,700 non-certificate pages of the certificate
+dataset (RVL-CDIP letters, memos, forms…; generated cover letters, award letters, invitations).
+`scripts/train_experience_model.py` trains the classifier (strength chosen on the validation set):
+
+| Test (413 unseen documents) | Result |
+|---|---|
+| Experience letters found | 29 of 34 (recall 85.3%) |
+| Other documents called experience letters | 4 of 379, all offer/application letters (precision 87.9%) |
+| RVL-CDIP and generated documents | 364 of 364 correct |
+| F1 / accuracy | 0.866 / 97.8% |
+
+`scripts/evaluate_document_types.py` then runs the **whole detector** on unseen photos, as uploads:
+114 of 116 internship letters and certificates get the strongest kind of evidence (certificate or
+experience letter); 4 of 14 offer letters wrongly get it; no RVL-CDIP office document does.
+Overall 307 of 323 correct (95.0%); 7 of 11 old scanned RVL resumes are not recognised as CVs
+(their OCR text has no clear section headings).
+
+Limits: only 171 real letters, all from one country and mostly IT internships, so letters for
+volunteering or society roles are less tested; offer letters are the main confusion. The
+classifier (`data/experience_probe/`) is committed; set `EXPERIENCE_DETECTOR=off` to switch it
+off. An `other` type for documents that are not evidence (offer letters, forms) is future work: for
+now they are filed as a project description or an academic document, which are weaker kinds.
+
+```bash
+python -m scripts.train_experience_model     # trains, prints the test results, saves data/experience_probe
+python -m scripts.evaluate_document_types    # the whole detector on unseen public documents
+```
 
 Portfolio evidence comes only from GitHub links, which can be checked; an uploaded work sample is a
 project document. The API has no type field; each document in the profile shows the detected type,
 how it was detected and the similarity. Check: 229 of the 230 Kaggle resumes are detected as CVs
-(the other has no section headings); the 3 demo documents and 5 short hand-written examples (a
-transcript, a syllabus, a Coursera certificate, an internship report, an HR policy document) are
-all detected correctly. This detects the kind of document, not whether it is genuine; checking
-certificates with their issuer is future work.
+(the other has no section headings). This detects the kind of document, not whether it is genuine:
+the profile is the student's own self-assessment (employers see only the CV a student sends with
+an application), so checking certificates with their issuer is future work.
 
 ### GitHub portfolio links (TAF task 2)
 
@@ -310,21 +415,22 @@ code and were strong (0.88–0.91); skills only named in READMEs ("Design", "Goo
 
 **1. One ranking of the kinds of evidence.** A kind is a source type + evidence type. Only the
 order is decided, by one principle: the more someone else can check it, the stronger it is. A
-separate document beats a line in the CV the student wrote; checkable beats claimed. Certificates
-and portfolios share the top rank, because evidence on which employers value more is mixed and
-depends on the field; a portfolio is any work sample (GitHub for IT, documents or designs for HR
-and Business), so non-IT students are scored the same way.
+separate document beats a line in the CV the student wrote; checkable beats claimed.
+Certificates, GitHub portfolios and experience letters share the top rank: each is issued or
+checkable by someone else, and which one employers value more is mixed and depends on the field.
+Students without GitHub (HR, Management, Agriculture) reach the top rank through certificates and
+experience letters.
 
 | Rank | Kind of evidence | Strength |
 |---|---|---|
-| 1–2 | Certificate file = portfolio / work sample | 0.900 |
-| 3 | Project or internship report | 0.514 |
-| 4 | Academic document | 0.385 |
-| 5 | CV: certificate named | 0.288 |
-| 6 | CV: project or work described | 0.211 |
-| 7 | CV: course or degree named | 0.146 |
-| 8 | CV: skill listed | 0.091 |
-| 9 | CV: interest only | 0.043 |
+| 1–3 | Certificate file = GitHub portfolio = experience letter | 0.900 |
+| 4 | Project or internship report | 0.471 |
+| 5 | Academic document | 0.363 |
+| 6 | CV: certificate named | 0.277 |
+| 7 | CV: project or work described | 0.206 |
+| 8 | CV: course or degree named | 0.144 |
+| 9 | CV: skill listed | 0.091 |
+| 10 | CV: interest only | 0.043 |
 
 **2. Rank Order Centroid (ROC)** turns the order into weights, w_k = (1/n) Σ_{i=k..n} 1/i
 (Barron & Barrett, 1996, *Management Science* 42(11), 1515–1523); tied kinds share the average of
@@ -333,7 +439,7 @@ proof). The ROC values are checked against the published ones in `tests/test_fus
 
 **3. Noisy-OR** (Pearl, 1988) combines the evidence: s = strength × match score × 0.5^k (k-th
 repeat of the same kind in the same document), E = 1 − Π(1 − s), and a small boost for support
-from several source types: C = E × (0.85 + 0.15 × share of source types). Missing evidence never
+from several source types: C = E × (0.85 + 0.15 × share of the 6 source types). Missing evidence never
 lowers a score. Levels: strong ≥ 0.70, moderate ≥ 0.40, weak below.
 
 **4. Sensitivity analysis (SMAA-style)** (Lahdelma, Hokkanen & Salminen, 1998, *European Journal of
@@ -486,7 +592,7 @@ and `SSKS_SERVICE_KEY=${SSKS_INTERNAL_SERVICE_KEY}` are needed for this service 
 |---|---|---|
 | `/health` | `GET` | Health check |
 | `/api/v1/profile/health` | `GET` | Health check under the service prefix |
-| `/api/v1/profile/extract` | `POST` | Upload one document (PDF, DOCX, TXT; type detected automatically) and get its skills (dictionary + GLiNER) with evidence and confidence, plus unlinked phrases |
+| `/api/v1/profile/extract` | `POST` | Upload one document (PDF, DOCX, JPG or PNG; type detected automatically) and get its skills (dictionary + GLiNER) with evidence and confidence, plus unlinked phrases |
 | `/api/v1/profile/build` | `POST` | `files` (at most 10; each type detected automatically) and/or `portfolio_links` (GitHub, at most 3) → one fused student profile; with `user_id` it is also saved, and a UUID `user_id` adds a structured version for C03 (`profile_version` in the answer) |
 | `/api/v1/profile/users/{user_id}` | `GET` | The user's last saved profile (404 if none) |
 | `/api/v1/profile/users/{user_id}` | `DELETE` | Clear the user's saved profile and all its structured versions (204, also when there was none) |
@@ -611,7 +717,7 @@ python -m scripts.train_evidence_model        # trains SetFit, prints rules vs S
 
 ```bash
 python -m scripts.build_profile data/samples/sample_cv.txt \
-    data/samples/sample_project_report.txt data/samples/sample_python_certificate.txt
+    data/samples/sample_project_report.txt data/samples/sample_python_certificate.pdf
 python -m scripts.build_profile cv.pdf --github https://github.com/<user>
 ```
 

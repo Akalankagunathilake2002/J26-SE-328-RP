@@ -40,6 +40,16 @@ class Settings(BaseSettings):
     # trained model, setfit falls back to the rules with a warning.
     evidence_classifier: str = "setfit"
     evidence_model_dir: Path = SERVICE_DIR / "models" / "evidence-setfit"
+    # Certificate detection (TAF task 2): "model" (Look + Read, app/collection/certificate_model.py,
+    # trained by scripts/train_certificate_model.py into certificate_model_dir) or "rules" (the
+    # old word rules, the baseline). Without the model files, "model" falls back to the rules.
+    certificate_detector: str = "model"
+    certificate_model_dir: Path = SERVICE_DIR / "data" / "certificate_probes"
+    certificate_image_model: str = "google/siglip-base-patch16-224"
+    # Experience letter detection (TAF task 2): "model" (app/collection/experience_model.py,
+    # trained by scripts/train_experience_model.py into experience_model_dir) or "off".
+    experience_detector: str = "model"
+    experience_model_dir: Path = SERVICE_DIR / "data" / "experience_probe"
     # GitHub portfolio links (TAF task 2). A token raises the API limit from 60 to 5,000 an hour.
     github_token: str = ""
     github_max_repos: int = 8

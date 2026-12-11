@@ -1,0 +1,51 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 718 >>
+stream
+0.25 0.25 0.45 RG 6 w 30 30 782 535 re S
+1.5 w 44 44 754 507 re S
+0 0 0 RG 1 w 560 145 m 760 145 l S
+BT /F2 18 Tf 308.5 500 Td (Northfield Online Academy) Tj ET
+BT /F1 34 Tf 166.0 440 Td (CERTIFICATE OF COMPLETION) Tj ET
+BT /F2 16 Tf 329.0 390 Td (This is to certify that) Tj ET
+BT /F3 32 Tf 304.5 345 Td (Sample Student) Tj ET
+BT /F2 16 Tf 273.0 300 Td (has successfully completed the course) Tj ET
+BT /F1 22 Tf 269.2 265 Td (Python for Data Science) Tj ET
+BT /F2 13 Tf 213.0 238 Td (including Python programming, data analysis and Machine Learning) Tj ET
+BT /F2 10 Tf 231.0 90 Td (Date: 14 March 2026      Credential ID: NOA-PY-20419 \(made-up demo document\)) Tj ET
+BT /F2 11 Tf 620.0 130 Td (Course Director) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000261 00000 n 
+0000001030 00000 n 
+0000001101 00000 n 
+0000001171 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1248
+%%EOF

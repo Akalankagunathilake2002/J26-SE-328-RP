@@ -10,7 +10,8 @@ export type SourceType =
   | "project_description"
   | "academic_document"
   | "certificate"
-  | "portfolio_link";
+  | "portfolio_link"
+  | "experience_letter";
 
 export type EvidenceType =
   | "project_demonstrated"
@@ -18,6 +19,7 @@ export type EvidenceType =
   | "academic_exposure"
   | "certificate_supported"
   | "portfolio_supported"
+  | "experience_supported"
   | "unverified_mention";
 
 export type ConfidenceLevel = "strong" | "moderate" | "weak";
@@ -82,6 +84,7 @@ export const SOURCE_LABELS: Record<SourceType, string> = {
   academic_document: "Academic document",
   certificate: "Certificate",
   portfolio_link: "GitHub",
+  experience_letter: "Experience letter",
 };
 
 export const EVIDENCE_LABELS: Record<EvidenceType, string> = {
@@ -90,6 +93,7 @@ export const EVIDENCE_LABELS: Record<EvidenceType, string> = {
   academic_exposure: "studied",
   certificate_supported: "certified",
   portfolio_supported: "in code",
+  experience_supported: "used at work",
   unverified_mention: "interest only",
 };
 

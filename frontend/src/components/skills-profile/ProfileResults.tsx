@@ -24,6 +24,7 @@ const SOURCE_STYLE: Record<SourceType, string> = {
   academic_document: "bg-lavender",
   certificate: "bg-sun",
   portfolio_link: "bg-pink",
+  experience_letter: "bg-[#b8f0c8]",
 };
 
 // How a wording was linked to its standard skill name, in everyday words
@@ -106,7 +107,11 @@ export function ProfileResults({ profile }: { profile: SkillProfile }) {
                 {document.skill_count} skills ·{" "}
                 {document.type_detected_by === "structure"
                   ? "type detected from its CV sections"
-                  : document.type_detected_by === "wording"
+                  : document.type_detected_by === "model"
+                    ? document.source_type === "experience_letter"
+                      ? `recognised as an experience letter by its wording (${document.type_confidence?.toFixed(2) ?? "–"})`
+                      : `recognised as a certificate by its look and wording (${document.type_confidence?.toFixed(2) ?? "–"})`
+                    : document.type_detected_by === "wording"
                     ? "type detected from its certificate wording"
                     : document.type_detected_by === "layout"
                       ? "type detected from its layout (little text with a date)"

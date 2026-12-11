@@ -1,0 +1,69 @@
+{
+  "image_model": "google/siglip-base-patch16-224",
+  "image_C": 0.3,
+  "text_C": 3,
+  "text_words": 200,
+  "pages": {
+    "train": 1918,
+    "val": 304,
+    "test": 403
+  },
+  "results": {
+    "word_rules": {
+      "precision": 0.1119,
+      "recall": 0.7949,
+      "f1": 0.1962,
+      "accuracy": 0.3697,
+      "false_certificates": 246,
+      "missed": 8
+    },
+    "zero_shot": {
+      "precision": 0.3423,
+      "recall": 0.9744,
+      "f1": 0.5067,
+      "accuracy": 0.8164,
+      "false_certificates": 73,
+      "missed": 1
+    },
+    "look": {
+      "precision": 0.8837,
+      "recall": 0.9744,
+      "f1": 0.9268,
+      "accuracy": 0.9851,
+      "false_certificates": 5,
+      "missed": 1
+    },
+    "read": {
+      "precision": 0.7708,
+      "recall": 0.9487,
+      "f1": 0.8506,
+      "accuracy": 0.9677,
+      "false_certificates": 11,
+      "missed": 2
+    },
+    "look_read": {
+      "precision": 1.0,
+      "recall": 0.9487,
+      "f1": 0.9737,
+      "accuracy": 0.995,
+      "false_certificates": 0,
+      "missed": 2
+    },
+    "look_read_parts": {
+      "precision": 1.0,
+      "recall": 0.8462,
+      "f1": 0.9167,
+      "accuracy": 0.9851,
+      "false_certificates": 0,
+      "missed": 6
+    },
+    "zero_shot_read_parts": {
+      "precision": 0.8462,
+      "recall": 0.8462,
+      "f1": 0.8462,
+      "accuracy": 0.9702,
+      "false_certificates": 6,
+      "missed": 6
+    }
+  }
+}

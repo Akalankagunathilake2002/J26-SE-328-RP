@@ -34,8 +34,7 @@ def test_sampled_settings_keep_the_ranking_and_the_ranges():
         settings = sample_settings(rng)
         tops = [settings.strengths[tier[0]] for tier in EVIDENCE_RANKING]
         assert tops == sorted(tops, reverse=True)
-        certificate, portfolio = EVIDENCE_RANKING[0]
-        assert settings.strengths[certificate] == settings.strengths[portfolio]
+        assert len({settings.strengths[kind] for kind in EVIDENCE_RANKING[0]}) == 1   # tied top tier
         assert TOP_STRENGTH_RANGE[0] <= max(tops) <= TOP_STRENGTH_RANGE[1]
         assert REPEAT_DECAY_RANGE[0] <= settings.repeat_decay <= REPEAT_DECAY_RANGE[1]
         assert DIVERSITY_SHARE_RANGE[0] <= settings.diversity_share <= DIVERSITY_SHARE_RANGE[1]
