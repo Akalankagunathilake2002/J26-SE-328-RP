@@ -187,19 +187,39 @@ def role_proposals(
 
 def submit_proposals(engine, client: SSKSClient, proposals: Iterable[Proposal], known: Known,
                      now: datetime) -> Counter:
-    """Send each new proposal once and keep SSKS's answer. Returns the count of each outcome."""
-    items, seen = [], set()
+    """Send each new proposal once and keep SSKS's answer. Returns the count of each outcome.
+
+    More than one proposal can share a name: a skill asked for in several ads is one proposal already
+    (``skill_proposals``/``role_proposals`` group by name), but each company job with that same unknown
+    skill makes its own (``vacancy_proposals``). Only the first one's context and evidence are sent, as
+    before; every one's suggested domain(s) are merged in first (fixed 11 Dec 2026, Salma's review: the
+    others' domains used to be silently dropped, since only the first proposal for a name was kept at all).
+    """
+    first: dict[tuple[str, str], Proposal] = {}
+    domain_groups: dict[tuple[str, str], list[tuple[str, ...]]] = defaultdict(list)
     for proposal in proposals:
-        key = (proposal.entity_type, normalize_key(proposal.name))
-        if key in seen or known.blocks(proposal.entity_type, proposal.name) or not acceptable_name(proposal.name):
+        if known.blocks(proposal.entity_type, proposal.name) or not acceptable_name(proposal.name):
             continue
-        seen.add(key)
+        key = (proposal.entity_type, normalize_key(proposal.name))
+        first.setdefault(key, proposal)
+        if proposal.domain_ids:
+            domain_groups[key].append(proposal.domain_ids)
+    items = []
+    for key, proposal in first.items():
+        proposal.domain_ids = _merge_domain_ids(proposal.entity_type, domain_groups.get(key, ()))
         items.append((proposal.entity_type, proposal.name, proposal.payload()))
     if not known.available:
         if items:
             log.warning("%d SSKS candidates not sent: %s", len(items), known.reason)
         return Counter()
     return _send(engine, client, items, now)
+
+
+def _merge_domain_ids(entity_type: str, domain_groups: Iterable[tuple[str, ...]]) -> tuple[str, ...]:
+    """The domain(s) across several proposals of the same name, ranked by how often each appears, deduped.
+    A ROLE keeps only the most common (SSKS allows it just one); a SKILL keeps them all, most common first."""
+    ranked = tuple(domain_id for domain_id, _ in Counter(d for group in domain_groups for d in group).most_common())
+    return ranked[:1] if entity_type == ROLE else ranked
 
 
 def _send(engine, client: SSKSClient, items: list[tuple[str, str, dict]], now: datetime) -> Counter:

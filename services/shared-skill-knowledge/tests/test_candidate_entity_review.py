@@ -1069,3 +1069,117 @@ async def test_phase3_postgres_select_for_update_concurrency_if_configured():
                 await s.commit()
         finally:
             await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_phase3_postgres_submission_vs_review_race_if_configured():
+    """Live PostgreSQL verification of the fix for Salma's second review (11 Dec 2026, points 1/2): a
+    submission racing a review of the same candidate must never be appended once the review has resolved
+    it, whichever side's transaction commits first (runs only when SSKS_PG_TEST_URL is configured)."""
+    pg_url = os.environ.get("SSKS_PG_TEST_URL")
+    if not pg_url:
+        pytest.skip("SSKS_PG_TEST_URL not set; skipping live PostgreSQL submission-vs-review race test")
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.db.base import Base
+    from app.db.session import create_configured_async_engine
+    from app.repositories.candidates import CandidateRepository
+    from app.repositories.core import DomainRepository, RoleRepository, SkillRepository
+    from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
+    from app.repositories.base import ConflictError
+    from app.repositories.relationships import DomainAssociationRepository
+    from app.repositories.sources import KnowledgeSourceRepository
+    from app.schemas.candidates import CandidateEntityCreate, CandidateEntityReview
+    from app.services.candidates import CandidateService
+    from app.core.text import normalize_name
+
+    schema = os.environ.get("DB_SCHEMA", "ssks")
+    engine = create_configured_async_engine(pg_url, db_schema=schema)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    cid = uuid.uuid4()
+    unique_name = f"PgRaceTestSkill-{cid.hex[:8]}"
+    created_domain = False
+    try:
+        async with engine.begin() as conn:
+            has_tbl = (
+                await conn.execute(sa.text("SELECT to_regclass('candidate_entities') IS NOT NULL"))
+            ).scalar_one()
+            if not has_tbl:
+                await conn.execute(sa.text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+                await conn.run_sync(Base.metadata.create_all)
+
+        async with sm() as s:
+            if await DomainRepository(s).get_by_id("DOM-IT") is None:
+                s.add(Domain(domain_id="DOM-IT", name="Information Technology", code="IT-RACE", status="ACTIVE"))
+                created_domain = True
+            s.add(
+                CandidateEntity(
+                    candidate_entity_id=cid,
+                    entity_type="SKILL",
+                    submitted_name=unique_name,
+                    normalized_name=normalize_name(unique_name),
+                    proposed_skill_type="SOFTWARE_OR_TOOL",
+                    proposed_domain_ids=["DOM-IT"],
+                    review_status="PENDING",
+                )
+            )
+            await s.commit()
+
+        def make_service(s):
+            return CandidateService(
+                candidate_repo=CandidateRepository(s),
+                skill_repo=SkillRepository(s),
+                role_repo=RoleRepository(s),
+                skill_alias_repo=SkillAliasRepository(s),
+                role_alias_repo=RoleAliasRepository(s),
+                source_repo=KnowledgeSourceRepository(s),
+                domain_repo=DomainRepository(s),
+                domain_assoc_repo=DomainAssociationRepository(s),
+            )
+
+        async def _run_review():
+            async with sm() as s:
+                return await make_service(s).review_candidate(
+                    cid, CandidateEntityReview(action="APPROVE_NEW", domain_ids=["DOM-IT"]),
+                    reviewer_id=ADMIN_UUID,
+                )
+
+        async def _run_submission():
+            async with sm() as s:
+                return await CandidateRepository(s).append_submission_if_new(
+                    cid,
+                    data=CandidateEntityCreate(entity_type="SKILL", submitted_name=unique_name,
+                                               proposed_domain_ids=["DOM-BUS"], source_component="C01"),
+                    source_component="C01", submission_method="SERVICE", submitted_by=None,
+                    normalization_context_payload=None,
+                )
+
+        review_res, submit_res = await asyncio.gather(_run_review(), _run_submission(), return_exceptions=True)
+        assert not isinstance(review_res, Exception), f"review failed: {review_res!r}"
+
+        async with sm() as s:
+            final = await s.get(CandidateEntity, cid)
+            assert final.review_status == "APPROVED"
+            if isinstance(submit_res, Exception):
+                # The submission lost the race: it must not have changed anything about the now-resolved
+                # candidate (the lost-update this fix closes).
+                assert isinstance(submit_res, ConflictError), f"wrong exception type: {submit_res!r}"
+                assert final.submission_count == 1
+            else:
+                # The submission won the race (committed while still PENDING, before the review's
+                # conditional UPDATE ran): a real outcome too, and still correct either way.
+                assert submit_res[1] is True
+    finally:
+        try:
+            async with sm() as s:
+                cand = await s.get(CandidateEntity, cid)
+                if cand is not None:
+                    matched_skill_id = cand.matched_entity_id
+                    await s.execute(sa.delete(CandidateEntity).where(CandidateEntity.candidate_entity_id == cid))
+                    if matched_skill_id:
+                        await s.execute(sa.delete(Skill).where(Skill.skill_id == matched_skill_id))
+                if created_domain:
+                    await s.execute(sa.delete(Domain).where(Domain.domain_id == "DOM-IT"))
+                await s.commit()
+        finally:
+            await engine.dispose()

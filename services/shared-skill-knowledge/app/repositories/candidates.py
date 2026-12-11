@@ -355,7 +355,12 @@ class CandidateRepository:
         submitted_by: uuid.UUID | None,
         normalization_context_payload: dict | None,
     ) -> tuple[CandidateEntity, bool]:
-        """Atomically append a provenance record to a pending candidate unless an identical retry exists."""
+        """Atomically append a provenance record to a pending candidate unless an identical retry exists.
+        Fixed 11 Dec 2026 (Salma's review): the row lock was acquired, but nothing re-checked the status
+        under it, so a candidate a reviewer resolved in the window between the caller's own (unlocked)
+        pending lookup and this lock could still be appended to and have its domains merged after the fact
+        — a lost update against the reviewer's decision. ``ConflictError`` here means exactly that: the
+        caller should stop treating this as a pending duplicate, the same as if none had been found."""
         stmt = select(CandidateEntity).where(CandidateEntity.candidate_entity_id == candidate_entity_id)
         if self._is_postgres():
             stmt = stmt.with_for_update()
@@ -363,50 +368,22 @@ class CandidateRepository:
         candidate = result.scalars().first()
         if candidate is None:
             raise ConflictError("Pending candidate disappeared before provenance update")
-
-        existing_stmt = select(CandidateEntitySubmission).where(
-            CandidateEntitySubmission.candidate_entity_id == candidate_entity_id
-        )
-        existing_rows = (await self.session.execute(existing_stmt)).scalars().all()
-        for existing in existing_rows:
-            if (
-                existing.source_component == source_component
-                and existing.source_reference == data.source_reference
-                and existing.submission_context == data.submission_context
-                and existing.normalization_context == normalization_context_payload
-                and existing.submission_method == submission_method
-                and existing.confidence_score == data.confidence_score
-                and existing.model_name == data.model_name
-                and existing.evidence_reference == data.evidence_reference
-                and existing.submitted_by == submitted_by
-            ):
-                loaded = await self.get_by_id(candidate_entity_id, include_submissions=True)
-                assert loaded is not None
-                return loaded, False
+        if candidate.review_status != "PENDING":
+            raise ConflictError(
+                f"Candidate {candidate_entity_id} is no longer PENDING (now {candidate.review_status}); "
+                "it was reviewed concurrently"
+            )
 
         now = datetime.now(timezone.utc)
-        submission = CandidateEntitySubmission(
-            submission_id=uuid.uuid4(),
-            candidate_entity_id=candidate_entity_id,
-            source_component=source_component,
-            source_reference=data.source_reference,
-            submission_context=data.submission_context,
-            normalization_context=normalization_context_payload,
-            submission_method=submission_method,
-            confidence_score=data.confidence_score,
-            model_name=data.model_name,
-            evidence_reference=data.evidence_reference,
-            submitted_by=submitted_by,
-            created_at=now,
-        )
-        candidate.submission_count = (candidate.submission_count or 1) + 1
-        candidate.updated_at = now
-        # Fixed 11 Dec 2026 (Salma's review): a repeat submission's proposed domain(s) used to be recorded
-        # only on the new CandidateEntitySubmission row, never merged onto the candidate itself, so they
-        # never reached the reviewer. ``data`` is already filtered to active SSKS domains by the caller.
-        # SKILL can carry several: the union of what's already there and what this submission adds, in
-        # order, capped the same way a fresh submission is. ROLE allows at most one: a submission can fill
-        # in a domain the candidate doesn't have yet, but never silently overwrites one already proposed.
+        # Fixed 11 Dec 2026 (Salma's review): a repeat submission's proposed domain(s) used to be merged
+        # only when it was a *new* submission row; an identical retry (matched below and short-circuited
+        # before reaching this) skipped the merge along with its provenance row, so a domain resubmitted
+        # on a retry could still be lost. The merge now happens whether or not this turns out to be a
+        # retry. ``data`` is already filtered to active SSKS domains by the caller. SKILL can carry
+        # several: the union of what's already there and what this submission adds, in order, capped the
+        # same way a fresh submission is. ROLE allows at most one: this can fill in a domain the candidate
+        # doesn't have yet, but never silently overwrites one already proposed.
+        domains_changed = False
         new_ids = data.proposed_domain_ids or []
         if new_ids:
             existing_ids = candidate.proposed_domain_ids or []
@@ -416,8 +393,45 @@ class CandidateRepository:
                 merged = list(dict.fromkeys([*existing_ids, *new_ids]))[:20]
             if merged != existing_ids:
                 candidate.proposed_domain_ids = merged
-        self.session.add(submission)
-        self.session.add(candidate)
+                domains_changed = True
+
+        existing_stmt = select(CandidateEntitySubmission).where(
+            CandidateEntitySubmission.candidate_entity_id == candidate_entity_id
+        )
+        existing_rows = (await self.session.execute(existing_stmt)).scalars().all()
+        is_retry = any(
+            existing.source_component == source_component
+            and existing.source_reference == data.source_reference
+            and existing.submission_context == data.submission_context
+            and existing.normalization_context == normalization_context_payload
+            and existing.submission_method == submission_method
+            and existing.confidence_score == data.confidence_score
+            and existing.model_name == data.model_name
+            and existing.evidence_reference == data.evidence_reference
+            and existing.submitted_by == submitted_by
+            for existing in existing_rows
+        )
+
+        if not is_retry:
+            submission = CandidateEntitySubmission(
+                submission_id=uuid.uuid4(),
+                candidate_entity_id=candidate_entity_id,
+                source_component=source_component,
+                source_reference=data.source_reference,
+                submission_context=data.submission_context,
+                normalization_context=normalization_context_payload,
+                submission_method=submission_method,
+                confidence_score=data.confidence_score,
+                model_name=data.model_name,
+                evidence_reference=data.evidence_reference,
+                submitted_by=submitted_by,
+                created_at=now,
+            )
+            candidate.submission_count = (candidate.submission_count or 1) + 1
+            self.session.add(submission)
+        if not is_retry or domains_changed:
+            candidate.updated_at = now
+            self.session.add(candidate)
         try:
             await self.session.commit()
         except IntegrityError as exc:
@@ -429,7 +443,7 @@ class CandidateRepository:
 
         loaded = await self.get_by_id(candidate_entity_id, include_submissions=True)
         assert loaded is not None
-        return loaded, True
+        return loaded, not is_retry
 
     async def approve_skill(
         self,

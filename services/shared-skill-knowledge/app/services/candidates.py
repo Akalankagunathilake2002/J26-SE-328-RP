@@ -297,14 +297,20 @@ class CandidateService:
         submitted_by: uuid.UUID | None,
         normalization_context_payload: dict | None,
     ) -> None:
-        updated, recorded = await self.candidate_repo.append_submission_if_new(
-            pending.candidate_entity_id,
-            data=data,
-            source_component=source_component,
-            submission_method=submission_method,
-            submitted_by=submitted_by,
-            normalization_context_payload=normalization_context_payload,
-        )
+        try:
+            updated, recorded = await self.candidate_repo.append_submission_if_new(
+                pending.candidate_entity_id,
+                data=data,
+                source_component=source_component,
+                submission_method=submission_method,
+                submitted_by=submitted_by,
+                normalization_context_payload=normalization_context_payload,
+            )
+        except ConflictError:
+            # Fixed 11 Dec 2026 (Salma's review): the candidate we found PENDING has since been reviewed
+            # (or disappeared). It's no longer a pending duplicate, so return instead of reporting one;
+            # the caller's own create/retry logic handles whatever the candidate's new state actually is.
+            return
         raise StructuredHTTPException(
             status_code=409,
             detail=(
