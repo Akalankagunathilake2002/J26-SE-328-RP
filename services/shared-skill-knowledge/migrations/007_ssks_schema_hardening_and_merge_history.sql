@@ -251,6 +251,15 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'readiness_svc') THEN
         GRANT SELECT ON role_merge_mappings, skill_merge_mappings, skill_embedding_status TO readiness_svc;
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ssks_svc') THEN
+        ALTER TABLE role_merge_mappings OWNER TO ssks_svc;
+        ALTER TABLE skill_merge_mappings OWNER TO ssks_svc;
+        ALTER TABLE skill_embedding_status OWNER TO ssks_svc;
+        ALTER SEQUENCE seq_skill_id OWNER TO ssks_svc;
+        ALTER SEQUENCE seq_role_id OWNER TO ssks_svc;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON role_merge_mappings, skill_merge_mappings, skill_embedding_status TO ssks_svc;
+        GRANT USAGE, SELECT, UPDATE ON SEQUENCE seq_skill_id, seq_role_id TO ssks_svc;
+    END IF;
 END $$;
 
 COMMIT;
