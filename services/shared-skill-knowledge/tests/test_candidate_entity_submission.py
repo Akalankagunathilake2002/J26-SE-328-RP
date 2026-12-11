@@ -8,7 +8,7 @@ from httpx import AsyncClient
 
 from app.models.aliases import RoleAlias, SkillAlias
 from app.models.candidates import CandidateEntity
-from app.models.core import Role, Skill
+from app.models.core import Domain, Role, Skill
 from tests.conftest import ADMIN_UUID, HR_UUID, TestingSessionLocal, test_engine
 
 
@@ -85,6 +85,10 @@ async def _seed_taxonomy_fixtures():
 async def test_phase2_valid_skill_and_role_submission_with_full_metadata(
     client: AsyncClient, service_headers, hr_headers
 ):
+    async with TestingSessionLocal() as session:
+        session.add(Domain(domain_id="DOM-IT", name="Information Technology", code="IT", status="ACTIVE"))
+        await session.commit()
+
     res_skill = await client.post(
         "/ssks/candidates/entities",
         headers=service_headers,

@@ -447,14 +447,14 @@ def test_a_jobs_domain_is_its_roles_in_ssks_else_its_companys_sector(client, db,
     barista = company_with_job(client, title="Senior Barista")  # an IT company, but SSKS puts baristas elsewhere
     growth = client.post("/jobs/company/vacancies", json=job(**GROWTH), headers=as_("hr")).json()["vacancy_id"]
 
-    assert current_profile(db, barista)[0].domain_id == "DOM-HOS"  # the role's domain in SSKS
+    assert current_profile(db, barista)[0].domain_id == "DOM-HR"  # the role's domain in SSKS
     profile, _, _ = current_profile(db, growth)
     assert (profile.mapping_status, profile.domain_id) == ("CANDIDATE", "DOM-IT")  # SSKS doesn't know the role yet
 
     client.patch("/jobs/company", json={"sector": "Other"}, headers=as_("hr"))  # "Other" has no domain
     assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 1  # only the candidate role's job
     assert current_profile(db, growth)[0].domain_id is None
-    assert current_profile(db, barista)[0].domain_id == "DOM-HOS"
+    assert current_profile(db, barista)[0].domain_id == "DOM-HR"
 
 
 def test_a_company_with_no_sector_suggests_no_domain_when_proposing(client, db, ssks):
@@ -468,6 +468,32 @@ def test_a_company_with_no_sector_suggests_no_domain_when_proposing(client, db, 
     assert "proposed_domain_ids" not in sent[("SKILL", "Looker Studio")]
 
 
+def test_an_explicitly_picked_domain_is_proposed_even_with_no_sector_fallback(client, db, ssks):
+    """Fixed 11 Dec 2026 (Salma's review): proposals used to fall back to the sector alone, so a company's
+    own domain pick on the job form was lost whenever its sector has no confirmed fallback (Agriculture,
+    checked 9 Dec 2026; or "Other"). The explicit pick now comes before the sector, same order as the
+    vacancy's own published profile uses (``vacancy_domain``)."""
+    company_with_job(client, verify=False, domain_id="DOM-BUS", **GROWTH)
+    client.patch("/jobs/company", json={"sector": "Agriculture"}, headers=as_("hr"))
+    company_id = client.get("/jobs/company", headers=as_("hr")).json()["company_id"]
+    client.post(f"/jobs/admin/companies/{company_id}/verify", headers=as_("admin"))
+
+    sent = {(b["entity_type"], b["submitted_name"]): b for b in ssks.sent()}
+    assert sent[("ROLE", "Growth Hacker")]["proposed_domain_id"] == "DOM-BUS"
+    assert sent[("SKILL", "Looker Studio")]["proposed_domain_ids"] == ["DOM-BUS"]
+
+
+def test_a_verified_role_domain_in_ssks_wins_over_the_explicit_pick_and_the_sector(client, db, ssks):
+    """Same precedence as the vacancy's own profile: a role SSKS already classifies (here, Barista →
+    DOM-HR) outranks both the company's own domain pick and its sector, for the candidate proposal too."""
+    vacancy_id = company_with_job(client, title="Senior Barista", domain_id="DOM-BUS",
+                                  skills=[{"name": "Latte Art", "importance": "REQUIRED"}])
+    sent = {(b["entity_type"], b["submitted_name"]): b for b in ssks.sent()}
+    assert set(sent) == {("SKILL", "Latte Art")}  # Barista itself is a known SSKS role: not a candidate
+    assert sent[("SKILL", "Latte Art")]["proposed_domain_ids"] == ["DOM-HR"]
+    assert current_profile(db, vacancy_id)[0].domain_id == "DOM-HR"  # unchanged: still the role's own domain
+
+
 def test_job_profiles_written_before_domains_get_one(client, db, ssks):
     vacancy_id = company_with_job(client, title="Senior Barista")
     with db.begin() as conn:  # as written before C01 filled domain_id
@@ -476,7 +502,7 @@ def test_job_profiles_written_before_domains_get_one(client, db, ssks):
 
     assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 1
     profile, _, _ = current_profile(db, vacancy_id)
-    assert (profile.domain_id, profile.role_id) == ("DOM-HOS", "RL-000077")
+    assert (profile.domain_id, profile.role_id) == ("DOM-HR", "RL-000077")
     assert store.refresh_vacancy_profiles(db, store.utc_now(), store.ssks()) == 0
 
 

@@ -207,9 +207,12 @@ def required_level(observations: Iterable[Observation], cues: ProficiencyCues) -
     support = dict(sorted(Counter(o.level for o in detections).items(), key=lambda p: LEVELS.index(p[0])))
     if len(detections) < cues.min_detections:
         return RequiredLevel(None, None, (), support, False)
-    mean_score = round(sum(cues.scale[o.level] for o in detections) / len(detections), 4)
-    level, contested = _nearest_level(mean_score, cues.scale)
-    return RequiredLevel(level, mean_score, detections, support, contested)
+    # The nearest level is chosen on the unrounded mean (Salma's fix, 11 Dec 2026): rounding first can turn
+    # a real tie into a near-miss (1 INTERMEDIATE + 1 ADVANCED: 0.83335 is the exact midpoint, but rounds to
+    # 0.8334, which is fractionally nearer ADVANCED). Only the returned score is rounded, for storage.
+    raw_mean = sum(cues.scale[o.level] for o in detections) / len(detections)
+    level, contested = _nearest_level(raw_mean, cues.scale)
+    return RequiredLevel(level, round(raw_mean, 4), detections, support, contested)
 
 
 def _nearest_level(score: float, scale: dict[str, float]) -> tuple[str, bool]:

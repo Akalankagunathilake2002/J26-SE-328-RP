@@ -73,6 +73,53 @@ def test_a_mention_at_the_wrong_position_is_skipped():
     assert (obs.level, obs.source, obs.excerpt) == ("INTERMEDIATE", "company:abc (pvt) ltd", text)
 
 
+def _mentions(text, word):
+    """Every position of ``word`` in ``text``, as (text, start, end) mentions."""
+    out, i = [], text.find(word)
+    while i >= 0:
+        out.append((word, i, i + len(word)))
+        i = text.find(word, i + 1)
+    return out
+
+
+def test_non_qualifying_ads_count_towards_neither_the_threshold_nor_the_mean():
+    """Salma's review (11 Dec 2026): an ambiguous ad, a negated mention, and an ad with no level cue at all
+    must not become detections — not counted towards the minimum, and not averaged in. Only the two ads
+    that genuinely state a level should decide the result."""
+    non_qualifying = {
+        "1": "Basic Python knowledge is useful. Advanced Python expertise is required.",  # ambiguous: 2 levels
+        "2": "No experience in Python is necessary; we will train you.",  # negated: states no level
+        "3": "Python is used daily here by the whole engineering team.",  # no level cue nearby
+    }
+    qualifying = {
+        "4": "Good knowledge of Python is required for this role.",  # INTERMEDIATE
+        "5": "Good knowledge of Python is also required for this one.",  # INTERMEDIATE
+    }
+    companies = {"1": "A", "2": "B", "3": "C", "4": "D", "5": "E"}
+
+    def observe(texts):
+        found, ambiguous = [], 0
+        for job_id, text in texts.items():
+            o, amb = ad_observation(CUES, text, _mentions(text, "Python"), "topjobs", job_id, companies[job_id])
+            ambiguous += amb
+            if o is not None:
+                found.append(o)
+        return found, ambiguous
+
+    only_non_qualifying, ambiguous_count = observe(non_qualifying)
+    assert only_non_qualifying == []  # none of the three produced a detection
+    assert ambiguous_count == 1  # only the genuinely ambiguous one is counted as such
+    below_threshold = required_level(only_non_qualifying, CUES)
+    assert (below_threshold.level, below_threshold.score, below_threshold.support) == (None, None, {})
+
+    all_observations, _ = observe({**non_qualifying, **qualifying})
+    assert len(all_observations) == 2  # the 3 non-qualifying ads contributed nothing, only ads 4 and 5 did
+    result = required_level(all_observations, CUES)
+    assert (result.level, result.score) == ("INTERMEDIATE", 0.6667)  # the mean of just those two, not five
+    assert result.support == {"INTERMEDIATE": 2}
+    assert {o.job_id for o in result.supporting} == {"4", "5"}
+
+
 def obs(job_id, level, company):
     return Observation("topjobs", job_id, source_of("topjobs", job_id, company), level, "cue", f"ad {job_id}")
 
@@ -130,6 +177,16 @@ def test_an_exact_tie_goes_to_the_lower_level():
     # A clear majority is not contested.
     clear = required_level([obs("1", "ADVANCED", "A"), obs("2", "ADVANCED", "B"), obs("3", "BEGINNER", "C")], CUES)
     assert clear.contested is False
+
+
+def test_the_intermediate_advanced_tie_goes_to_the_lower_level_too():
+    # One INTERMEDIATE (0.6667) and one ADVANCED (1.0): the mean is exactly 0.83335, equidistant from both,
+    # so INTERMEDIATE (the lower one) wins. Found by Salma's review (11 Dec 2026): rounding the mean to 4
+    # decimals before this comparison nudges it to 0.8334, which is a hair closer to ADVANCED, so the level
+    # must be chosen on the unrounded mean; only the stored score is rounded.
+    result = required_level([obs("1", "INTERMEDIATE", "A"), obs("2", "ADVANCED", "B")], CUES)
+    assert (result.level, result.score, result.contested) == ("INTERMEDIATE", 0.8334, True)
+    assert result.support == {"INTERMEDIATE": 1, "ADVANCED": 1}
 
 
 def test_the_scale_must_have_three_levels_above_zero():

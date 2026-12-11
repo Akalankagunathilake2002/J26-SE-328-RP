@@ -31,7 +31,7 @@ ROLES = {
 }
 # SSKS role id → its domains (SSKS links every role to one)
 ROLE_DOMAINS = {
-    "RL-000077": ["DOM-HOS"],
+    "RL-000077": ["DOM-HR"],  # a real domain (checked 9 Dec 2026), not "Hospitality": SSKS has no such domain
     "RL-000030": ["DOM-IT"],
     "RL-000018": ["DOM-HR"],
     "RL-000016": ["DOM-HR"],
