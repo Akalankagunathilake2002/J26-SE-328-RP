@@ -3,6 +3,7 @@ import {
   fetchServerSsksCandidateEntitiesPage,
   fetchServerSsksCandidateRelationshipsPage,
   fetchServerSsksDomains,
+  fetchServerSsksEmbeddingSummary,
   fetchServerSsksRelationshipsAll,
   fetchServerSsksRolesAll,
   fetchServerSsksSkillsAll,
@@ -37,7 +38,7 @@ function unavailableMetric(reason: unknown, fallback: string): KnowledgeMetricVa
 export default async function AdminKnowledgePage() {
   await requireAdmin("/admin/knowledge");
 
-  const [domainsRes, rolesRes, skillsRes, relsRes, candEntRes, candRelRes] =
+  const [domainsRes, rolesRes, skillsRes, relsRes, candEntRes, candRelRes, embRes] =
     await Promise.allSettled([
       fetchServerSsksDomains(),
       fetchServerSsksRolesAll(),
@@ -45,6 +46,7 @@ export default async function AdminKnowledgePage() {
       fetchServerSsksRelationshipsAll(),
       fetchServerSsksCandidateEntitiesPage({ review_status: "PENDING", limit: 100, offset: 0 }),
       fetchServerSsksCandidateRelationshipsPage({ review_status: "PENDING", limit: 100, offset: 0 }),
+      fetchServerSsksEmbeddingSummary(),
     ]);
 
   const initialMetrics: SharedKnowledgeMetrics = {
@@ -103,5 +105,17 @@ export default async function AdminKnowledgePage() {
           ),
   };
 
-  return <SharedKnowledgeView initialMetrics={initialMetrics} />;
+  const initialEmbeddingSummary = embRes.status === "fulfilled" ? embRes.value : null;
+  const initialEmbeddingError =
+    embRes.status === "rejected"
+      ? formatOverviewError(embRes.reason, "Failed to load embedding lifecycle summary.")
+      : null;
+
+  return (
+    <SharedKnowledgeView
+      initialMetrics={initialMetrics}
+      initialEmbeddingSummary={initialEmbeddingSummary}
+      initialEmbeddingError={initialEmbeddingError}
+    />
+  );
 }

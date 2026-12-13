@@ -16,7 +16,6 @@ export type AdminIconName =
   | "knowledgeOverview"
   | "domains"
   | "skills"
-  | "embeddings"
   | "roles"
   | "relationships"
   | "candidateEntities"
@@ -93,12 +92,6 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
         label: "Domains",
         description: "Canonical industry domains and lifecycle status",
         icon: "domains",
-      },
-      {
-        href: "/admin/knowledge/embeddings",
-        label: "Embeddings",
-        description: "Canonical skill embedding sync status, retries, and regeneration",
-        icon: "embeddings",
       },
     ],
   },

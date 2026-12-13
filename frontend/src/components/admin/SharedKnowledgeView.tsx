@@ -19,10 +19,13 @@ import {
   fetchSsksCandidateEntitiesPage,
   fetchSsksCandidateRelationshipsPage,
   fetchSsksDomains,
+  fetchSsksEmbeddingSummary,
   fetchSsksRelationshipsAll,
   fetchSsksRolesAll,
   fetchSsksSkillsAll,
+  type SkillEmbeddingLifecycleSummary,
 } from "@/lib/ssksApi";
+import { EmbeddingManagementSection } from "@/components/admin/knowledge/EmbeddingManagementSection";
 import {
   Button,
   PageHeader,
@@ -49,6 +52,8 @@ export interface SharedKnowledgeMetrics {
 
 export interface SharedKnowledgeViewProps {
   initialMetrics: SharedKnowledgeMetrics;
+  initialEmbeddingSummary?: SkillEmbeddingLifecycleSummary | null;
+  initialEmbeddingError?: string | null;
 }
 
 function formatMetricError(err: unknown, fallback: string): string {
@@ -69,15 +74,34 @@ function formatMetricNumber(metric: KnowledgeMetricValue): string {
   return `${metric.count.toLocaleString()}${metric.capped ? "+" : ""}`;
 }
 
-export function SharedKnowledgeView({ initialMetrics }: SharedKnowledgeViewProps) {
+export function SharedKnowledgeView({
+  initialMetrics,
+  initialEmbeddingSummary = null,
+  initialEmbeddingError = null,
+}: SharedKnowledgeViewProps) {
   const [metrics, setMetrics] = useState<SharedKnowledgeMetrics>(initialMetrics);
+  const [embeddingSummary, setEmbeddingSummary] =
+    useState<SkillEmbeddingLifecycleSummary | null>(initialEmbeddingSummary);
+  const [embeddingError, setEmbeddingError] = useState<string | null>(initialEmbeddingError);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const refreshEmbeddingSummary = async () => {
+    try {
+      const nextSum = await fetchSsksEmbeddingSummary();
+      setEmbeddingSummary(nextSum);
+      setEmbeddingError(null);
+    } catch (err) {
+      setEmbeddingError(
+        formatMetricError(err, "Failed to load embedding lifecycle summary."),
+      );
+    }
+  };
 
   const handleRefresh = async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
 
-    const [domainsRes, rolesRes, skillsRes, relsRes, candEntRes, candRelRes] =
+    const [domainsRes, rolesRes, skillsRes, relsRes, candEntRes, candRelRes, embRes] =
       await Promise.allSettled([
         fetchSsksDomains(),
         fetchSsksRolesAll(),
@@ -85,6 +109,7 @@ export function SharedKnowledgeView({ initialMetrics }: SharedKnowledgeViewProps
         fetchSsksRelationshipsAll(),
         fetchSsksCandidateEntitiesPage({ review_status: "PENDING", limit: 100, offset: 0 }),
         fetchSsksCandidateRelationshipsPage({ review_status: "PENDING", limit: 100, offset: 0 }),
+        fetchSsksEmbeddingSummary(),
       ]);
 
     const next: SharedKnowledgeMetrics = {
@@ -156,6 +181,14 @@ export function SharedKnowledgeView({ initialMetrics }: SharedKnowledgeViewProps
     };
 
     setMetrics(next);
+    if (embRes.status === "fulfilled") {
+      setEmbeddingSummary(embRes.value);
+      setEmbeddingError(null);
+    } else {
+      setEmbeddingError(
+        formatMetricError(embRes.reason, "Failed to load embedding lifecycle summary."),
+      );
+    }
     setIsRefreshing(false);
   };
 
@@ -357,6 +390,13 @@ export function SharedKnowledgeView({ initialMetrics }: SharedKnowledgeViewProps
           })}
         </div>
       </section>
+
+      {/* Integrated Skill Embeddings Lifecycle & Manual Generation */}
+      <EmbeddingManagementSection
+        summary={embeddingSummary}
+        error={embeddingError}
+        onRefreshSummary={refreshEmbeddingSummary}
+      />
 
       {/* Management Workspaces */}
       <section aria-label="Knowledge management workspaces" className="space-y-3">

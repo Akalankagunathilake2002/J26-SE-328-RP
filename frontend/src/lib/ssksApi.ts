@@ -1462,6 +1462,48 @@ export async function retireSsksDomain(domainId: string): Promise<DomainItem> {
 
 export type EmbeddingSyncStatus = "PENDING" | "STALE" | "READY" | "FAILED" | "NOT_REQUIRED";
 
+export type EmbeddingJobStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED";
+export type EmbeddingJobTriggerType = "PENDING_STALE" | "RETRY_FAILED" | "SINGLE_RETRY";
+
+export interface SkillEmbeddingJobItem {
+  job_id: string;
+  embedding_model: string;
+  model_revision: string;
+  trigger_type: EmbeddingJobTriggerType | string;
+  status: EmbeddingJobStatus | string;
+  batch_size: number;
+  total_eligible: number;
+  processed_count: number;
+  success_count: number;
+  failed_count: number;
+  remaining_count: number;
+  progress_percent: number;
+  triggered_by?: string | null;
+  error_summary?: string | null;
+  created_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  updated_at: string;
+}
+
+export interface SkillEmbeddingFailureItem {
+  skill_id: string;
+  skill_name: string;
+  sync_status: string;
+  embedding_model: string;
+  model_revision: string;
+  retry_count: number;
+  last_error?: string | null;
+  requested_at: string;
+  synced_at?: string | null;
+}
+
+export interface SkillEmbeddingFailureListParams {
+  limit?: number;
+  offset?: number;
+  skill_id?: string;
+}
+
 export interface SkillEmbeddingLifecycleSummary {
   embedding_model: string;
   model_revision: string;
@@ -1475,6 +1517,7 @@ export interface SkillEmbeddingLifecycleSummary {
   missing_status_count: number;
   last_synced_at: string | null;
   last_failure_at: string | null;
+  latest_job?: SkillEmbeddingJobItem | null;
 }
 
 export interface SkillEmbeddingStatusItem {
@@ -1559,5 +1602,84 @@ export async function regenerateFailedSsksEmbeddings(): Promise<SkillEmbeddingRe
     await handleApiError(res, `Failed to requeue failed embeddings (${res.status})`);
   }
   return res.json();
+}
+
+export async function startSsksEmbeddingGenerationJob(): Promise<SkillEmbeddingJobItem> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/embeddings/jobs/generate"), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to start embedding generation (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function startSsksRetryFailedEmbeddingsJob(): Promise<SkillEmbeddingJobItem> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/embeddings/jobs/retry-failed"), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to start failed embedding retry (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function retrySsksSingleSkillEmbedding(
+  skillId: string,
+): Promise<SkillEmbeddingJobItem> {
+  const cleanId = encodeURIComponent(skillId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/embeddings/skills/${cleanId}/retry`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to retry skill embedding (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchLatestSsksEmbeddingJob(): Promise<SkillEmbeddingJobItem | null> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/embeddings/jobs/latest"), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load latest embedding job (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchSsksEmbeddingJob(jobId: string): Promise<SkillEmbeddingJobItem> {
+  const cleanId = encodeURIComponent(jobId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/embeddings/jobs/${cleanId}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load embedding job (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchSsksEmbeddingFailuresPage(
+  params?: SkillEmbeddingFailureListParams,
+): Promise<PaginatedListResult<SkillEmbeddingFailureItem>> {
+  const pageSize = Math.max(1, Math.min(params?.limit ?? 10, 199));
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(pageSize + 1));
+  searchParams.set("offset", String(Math.max(0, params?.offset ?? 0)));
+  if (params?.skill_id) searchParams.set("skill_id", params.skill_id);
+
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/embeddings/skills/failures?${searchParams.toString()}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load embedding failures (${res.status})`);
+  }
+  const totalCount = parseXTotalCount(res.headers);
+  const rows = (await res.json()) as SkillEmbeddingFailureItem[];
+  return {
+    items: rows.slice(0, pageSize),
+    totalCount,
+    hasNextPage: rows.length > pageSize,
+  };
 }
 

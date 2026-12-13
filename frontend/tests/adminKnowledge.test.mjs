@@ -106,6 +106,7 @@ function compileModules() {
     "components/admin/knowledge/RelationshipDetailDrawer.tsx",
     "components/admin/knowledge/RelationshipsManagementView.tsx",
     "components/admin/knowledge/DomainsManagementView.tsx",
+    "components/admin/knowledge/EmbeddingManagementSection.tsx",
     "components/admin/knowledge/index.ts",
     "app/admin/knowledge/skills/page.tsx",
     "app/admin/knowledge/roles/page.tsx",

@@ -247,15 +247,21 @@ The review endpoint enables an administrator to refine and verify candidate rela
 
 These endpoints manage many-to-many domain associations separately from creating canonical skills or roles.
 
-### 4.7 Skill embeddings & sync tracking
+### 4.7 Skill embeddings & manual batch generation
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/ssks/embeddings/skills/status` | List explicit skill embedding sync states (`PENDING`, `STALE`, `READY`, `NOT_REQUIRED`; `admin` JWT). |
+| GET | `/ssks/embeddings/skills/summary` | Get lifecycle summary counts, active model metadata, and latest generation job (`admin` JWT). |
+| POST | `/ssks/embeddings/jobs/generate` | Start a manual background batch for `PENDING`/`STALE` active skills (`admin` JWT, `202 Accepted`). |
+| POST | `/ssks/embeddings/jobs/retry-failed` | Reset and retry all eligible `FAILED` active skills in a manual batch (`admin` JWT, `202 Accepted`). |
+| POST | `/ssks/embeddings/skills/{skill_id}/retry` | Retry a single `FAILED` active skill (`admin` JWT, `202 Accepted`). |
+| GET | `/ssks/embeddings/jobs/latest` | Get the latest generation job status and persisted progress (`admin` JWT). |
+| GET | `/ssks/embeddings/jobs/{job_id}` | Get status and progress for a specific generation job (`admin` JWT). |
+| GET | `/ssks/embeddings/skills/failures` | List paginated `FAILED` skill records with sanitized errors and `X-Total-Count` (`admin` JWT). |
+| GET | `/ssks/embeddings/skills/status` | List explicit skill embedding sync states (`PENDING`, `STALE`, `READY`, `FAILED`, `NOT_REQUIRED`; `admin` JWT). |
 | GET | `/ssks/embeddings/skills` | List stored 384-dim skill embeddings (`admin` JWT). |
 | GET | `/ssks/embeddings/skills/{skill_id}` | Get embeddings for a skill (`admin` JWT). |
 | PUT | `/ssks/embeddings/skills/{skill_id}` | Upsert a 384-dim skill embedding and mark sync state `READY` (`admin` JWT). |
-| POST | `/ssks/embeddings/skills/batch-upsert` | Batch upsert skill embeddings (`admin` JWT). |
 | DELETE | `/ssks/embeddings/skills/{skill_id}` | Delete embeddings and reset sync state to `PENDING` (`admin` JWT). |
 
 ## 5. Knowledge Flow
