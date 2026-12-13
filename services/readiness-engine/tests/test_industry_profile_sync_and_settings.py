@@ -1405,3 +1405,76 @@ def test_17_sync_status_unmigrated_returns_503_and_completion_timestamp(monkeypa
     assert unmigrated_sync.status_code == 200
     assert unmigrated_sync.json()["sync_succeeded"] is True
     assert unmigrated_sync.json()["sync_status_updated"] is False
+
+
+def test_17_catalogue_all_published_unpublished_are_mutually_exclusive_on_latest_only(
+    sync_session,
+):
+    from datetime import timedelta
+
+    t0 = datetime.now(UTC) - timedelta(days=2)
+    t1 = datetime.now(UTC) - timedelta(days=1)
+
+    # Role A: v1 ARCHIVED, v2 PUBLISHED (latest is PUBLISHED)
+    _insert_c01_profile(
+        sync_session,
+        role_id="RL-770001",
+        title="Platform Architect",
+        profile_version="2026-12-01",
+        profile_status="ARCHIVED",
+        published_at=t0,
+        career_level="SENIOR",
+    )
+    _insert_c01_profile(
+        sync_session,
+        role_id="RL-770001",
+        title="Platform Architect",
+        profile_version="2026-12-02",
+        profile_status="PUBLISHED",
+        published_at=t1,
+        career_level="SENIOR",
+    )
+    # Role B: v1 DRAFT (latest is UNPUBLISHED)
+    _insert_c01_profile(
+        sync_session,
+        role_id="RL-770002",
+        title="Draft Role",
+        profile_version="2026-12-02",
+        profile_status="DRAFT",
+        published_at=None,
+        career_level="JUNIOR",
+    )
+
+    async_session = SyncSqliteAsyncSession(sync_session)
+    app = _create_phase4c_app(async_session)
+    # Sync all C01 profiles into readiness.industry_profiles (simulate existing snapshots)
+    from app.repositories.readiness_repo import ReadinessSnapshotRepository
+    from app.repositories.upstream_c01_repo import UpstreamC01Repository
+
+    c01_repo = UpstreamC01Repository()
+    r_repo = ReadinessSnapshotRepository()
+    hdrs = run_coro(c01_repo.list_published_profiles(async_session, eligible_only=False, limit=100))
+    # Also fetch DRAFT/ARCHIVED directly from role_profiles_table for test seeding
+    all_pids = sync_session.execute(
+        select(role_profiles_table.c.profile_id).where(
+            role_profiles_table.c.role_id.in_(["RL-770001", "RL-770002"])
+        )
+    ).scalars().all()
+    for pid in all_pids:
+        b = run_coro(c01_repo.get_profile_bundle_by_id(async_session, pid, published_only=False))
+        run_coro(r_repo.ingest_industry_profile_snapshot(async_session, b))
+    sync_session.commit()
+
+    all_resp = _api_request(app, "GET", "/readiness/industry-profiles?profile_type=ROLE&status=ALL").json()
+    pub_resp = _api_request(app, "GET", "/readiness/industry-profiles?profile_type=ROLE&status=PUBLISHED").json()
+    unpub_resp = _api_request(app, "GET", "/readiness/industry-profiles?profile_type=ROLE&status=UNPUBLISHED").json()
+
+    all_ids = {r["role_id"] for r in all_resp if r["role_id"] in ("RL-770001", "RL-770002")}
+    pub_ids = {r["role_id"] for r in pub_resp if r["role_id"] in ("RL-770001", "RL-770002")}
+    unpub_ids = {r["role_id"] for r in unpub_resp if r["role_id"] in ("RL-770001", "RL-770002")}
+
+    assert all_ids == {"RL-770001", "RL-770002"}
+    assert pub_ids == {"RL-770001"}
+    assert unpub_ids == {"RL-770002"}
+    assert pub_ids.isdisjoint(unpub_ids)
+    assert len(pub_resp) + len(unpub_resp) == len(all_resp)
