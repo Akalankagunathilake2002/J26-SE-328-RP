@@ -572,8 +572,12 @@ class ReadinessSnapshotRepository:
             stmt = stmt.where(IndustryProfile.profile_type == normalized_type)
 
         normalized_status = status_filter.strip().upper() if status_filter else None
+        if normalized_status == "ALL":
+            normalized_status = None
         if normalized_status == "PUBLISHED":
             stmt = stmt.where(live_eligible_c01_clause())
+        elif normalized_status == "UNPUBLISHED":
+            stmt = stmt.where(c01.profile_status != "PUBLISHED")
         elif normalized_status is not None:
             stmt = stmt.where(c01.profile_status == normalized_status)
 

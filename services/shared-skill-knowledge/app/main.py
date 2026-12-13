@@ -19,12 +19,20 @@ from app.api.routers import (
     sources_router,
 )
 from app.config.settings import get_settings
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, get_sessionmaker
+from app.services.embedding_generation import EmbeddingBatchRunner
 
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup must never execute DDL or alter the shared Neon schema.
+    # Safely mark any orphaned QUEUED/RUNNING embedding jobs from a prior process as FAILED.
+    try:
+        runner = EmbeddingBatchRunner(get_sessionmaker(), settings=get_settings())
+        await runner.recover_abandoned_jobs(stale_only=False)
+    except Exception:
+        # Do not block API startup if DB is unavailable or migration 010 is pending.
+        pass
     yield
     await dispose_engine()
 

@@ -198,6 +198,11 @@ export async function fetchServerReadinessAnalysisReport(
   );
 }
 
+import type {
+  DiscoveryDiagnosticsResponse,
+  EmbeddingConsumptionDiagnostics,
+} from "@/lib/readinessAdminApi";
+
 /** Fetches candidate discovery execution audit runs scoped to one analysis ID during SSR. */
 export async function fetchServerCandidateDiscoveryRuns(
   analysisId: string,
@@ -206,5 +211,39 @@ export async function fetchServerCandidateDiscoveryRuns(
   return readinessServerGet<CandidateDiscoveryRun[]>(
     `/readiness/analyses/${cleanId}/candidate-discovery`,
     "Loading candidate discovery activity",
+  );
+}
+
+/** Fetches C03 embedding consumption health diagnostics during SSR. */
+export async function fetchServerEmbeddingConsumptionDiagnostics(params?: {
+  scope?: "all" | "profiles";
+  limit?: number;
+  offset?: number;
+}): Promise<EmbeddingConsumptionDiagnostics> {
+  const search = new URLSearchParams();
+  if (params?.scope) search.set("scope", params.scope);
+  if (params?.limit !== undefined) search.set("limit", String(params.limit));
+  if (params?.offset !== undefined) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return readinessServerGet<EmbeddingConsumptionDiagnostics>(
+    `/readiness/diagnostics/embeddings${qs ? `?${qs}` : ""}`,
+    "Loading C03 embedding consumption diagnostics",
+  );
+}
+
+/** Fetches aggregated and paginated C03 candidate discovery diagnostics during SSR. */
+export async function fetchServerDiscoveryDiagnostics(params?: {
+  status?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<DiscoveryDiagnosticsResponse> {
+  const search = new URLSearchParams();
+  if (params?.status) search.set("status", params.status);
+  if (params?.limit !== undefined) search.set("limit", String(params.limit));
+  if (params?.offset !== undefined) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return readinessServerGet<DiscoveryDiagnosticsResponse>(
+    `/readiness/diagnostics/discovery${qs ? `?${qs}` : ""}`,
+    "Loading C03 candidate discovery diagnostics",
   );
 }

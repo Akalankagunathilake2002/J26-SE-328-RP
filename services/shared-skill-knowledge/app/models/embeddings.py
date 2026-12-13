@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 import json
 from typing import Any
-from sqlalchemy import CHAR, CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, TypeDecorator, func, text
+import uuid
+from sqlalchemy import CHAR, CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, TypeDecorator, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import cast as sa_cast
 from sqlalchemy.types import UserDefinedType
@@ -125,4 +126,50 @@ class SkillEmbeddingStatus(Base):
             "requested_at",
             postgresql_where=text("sync_status IN ('PENDING', 'STALE')"),
         ),
+    )
+
+
+class SkillEmbeddingJob(Base):
+    """Persisted batch-generation job for admin-triggered skill embedding runs."""
+
+    __tablename__ = "skill_embedding_jobs"
+
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    embedding_model: Mapped[str] = mapped_column(String(150), nullable=False)
+    model_revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    trigger_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED")
+    batch_size: Mapped[int] = mapped_column(Integer, nullable=False, default=32)
+    total_eligible: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    success_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    triggered_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), default=lambda: datetime.now(timezone.utc)
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'PARTIAL', 'FAILED')",
+            name="chk_skill_embedding_job_status",
+        ),
+        CheckConstraint(
+            "trigger_type IN ('PENDING_STALE', 'RETRY_FAILED', 'SINGLE_RETRY')",
+            name="chk_skill_embedding_job_trigger_type",
+        ),
+        Index(
+            "uq_skill_embedding_jobs_active",
+            "embedding_model",
+            unique=True,
+            postgresql_where=text("status IN ('QUEUED', 'RUNNING')"),
+            sqlite_where=text("status IN ('QUEUED', 'RUNNING')"),
+        ),
+        Index("idx_skill_embedding_jobs_created_at", "created_at"),
     )

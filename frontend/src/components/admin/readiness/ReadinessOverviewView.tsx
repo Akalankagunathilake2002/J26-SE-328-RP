@@ -18,6 +18,7 @@ import type {
   IndustryProfileSyncStatusResponse,
   ReadinessHealthResponse,
 } from "@/lib/readinessApi";
+import type { EmbeddingConsumptionDiagnostics } from "@/lib/readinessAdminApi";
 import {
   ErrorState,
   PageHeader,
@@ -39,6 +40,8 @@ export interface ReadinessOverviewViewProps {
   discoveryError?: string | null;
   syncStatus?: IndustryProfileSyncStatusResponse | null;
   syncStatusError?: string | null;
+  embeddingDiagnostics?: EmbeddingConsumptionDiagnostics | null;
+  embeddingDiagnosticsError?: string | null;
 }
 
 function formatPct(value: number | null | undefined): string {
@@ -74,6 +77,8 @@ export function ReadinessOverviewView({
   discoveryError = null,
   syncStatus = null,
   syncStatusError = null,
+  embeddingDiagnostics = null,
+  embeddingDiagnosticsError = null,
 }: ReadinessOverviewViewProps) {
   const isHealthy = health?.status?.toLowerCase() === "healthy";
   const completedDiscovery = recentDiscoveryRuns.filter((r) => r.status === "COMPLETED").length;
@@ -411,6 +416,93 @@ export function ReadinessOverviewView({
           )}
         </section>
       </div>
+
+      {/* C03 Embedding Consumption Health (Read-Only) */}
+      <section className="rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)] space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <SectionHeader
+            title="C03 Embedding Consumption Health"
+            description="Read-only view of SSKS canonical skill embeddings eligible for C03 candidate discovery. SSKS remains authoritative for embedding generation."
+          />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href="/admin/knowledge"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              <span>Manage Embeddings in SSKS</span>
+            </Link>
+            <Link
+              href="/admin/readiness/discovery"
+              className={buttonClasses({ variant: "primary", size: "sm" })}
+            >
+              <span>Inspect Discovery Diagnostics</span>
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+
+        {embeddingDiagnosticsError ? (
+          <ErrorState
+            title="C03 embedding consumption health unavailable"
+            message={embeddingDiagnosticsError}
+          />
+        ) : embeddingDiagnostics === null ? (
+          <p className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-4 text-xs text-[#6b6979]">
+            Embedding consumption diagnostics were not provided for this view.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3">
+                <span className="text-[11px] text-[#6b6979] block">Relevant Skills</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+                  {embeddingDiagnostics.total_relevant_skills}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#bfe8cb] bg-[#f4fbf7] p-3">
+                <span className="text-[11px] text-[#14592f] block">READY (Usable)</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#14592f] tabular-nums">
+                  {embeddingDiagnostics.ready_compatible_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#f2dec0] bg-[#fffaf2] p-3">
+                <span className="text-[11px] text-[#8a5710] block">Excluded</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
+                  {embeddingDiagnostics.excluded_from_discovery_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3">
+                <span className="text-[11px] text-[#6b6979] block">Missing / Pending</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+                  {embeddingDiagnostics.missing_embedding_count + embeddingDiagnostics.pending_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#f2dec0] bg-[#fffaf2] p-3">
+                <span className="text-[11px] text-[#8a5710] block">Stale</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
+                  {embeddingDiagnostics.stale_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efc2c2] bg-[#fff8f8] p-3">
+                <span className="text-[11px] text-[#842a2a] block">Failed / Mismatch</span>
+                <span className="mt-1 font-editorial text-xl font-semibold text-[#842a2a] tabular-nums">
+                  {embeddingDiagnostics.failed_count +
+                    embeddingDiagnostics.revision_mismatch_count +
+                    embeddingDiagnostics.hash_mismatch_count +
+                    embeddingDiagnostics.dimension_mismatch_count}
+                </span>
+              </div>
+            </div>
+            <p className="text-xs text-[#6b6979]">
+              Active model:{" "}
+              <span className="font-mono font-medium text-[#141413]">
+                {embeddingDiagnostics.embedding_model}
+              </span>{" "}
+              · Required dimension: {embeddingDiagnostics.expected_dimension}. Missing or incompatible embeddings never fail deterministic readiness scoring.
+            </p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

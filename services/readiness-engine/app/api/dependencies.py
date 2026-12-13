@@ -28,6 +28,16 @@ class AdminPrincipal:
     role: str = "admin"
 
 
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """Authenticated user identity verified through the platform auth service."""
+
+    user_id: uuid.UUID
+    email: str | None = None
+    full_name: str | None = None
+    role: str = "user"
+
+
 _admin_principal_cache: dict[str, tuple[float, AdminPrincipal]] = {}
 
 
@@ -132,3 +142,87 @@ async def require_admin_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return await verify_admin_token(credentials.credentials.strip(), settings.auth_url)
+
+
+async def verify_user_token(token: str, auth_url: str) -> AuthenticatedUser:
+    """Validate Bearer token via Auth service /auth/me for any authenticated user."""
+    base = auth_url.rstrip("/")
+    me_url = f"{base}/me" if base.endswith("/auth") else f"{base}/auth/me"
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(
+                me_url,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AUTH_SERVICE_UNAVAILABLE",
+                "message": "Authentication service could not be reached.",
+            },
+        ) from exc
+
+    if response.status_code in (401, 403, 404):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not response.is_success:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AUTH_SERVICE_ERROR",
+                "message": "Authentication service returned an error.",
+            },
+        )
+
+    try:
+        body = response.json()
+        user_id = uuid.UUID(str(body["id"]))
+        role = str(body.get("role") or "user").strip().lower()
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication profile",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    return AuthenticatedUser(
+        user_id=user_id,
+        email=body.get("email"),
+        full_name=body.get("full_name"),
+        role=role,
+    )
+
+
+async def require_authenticated_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    settings: Annotated[Settings, Depends(get_current_settings)],
+) -> AuthenticatedUser:
+    """Authenticate caller Bearer JWT with Auth service."""
+    if (
+        not credentials
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await verify_user_token(credentials.credentials.strip(), settings.auth_url)
+
+
+def ensure_analysis_access(
+    analysis_user_id: uuid.UUID,
+    current_user: AuthenticatedUser,
+) -> None:
+    """Enforce that non-admin users can only access their own analyses."""
+    if current_user.role != "admin" and analysis_user_id != current_user.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to access another student's readiness analysis",
+        )

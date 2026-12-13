@@ -1,10 +1,14 @@
-from fastapi import APIRouter, Depends, Query, status
+import uuid
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.dependencies import (
     get_embedding_service,
     require_admin,
 )
+from app.core.security import Principal
 from app.schemas.embeddings import (
+    SkillEmbeddingFailureOut,
+    SkillEmbeddingJobOut,
     SkillEmbeddingLifecycleSummaryOut,
     SkillEmbeddingOut,
     SkillEmbeddingRegenerateOut,
@@ -27,6 +31,89 @@ async def get_skill_embedding_summary(
     _=Depends(require_admin),
 ):
     return await service.get_lifecycle_summary()
+
+
+@router.post(
+    "/jobs/generate",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=SkillEmbeddingJobOut,
+    summary="Start a manual batch job for PENDING and STALE active skill embeddings (admin only)",
+)
+async def start_embedding_generation_job(
+    service: EmbeddingService = Depends(get_embedding_service),
+    principal: Principal = Depends(require_admin),
+):
+    return await service.start_generate_job(triggered_by=principal.user_id)
+
+
+@router.post(
+    "/jobs/retry-failed",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=SkillEmbeddingJobOut,
+    summary="Retry all eligible FAILED active skill embeddings in a manual batch job (admin only)",
+)
+async def start_retry_failed_embeddings_job(
+    service: EmbeddingService = Depends(get_embedding_service),
+    principal: Principal = Depends(require_admin),
+):
+    return await service.start_retry_failed_job(triggered_by=principal.user_id)
+
+
+@router.get(
+    "/jobs/latest",
+    response_model=SkillEmbeddingJobOut | None,
+    summary="Get the latest embedding generation job status and progress (admin only)",
+)
+async def get_latest_embedding_job(
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.get_latest_job()
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=SkillEmbeddingJobOut,
+    summary="Get a specific embedding generation job status and progress (admin only)",
+)
+async def get_embedding_job(
+    job_id: uuid.UUID,
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    return await service.get_job(job_id)
+
+
+@router.post(
+    "/skills/{skill_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=SkillEmbeddingJobOut,
+    summary="Retry embedding generation for a single FAILED active skill (admin only)",
+)
+async def retry_single_skill_embedding(
+    skill_id: str,
+    service: EmbeddingService = Depends(get_embedding_service),
+    principal: Principal = Depends(require_admin),
+):
+    return await service.retry_single_skill_job(skill_id, triggered_by=principal.user_id)
+
+
+@router.get(
+    "/skills/failures",
+    response_model=list[SkillEmbeddingFailureOut],
+    summary="List paginated FAILED skill embedding records with sanitized errors (admin only)",
+)
+async def list_failed_skill_embeddings(
+    response: Response,
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    skill_id: str | None = None,
+    service: EmbeddingService = Depends(get_embedding_service),
+    _=Depends(require_admin),
+):
+    items, total = await service.list_failed_details(limit=limit, offset=offset, skill_id=skill_id)
+    response.headers["X-Total-Count"] = str(total)
+    return items
 
 
 @router.post(

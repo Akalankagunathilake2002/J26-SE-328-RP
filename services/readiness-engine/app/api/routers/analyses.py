@@ -15,8 +15,13 @@ from fastapi import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_db_session
-from app.models.analysis import AnalysisReport, CandidateDiscoveryRun
+from app.api.dependencies import (
+    AuthenticatedUser,
+    ensure_analysis_access,
+    get_db_session,
+    require_authenticated_user,
+)
+from app.models.analysis import Analysis, AnalysisReport, CandidateDiscoveryRun
 from app.schemas.analysis import (
     AnalysisCreateRequest,
     AnalysisDetailResponse,
@@ -123,6 +128,7 @@ def _build_incomplete_analysis_detail(analysis: Any) -> str:
 )
 async def list_analyses(
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
     user_id: Annotated[
         uuid.UUID | None,
         Query(description="Filter analyses by student user UUID"),
@@ -131,9 +137,9 @@ async def list_analyses(
         uuid.UUID | None,
         Header(alias="X-User-Id", description="Authenticated student user UUID"),
     ] = None,
-    status: Annotated[
+    status_filter: Annotated[
         str | None,
-        Query(description="Filter by status: PENDING, PROCESSING, COMPLETED, or FAILED"),
+        Query(alias="status", description="Filter by status: PENDING, PROCESSING, COMPLETED, or FAILED"),
     ] = None,
     role_id: Annotated[
         str | None,
@@ -149,10 +155,17 @@ async def list_analyses(
     ] = 0,
 ) -> Any:
     effective_user_id = user_id or x_user_id
+    if current_user.role != "admin":
+        if effective_user_id is not None and effective_user_id != current_user.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to list another student's readiness analyses",
+            )
+        effective_user_id = current_user.user_id
     records, total = await analysis_service.list_analyses(
         session=session,
         user_id=effective_user_id,
-        status=status,
+        status=status_filter,
         role_id=role_id,
         limit=limit,
         offset=offset,
@@ -216,14 +229,28 @@ async def create_analysis(
     request: AnalysisCreateRequest,
     session: DbSession,
     background_tasks: BackgroundTasks,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
+    if current_user.role != "admin":
+        if request.user_id is not None and request.user_id != current_user.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to initiate an analysis for another student",
+            )
+        request = request.model_copy(update={"user_id": current_user.user_id})
     try:
-        _analysis, c04_payload = await analysis_service.run_analysis(
+        analysis, c04_payload = await analysis_service.run_analysis(
             session=session,
             request=request,
             background_tasks=background_tasks,
         )
+        ensure_analysis_access(analysis.user_id, current_user)
         return c04_payload
+    except PermissionError as perm_err:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(perm_err),
+        ) from perm_err
     except UnassessableAnalysisError as unassessable_err:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -257,6 +284,7 @@ async def create_analysis(
 async def get_analysis(
     analysis_id: uuid.UUID,
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
@@ -264,6 +292,7 @@ async def get_analysis(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Analysis with ID '{analysis_id}' not found",
         )
+    ensure_analysis_access(analysis.user_id, current_user)
 
     skill_results_out = []
     for sr in analysis.skill_results:
@@ -468,6 +497,7 @@ async def get_analysis(
 async def get_analysis_c04(
     analysis_id: uuid.UUID,
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
@@ -475,6 +505,7 @@ async def get_analysis_c04(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Analysis with ID '{analysis_id}' not found",
         )
+    ensure_analysis_access(analysis.user_id, current_user)
 
     if analysis.status != "COMPLETED":
         raise HTTPException(
@@ -501,6 +532,7 @@ async def get_analysis_c04(
 async def get_analysis_baseline(
     analysis_id: uuid.UUID,
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
@@ -508,6 +540,7 @@ async def get_analysis_baseline(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Analysis with ID '{analysis_id}' not found",
         )
+    ensure_analysis_access(analysis.user_id, current_user)
 
     if analysis.status != "COMPLETED":
         raise HTTPException(
@@ -534,6 +567,7 @@ async def get_analysis_baseline(
 async def get_analysis_report(
     analysis_id: uuid.UUID,
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
@@ -541,6 +575,7 @@ async def get_analysis_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Analysis with ID '{analysis_id}' not found",
         )
+    ensure_analysis_access(analysis.user_id, current_user)
 
     if analysis.status != "COMPLETED":
         raise HTTPException(
@@ -570,7 +605,18 @@ async def get_analysis_report(
 async def get_candidate_discovery_runs(
     analysis_id: uuid.UUID,
     session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
 ) -> Any:
+    analysis = (
+        await session.execute(select(Analysis).where(Analysis.analysis_id == analysis_id))
+    ).scalar_one_or_none()
+    if analysis is not None:
+        ensure_analysis_access(analysis.user_id, current_user)
+    elif current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID '{analysis_id}' not found",
+        )
     stmt = (
         select(CandidateDiscoveryRun)
         .where(CandidateDiscoveryRun.analysis_id == analysis_id)

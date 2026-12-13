@@ -1,12 +1,13 @@
 from datetime import datetime, timezone
 from typing import Sequence
+import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
 from app.core.text import compute_skill_embedding_hash
 from app.models.core import Skill
-from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
+from app.models.embeddings import SkillEmbedding, SkillEmbeddingJob, SkillEmbeddingStatus
 from app.repositories.base import commit_or_conflict, delete_and_commit
 
 
@@ -123,6 +124,94 @@ class SkillEmbeddingRepository:
             "last_synced_at": last_synced_at,
             "last_failure_at": last_failure_at,
         }
+
+    async def get_active_job(self, *, embedding_model: str) -> SkillEmbeddingJob | None:
+        stmt = (
+            select(SkillEmbeddingJob)
+            .where(
+                SkillEmbeddingJob.embedding_model == embedding_model,
+                SkillEmbeddingJob.status.in_(("QUEUED", "RUNNING")),
+            )
+            .order_by(SkillEmbeddingJob.created_at.desc())
+            .limit(1)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_latest_job(self, *, embedding_model: str) -> SkillEmbeddingJob | None:
+        stmt = (
+            select(SkillEmbeddingJob)
+            .where(SkillEmbeddingJob.embedding_model == embedding_model)
+            .order_by(SkillEmbeddingJob.created_at.desc())
+            .limit(1)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_job_by_id(self, job_id: uuid.UUID) -> SkillEmbeddingJob | None:
+        return await self.session.get(SkillEmbeddingJob, job_id)
+
+    async def count_eligible_pending_stale(self, *, embedding_model: str) -> int:
+        stmt = (
+            select(func.count(SkillEmbeddingStatus.skill_id))
+            .join(Skill, Skill.skill_id == SkillEmbeddingStatus.skill_id)
+            .where(
+                SkillEmbeddingStatus.embedding_model == embedding_model,
+                Skill.status == "ACTIVE",
+                SkillEmbeddingStatus.sync_status.in_(("PENDING", "STALE")),
+            )
+        )
+        return int((await self.session.execute(stmt)).scalar_one())
+
+    async def list_failed_details(
+        self,
+        *,
+        embedding_model: str,
+        limit: int = 20,
+        offset: int = 0,
+        skill_id: str | None = None,
+    ) -> tuple[list[dict], int]:
+        base_where = [
+            SkillEmbeddingStatus.embedding_model == embedding_model,
+            SkillEmbeddingStatus.sync_status == "FAILED",
+        ]
+        if skill_id:
+            base_where.append(SkillEmbeddingStatus.skill_id == skill_id)
+
+        total_count = int(
+            (
+                await self.session.execute(
+                    select(func.count(SkillEmbeddingStatus.skill_id))
+                    .join(Skill, Skill.skill_id == SkillEmbeddingStatus.skill_id)
+                    .where(*base_where)
+                )
+            ).scalar_one()
+        )
+
+        rows = (
+            await self.session.execute(
+                select(SkillEmbeddingStatus, Skill.preferred_name)
+                .join(Skill, Skill.skill_id == SkillEmbeddingStatus.skill_id)
+                .where(*base_where)
+                .order_by(SkillEmbeddingStatus.requested_at.desc(), SkillEmbeddingStatus.skill_id.asc())
+                .limit(limit)
+                .offset(offset)
+            )
+        ).all()
+
+        items = [
+            {
+                "skill_id": st.skill_id,
+                "skill_name": preferred_name,
+                "sync_status": st.sync_status,
+                "embedding_model": st.embedding_model,
+                "model_revision": st.model_revision,
+                "retry_count": int(st.retry_count or 0),
+                "last_error": st.last_error,
+                "requested_at": st.requested_at,
+                "synced_at": st.synced_at,
+            }
+            for st, preferred_name in rows
+        ]
+        return items, total_count
 
     async def requeue_skill(
         self,

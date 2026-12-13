@@ -1,0 +1,285 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AlertCircle, Loader2, Zap } from "lucide-react";
+
+import {
+  CareerReadinessLoadingModal,
+  CareerReadinessResultModal,
+  ProficiencyQuestionnaireModal,
+  extractSkillsNeedingProficiency,
+  type ProficiencyQuestionnaireSkill,
+} from "@/components/skill-analysis";
+import { profileApi, type SkillProficiencyUpdateItem } from "@/lib/profileApi";
+import {
+  ReadinessApiError,
+  fetchDetailedAnalysisResult,
+  readinessApi,
+  type DetailedAnalysisResult,
+  type IndustryProfileItem,
+} from "@/lib/readinessApi";
+
+/**
+ * Selects the published, eligible C03 VACANCY profile mapped to a given job advertisement.
+ * Never falls back to a ROLE profile or an ineligible/draft/archived vacancy.
+ */
+export function findEligibleVacancyProfile(
+  profiles: IndustryProfileItem[],
+  jobVacancyId: string,
+): IndustryProfileItem | null {
+  if (!jobVacancyId) {
+    return null;
+  }
+  return (
+    profiles.find(
+      (p) =>
+        p.profile_type === "VACANCY" &&
+        p.vacancy_id === jobVacancyId &&
+        p.profile_status === "PUBLISHED" &&
+        p.is_eligible_for_readiness === true,
+    ) ?? null
+  );
+}
+
+interface JobReadinessActionProps {
+  jobVacancyId: string;
+  jobTitle: string;
+  studentName?: string;
+  initialEligibleVacancy?: IndustryProfileItem | null;
+}
+
+export function JobReadinessAction({
+  jobVacancyId,
+  jobTitle,
+  studentName,
+  initialEligibleVacancy,
+}: JobReadinessActionProps) {
+  const [eligibleVacancy, setEligibleVacancy] = useState<IndustryProfileItem | null>(
+    initialEligibleVacancy ?? null,
+  );
+  const [isCheckingProficiency, setIsCheckingProficiency] = useState(false);
+  const [isQuestionnaireOpen, setIsQuestionnaireOpen] = useState(false);
+  const [questionnaireSkills, setQuestionnaireSkills] = useState<ProficiencyQuestionnaireSkill[]>([]);
+  const [questionnaireSubmitting, setQuestionnaireSubmitting] = useState(false);
+  const [questionnaireError, setQuestionnaireError] = useState<string | null>(null);
+
+  const [isLoadingModalOpen, setIsLoadingModalOpen] = useState(false);
+  const [isApiDone, setIsApiDone] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<DetailedAnalysisResult | null>(null);
+  const [isResultModalOpen, setIsResultModalOpen] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialEligibleVacancy !== undefined) {
+      setEligibleVacancy(initialEligibleVacancy);
+      return;
+    }
+
+    let ignore = false;
+    setEligibleVacancy(null);
+    setErrorMessage(null);
+
+    readinessApi
+      .getIndustryProfiles({ profile_type: "VACANCY", status: "PUBLISHED" })
+      .then((profiles) => {
+        if (ignore) return;
+        setEligibleVacancy(findEligibleVacancyProfile(profiles, jobVacancyId));
+      })
+      .catch(() => {
+        // Hide the readiness action quietly when eligibility cannot be confirmed.
+        if (!ignore) {
+          setEligibleVacancy(null);
+        }
+      });
+
+    return () => {
+      ignore = true;
+    };
+  }, [jobVacancyId, initialEligibleVacancy]);
+
+  if (!eligibleVacancy) {
+    return null;
+  }
+
+  const busy = isCheckingProficiency || isLoadingModalOpen || questionnaireSubmitting;
+
+  const launchVacancyAnalysis = async (profileIdOverride?: string) => {
+    setErrorMessage(null);
+    setIsApiDone(false);
+    setAnalysisResult(null);
+    setIsLoadingModalOpen(true);
+
+    try {
+      const response = await readinessApi.createStudentAnalysis({
+        industry_profile_id: eligibleVacancy.industry_profile_id,
+        ...(profileIdOverride ? { user_skill_profile_id: profileIdOverride } : {}),
+      });
+
+      const analysisId = response.analysisId;
+      if (!analysisId) {
+        throw new Error("Readiness engine did not return a valid analysis ID.");
+      }
+
+      const fullResult = await fetchDetailedAnalysisResult(analysisId, {
+        useStudentProxy: true,
+      });
+      setAnalysisResult(fullResult);
+      setIsApiDone(true);
+    } catch (err) {
+      setIsLoadingModalOpen(false);
+      setIsApiDone(false);
+      if (err instanceof ReadinessApiError) {
+        setErrorMessage(err.message);
+      } else {
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Career readiness analysis failed. Please try again.",
+        );
+      }
+    }
+  };
+
+  const handleAnalyseClick = async () => {
+    if (busy) {
+      return;
+    }
+
+    setErrorMessage(null);
+    setQuestionnaireError(null);
+    setIsCheckingProficiency(true);
+
+    try {
+      const [savedProfile, latestProficiency, targetDetail] = await Promise.all([
+        profileApi.getAuthenticatedSavedProfile(),
+        profileApi.getAuthenticatedProficiency(),
+        readinessApi.getIndustryProfile(eligibleVacancy.industry_profile_id),
+      ]);
+
+      const needingInput = extractSkillsNeedingProficiency(
+        targetDetail.requirements || [],
+        savedProfile?.skills || [],
+        latestProficiency?.skills || [],
+      );
+
+      if (needingInput.length > 0) {
+        setQuestionnaireSkills(needingInput);
+        setIsQuestionnaireOpen(true);
+        return;
+      }
+
+      await launchVacancyAnalysis(latestProficiency?.profile_id);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Could not prepare readiness analysis for this vacancy.",
+      );
+    } finally {
+      setIsCheckingProficiency(false);
+    }
+  };
+
+  const handlePersistProficiencyAndRun = async (items: SkillProficiencyUpdateItem[]) => {
+    if (questionnaireSubmitting) {
+      return;
+    }
+    setQuestionnaireSubmitting(true);
+    setQuestionnaireError(null);
+    try {
+      const updated = await profileApi.saveProficiency(items);
+      setIsQuestionnaireOpen(false);
+      await launchVacancyAnalysis(updated.profile_id);
+    } catch (err) {
+      setQuestionnaireError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save your proficiency responses.",
+      );
+    } finally {
+      setQuestionnaireSubmitting(false);
+    }
+  };
+
+  const handleLoadingComplete = () => {
+    setIsLoadingModalOpen(false);
+    if (analysisResult) {
+      setIsResultModalOpen(true);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5 border-t border-[#efebe3] pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-extrabold text-[#1d1b24]">
+            Check how your skills match this job
+          </p>
+          <p className="text-xs text-[#5a5663]">
+            Evaluates your saved profile directly against this vacancy&apos;s requirements.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={handleAnalyseClick}
+          className="inline-flex min-h-10 items-center gap-2 rounded-xl border-2 border-[#17161d] bg-[#ffd84d] px-4 py-2 text-sm font-black text-[#17161d] shadow-[2px_2px_0px_#000] transition-all hover:bg-[#ffe27a] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+        >
+          {busy ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Zap className="size-4 fill-[#17161d]" aria-hidden="true" />
+          )}
+          <span>
+            {isCheckingProficiency
+              ? "Preparing Check..."
+              : isLoadingModalOpen
+                ? "Analysing Readiness..."
+                : "Analyse My Readiness"}
+          </span>
+        </button>
+      </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-600" aria-hidden="true" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      <ProficiencyQuestionnaireModal
+        isOpen={isQuestionnaireOpen}
+        targetLabel={jobTitle}
+        targetType="VACANCY"
+        skills={questionnaireSkills}
+        submitting={questionnaireSubmitting}
+        errorMessage={questionnaireError}
+        onClose={() => {
+          if (!questionnaireSubmitting) {
+            setIsQuestionnaireOpen(false);
+          }
+        }}
+        onSubmit={handlePersistProficiencyAndRun}
+        onSkipAll={handlePersistProficiencyAndRun}
+      />
+
+      <CareerReadinessLoadingModal
+        isOpen={isLoadingModalOpen}
+        isCompleted={isApiDone}
+        onClose={() => setIsLoadingModalOpen(false)}
+        onComplete={handleLoadingComplete}
+      />
+
+      <CareerReadinessResultModal
+        isOpen={isResultModalOpen}
+        onClose={() => setIsResultModalOpen(false)}
+        data={analysisResult}
+        studentName={studentName}
+      />
+    </div>
+  );
+}

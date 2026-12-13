@@ -61,7 +61,7 @@ export function RecentAnalysisHistory({
     setInternalLoading(true);
     setInternalError(null);
     readinessApi
-      .listAnalyses({ user_id: userId, limit: 10, offset: 0 })
+      .listStudentAnalyses({ limit: 10, offset: 0 })
       .then((res) => {
         setInternalItems(res.items || []);
       })
@@ -78,7 +78,7 @@ export function RecentAnalysisHistory({
 
     let ignore = false;
     readinessApi
-      .listAnalyses({ user_id: userId, limit: 10, offset: 0 })
+      .listStudentAnalyses({ limit: 10, offset: 0 })
       .then((res) => {
         if (ignore) return;
         setInternalItems(res.items || []);
@@ -115,7 +115,9 @@ export function RecentAnalysisHistory({
 
     setLoadingRowId(analysisId);
     try {
-      const result = await fetchDetailedAnalysisResult(analysisId);
+      const result = await fetchDetailedAnalysisResult(analysisId, {
+        useStudentProxy: true,
+      });
       setSelectedResult(result);
       setIsModalOpen(true);
     } catch (err) {
@@ -275,9 +277,16 @@ export function RecentAnalysisHistory({
                             <Briefcase className="size-4 text-ink" />
                           </span>
                           <div className="flex flex-col text-left min-w-0">
-                            <span className="font-extrabold text-ink text-sm leading-tight truncate">
-                              {roleName}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-extrabold text-ink text-sm leading-tight truncate">
+                                {roleName}
+                              </span>
+                              {item.profile_type && (
+                                <span className="px-1.5 py-0.5 rounded border border-ink/50 bg-cream text-[9px] font-black uppercase text-ink shrink-0">
+                                  {item.profile_type === "VACANCY" ? "Job Ad" : "Role"}
+                                </span>
+                              )}
+                            </div>
                             <span className="text-xs text-muted font-semibold mt-0.5 leading-tight">
                               {careerLevel}
                             </span>

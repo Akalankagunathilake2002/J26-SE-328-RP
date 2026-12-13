@@ -15,7 +15,13 @@ from fastapi import APIRouter, FastAPI
 from sqlalchemy import func, select, text, update
 
 from app import main as app_main
-from app.api.dependencies import clear_admin_cache, get_db_session, require_admin_user
+from app.api.dependencies import (
+    AuthenticatedUser,
+    clear_admin_cache,
+    get_db_session,
+    require_admin_user,
+    require_authenticated_user,
+)
 from app.api.routers import analyses as analyses_router_mod
 from app.api.routers import health_router, industry_profiles_router, settings_router
 from app.db.base import Base
@@ -48,7 +54,15 @@ def _create_phase4c_app(async_session: SyncSqliteAsyncSession) -> FastAPI:
     async def _override_db():
         yield async_session
 
+    async def _override_auth():
+        return AuthenticatedUser(
+            user_id=DEFAULT_TEST_USER_ID,
+            email="test@skillaro.local",
+            role="USER",
+        )
+
     app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[require_authenticated_user] = _override_auth
     return app
 
 

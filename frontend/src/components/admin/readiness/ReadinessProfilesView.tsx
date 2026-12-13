@@ -44,9 +44,9 @@ export interface ReadinessProfilesViewProps {
 }
 
 const STATUS_OPTIONS = [
-  { value: "PUBLISHED", label: "Published (Eligible)" },
-  { value: "DRAFT", label: "Unpublished (Ineligible)" },
-  { value: "ARCHIVED", label: "Archived (Ineligible)" },
+  { value: "ALL", label: "All" },
+  { value: "PUBLISHED", label: "Published" },
+  { value: "UNPUBLISHED", label: "Unpublished" },
 ];
 
 const CAREER_LEVEL_OPTIONS = [
@@ -101,7 +101,7 @@ export function ReadinessProfilesView({
   const hasSeed = initialProfiles !== undefined;
 
   const [profiles, setProfiles] = useState<IndustryProfileItem[]>(initialProfiles ?? []);
-  const [statusFilter, setStatusFilter] = useState<IndustryProfileStatus>("PUBLISHED");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [domainFilter, setDomainFilter] = useState("");
   const [careerLevelFilter, setCareerLevelFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");

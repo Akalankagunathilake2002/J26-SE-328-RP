@@ -160,12 +160,20 @@ class AnalysisService:
                 session, request.user_skill_profile_id
             )
             if existing is not None:
+                if request.user_id is not None and existing.user_id != request.user_id:
+                    raise PermissionError(
+                        "Requested user_skill_profile_id does not belong to the authenticated user"
+                    )
                 return existing
 
             by_source = await self.readiness_repo.get_user_snapshot_by_source_profile_id(
                 session, request.user_skill_profile_id
             )
             if by_source is not None:
+                if request.user_id is not None and by_source.user_id != request.user_id:
+                    raise PermissionError(
+                        "Requested user_skill_profile_id does not belong to the authenticated user"
+                    )
                 return by_source
 
             lookup = await self.c02_repo.get_profile_by_id(
@@ -187,6 +195,11 @@ class AnalysisService:
                 or "Structured C02 student profile is unavailable for snapshot ingestion",
                 profile_type="user_skill_profile",
                 identifier=str(request.user_skill_profile_id or request.user_id),
+            )
+
+        if request.user_id is not None and lookup.profile.header.user_id != request.user_id:
+            raise PermissionError(
+                "Requested user_skill_profile_id does not belong to the authenticated user"
             )
 
         ingestion = await self.readiness_repo.ingest_student_profile_snapshot(

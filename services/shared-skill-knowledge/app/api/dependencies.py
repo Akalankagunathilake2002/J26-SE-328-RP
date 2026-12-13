@@ -254,8 +254,17 @@ def get_source_service(session: AsyncSession = Depends(get_session)) -> SourceSe
     )
 
 
-def get_embedding_service(session: AsyncSession = Depends(get_session)) -> EmbeddingService:
+def get_embedding_model():
+    """Return optional preloaded embedding model override (defaults to lazy SentenceTransformer load)."""
+    return None
+
+
+def get_embedding_service(
+    session: AsyncSession = Depends(get_session),
+    model=Depends(get_embedding_model),
+) -> EmbeddingService:
     return EmbeddingService(
         embedding_repo=SkillEmbeddingRepository(session),
         skill_repo=SkillRepository(session),
+        model=model,
     )

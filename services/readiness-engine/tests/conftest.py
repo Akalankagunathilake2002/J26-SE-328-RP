@@ -19,7 +19,11 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import app.db.session  # noqa: E402
-from app.api.dependencies import get_db_session  # noqa: E402
+from app.api.dependencies import (  # noqa: E402
+    AuthenticatedUser,
+    get_db_session,
+    require_authenticated_user,
+)
 from app.api.routers import analyses as analyses_router_mod  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
 from tests.mock_db import (  # noqa: E402
@@ -166,6 +170,11 @@ def isolated_sqlite_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Sessio
 
     fastapi_app.dependency_overrides[get_db_session] = _override_get_db_session
 
+    async def _override_auth_user():
+        return AuthenticatedUser(user_id=DEFAULT_TEST_USER_ID, role="admin")
+
+    fastapi_app.dependency_overrides[require_authenticated_user] = _override_auth_user
+
     monkeypatch.setattr("app.db.session.get_sessionmaker", lambda: async_factory)
     monkeypatch.setattr("app.db.session.get_engine", _blocked_get_engine)
     monkeypatch.setattr("app.db.session.dispose_engine", _noop_dispose_engine)
@@ -181,6 +190,7 @@ def isolated_sqlite_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Sessio
     finally:
         test_session.close()
         fastapi_app.dependency_overrides.pop(get_db_session, None)
+        fastapi_app.dependency_overrides.pop(require_authenticated_user, None)
 
 
 @pytest.fixture

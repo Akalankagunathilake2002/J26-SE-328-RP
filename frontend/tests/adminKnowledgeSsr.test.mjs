@@ -90,6 +90,7 @@ function compileModules() {
     "components/admin/ui/DataTable.tsx",
     "components/admin/ui/ConfirmationModal.tsx",
     "components/admin/ui/index.ts",
+    "components/admin/knowledge/EmbeddingManagementSection.tsx",
     "components/admin/SharedKnowledgeView.tsx",
     "app/admin/knowledge/page.tsx",
   ];

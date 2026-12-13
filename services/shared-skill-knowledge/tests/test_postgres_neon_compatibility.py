@@ -82,12 +82,31 @@ def test_orm_models_match_neon_v2_schema_contract():
         ColumnContract("requested_at", "timestamptz", None, False),
         ColumnContract("synced_at", "timestamptz", None, True),
     ]
+    expected_schema["skill_embedding_jobs"] = [
+        ColumnContract("job_id", "uuid", None, False),
+        ColumnContract("embedding_model", "varchar", 150, False),
+        ColumnContract("model_revision", "varchar", 64, False),
+        ColumnContract("trigger_type", "varchar", 30, False),
+        ColumnContract("status", "varchar", 20, False),
+        ColumnContract("batch_size", "int4", None, False),
+        ColumnContract("total_eligible", "int4", None, False),
+        ColumnContract("processed_count", "int4", None, False),
+        ColumnContract("success_count", "int4", None, False),
+        ColumnContract("failed_count", "int4", None, False),
+        ColumnContract("triggered_by", "uuid", None, True),
+        ColumnContract("error_summary", "text", None, True),
+        ColumnContract("created_at", "timestamptz", None, False),
+        ColumnContract("started_at", "timestamptz", None, True),
+        ColumnContract("completed_at", "timestamptz", None, True),
+        ColumnContract("updated_at", "timestamptz", None, False),
+    ]
 
     expected_pks = {
         **TABLE_PRIMARY_KEYS,
         "role_merge_mappings": ("mapping_id",),
         "skill_merge_mappings": ("mapping_id",),
         "skill_embedding_status": ("skill_id", "embedding_model"),
+        "skill_embedding_jobs": ("job_id",),
     }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())

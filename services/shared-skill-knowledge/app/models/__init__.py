@@ -3,7 +3,7 @@ from app.models.sources import KnowledgeSource, SkillExternalId, RoleExternalId
 from app.models.aliases import SkillAlias, RoleAlias
 from app.models.relationships import SkillDomain, SkillRelationship, CandidateSkillRelationship
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
-from app.models.embeddings import SkillEmbedding, SkillEmbeddingStatus
+from app.models.embeddings import SkillEmbedding, SkillEmbeddingJob, SkillEmbeddingStatus
 
 __all__ = [
     "Skill",
@@ -22,5 +22,6 @@ __all__ = [
     "CandidateEntity",
     "CandidateEntitySubmission",
     "SkillEmbedding",
+    "SkillEmbeddingJob",
     "SkillEmbeddingStatus",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Sequence
@@ -236,6 +237,74 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
     if value is None:
         return None
     return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+
+
+def compute_skill_embedding_hash(preferred_name: str, description: str | None) -> str:
+    """Compute canonical SHA-256 embedding text hash matching SSKS contract."""
+    clean_name = (preferred_name or "").strip()
+    clean_desc = (description or "").strip()
+    text_val = f"{clean_name}. {clean_desc}" if clean_desc else clean_name
+    return hashlib.sha256(text_val.encode("utf-8")).hexdigest()
+
+
+def _classify_consumption_row(
+    row: Any,
+    *,
+    embedding_model: str,
+) -> tuple[str, str] | None:
+    """Return (reason_code, human_detail) if skill cannot be consumed by C03, else None."""
+    if row.skill_status != "ACTIVE":
+        return (
+            "INACTIVE_OR_RETIRED",
+            f"Canonical skill status is {row.skill_status}; C03 consumes ACTIVE skills only.",
+        )
+    if row.sync_status is None:
+        return (
+            "MISSING_EMBEDDING",
+            f"No embedding status record exists in SSKS for model {embedding_model}.",
+        )
+    if row.sync_status == "PENDING":
+        return (
+            "PENDING",
+            "Embedding generation has not completed yet in SSKS (status: PENDING).",
+        )
+    if row.sync_status == "STALE":
+        return (
+            "STALE",
+            "Canonical skill text or model revision changed; existing vector is marked STALE.",
+        )
+    if row.sync_status == "FAILED":
+        return (
+            "FAILED",
+            "Last SSKS embedding generation attempt failed; awaiting admin retry.",
+        )
+    if row.sync_status != "READY":
+        return (
+            "MISSING_EMBEDDING",
+            f"Embedding sync status is {row.sync_status}, not READY.",
+        )
+    if row.embedding_dimension is None or row.embedding_text_hash is None:
+        return (
+            "MISSING_EMBEDDING",
+            "Status is READY in SSKS, but no vector row exists in skill_embeddings.",
+        )
+    if int(row.embedding_dimension) != 384:
+        return (
+            "DIMENSION_MISMATCH",
+            f"Vector dimension is {row.embedding_dimension}; C03 requires 384 dimensions.",
+        )
+    if row.emb_revision != row.status_revision:
+        return (
+            "REVISION_MISMATCH",
+            f"Vector revision ({row.emb_revision}) does not match SSKS status revision ({row.status_revision}).",
+        )
+    canonical_hash = compute_skill_embedding_hash(row.preferred_name, row.description)
+    if row.embedding_text_hash != row.expected_text_hash or row.embedding_text_hash != canonical_hash:
+        return (
+            "HASH_MISMATCH",
+            "Stored vector text hash does not match current canonical skill text.",
+        )
+    return None
 
 
 class SSKSRepository:
@@ -613,4 +682,138 @@ class SSKSRepository:
             "skills_ready_count": ready_count,
             "skills_missing_embedding_count": missing_count,
             "skills_unready_embedding_count": unready_count,
+        }
+
+    async def get_embedding_consumption_diagnostics(
+        self,
+        session: AsyncSession,
+        *,
+        embedding_model: str,
+        skill_ids: Sequence[str] | None = None,
+        reason_filter: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Inspect C03 embedding consumption health across SSKS skills without mutating data."""
+        s = skills_table.c
+        st = skill_embedding_status_table.c
+        e = skill_embeddings_table.c
+
+        stmt = (
+            select(
+                s.skill_id,
+                s.preferred_name,
+                s.description,
+                s.status.label("skill_status"),
+                st.sync_status,
+                st.model_revision.label("status_revision"),
+                st.expected_text_hash,
+                e.model_revision.label("emb_revision"),
+                e.embedding_text_hash,
+                e.embedding_dimension,
+            )
+            .select_from(
+                skills_table.outerjoin(
+                    skill_embedding_status_table,
+                    (s.skill_id == st.skill_id) & (st.embedding_model == embedding_model),
+                ).outerjoin(
+                    skill_embeddings_table,
+                    (s.skill_id == e.skill_id) & (e.embedding_model == embedding_model),
+                )
+            )
+            .order_by(s.skill_id)
+        )
+
+        if skill_ids is not None:
+            clean_ids = sorted({sid.strip() for sid in skill_ids if sid and sid.strip()})
+            if not clean_ids:
+                return {
+                    "embedding_model": embedding_model,
+                    "expected_dimension": 384,
+                    "total_relevant_skills": 0,
+                    "ready_compatible_count": 0,
+                    "excluded_from_discovery_count": 0,
+                    "missing_embedding_count": 0,
+                    "pending_count": 0,
+                    "stale_count": 0,
+                    "failed_count": 0,
+                    "inactive_or_retired_count": 0,
+                    "revision_mismatch_count": 0,
+                    "hash_mismatch_count": 0,
+                    "dimension_mismatch_count": 0,
+                    "excluded_skills": [],
+                    "excluded_total": 0,
+                }
+            stmt = stmt.where(s.skill_id.in_(clean_ids))
+        else:
+            # Exclude RETIRED skills from global consumption health unless explicitly requested.
+            stmt = stmt.where(s.status != "RETIRED")
+
+        try:
+            rows = (await session.execute(stmt)).all()
+        except SQLAlchemyError as exc:
+            raise UpstreamQueryError(
+                "ssks", "Failed to query C03 embedding consumption diagnostics", exc
+            ) from exc
+
+        counts = {
+            "ready_compatible_count": 0,
+            "missing_embedding_count": 0,
+            "pending_count": 0,
+            "stale_count": 0,
+            "failed_count": 0,
+            "inactive_or_retired_count": 0,
+            "revision_mismatch_count": 0,
+            "hash_mismatch_count": 0,
+            "dimension_mismatch_count": 0,
+        }
+        reason_to_key = {
+            "MISSING_EMBEDDING": "missing_embedding_count",
+            "PENDING": "pending_count",
+            "STALE": "stale_count",
+            "FAILED": "failed_count",
+            "INACTIVE_OR_RETIRED": "inactive_or_retired_count",
+            "REVISION_MISMATCH": "revision_mismatch_count",
+            "HASH_MISMATCH": "hash_mismatch_count",
+            "DIMENSION_MISMATCH": "dimension_mismatch_count",
+        }
+        excluded_all: list[dict[str, Any]] = []
+        clean_reason = reason_filter.strip().upper() if reason_filter else None
+
+        for row in rows:
+            classified = _classify_consumption_row(row, embedding_model=embedding_model)
+            if classified is None:
+                counts["ready_compatible_count"] += 1
+                continue
+            reason_code, detail = classified
+            counts[reason_to_key[reason_code]] += 1
+            if clean_reason and reason_code != clean_reason:
+                continue
+            excluded_all.append(
+                {
+                    "skill_id": row.skill_id,
+                    "preferred_name": row.preferred_name,
+                    "skill_status": row.skill_status,
+                    "sync_status": row.sync_status,
+                    "exclusion_reason": reason_code,
+                    "exclusion_detail": detail,
+                    "embedding_model": embedding_model,
+                    "status_revision": row.status_revision,
+                    "embedding_revision": row.emb_revision,
+                    "embedding_dimension": (
+                        int(row.embedding_dimension) if row.embedding_dimension is not None else None
+                    ),
+                }
+            )
+
+        total_relevant = len(rows)
+        excluded_count = total_relevant - counts["ready_compatible_count"]
+        return {
+            "embedding_model": embedding_model,
+            "expected_dimension": 384,
+            "total_relevant_skills": total_relevant,
+            "excluded_from_discovery_count": excluded_count,
+            **counts,
+            "excluded_skills": excluded_all[offset : offset + limit],
+            "excluded_total": len(excluded_all),
         }
