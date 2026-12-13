@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     ssks_phrase_max_words: int = 4
     ssks_phrase_min_score: float = 0.6
     ssks_max_proposals_per_build: int = 20
+    auth_url: str = "http://auth-service:8006/auth"
 
 
 @lru_cache

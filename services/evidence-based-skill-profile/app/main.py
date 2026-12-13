@@ -3,7 +3,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routers import (
-    extraction_router, health_router, normalisation_router, profile_router,
+    extraction_router, health_router, normalisation_router, proficiency_router, profile_router,
 )
 from app.config.settings import get_settings
 
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
     api_router.include_router(health_router)
     api_router.include_router(extraction_router)
     api_router.include_router(normalisation_router)
+    api_router.include_router(proficiency_router)
     api_router.include_router(profile_router)
 
     app.include_router(api_router)
