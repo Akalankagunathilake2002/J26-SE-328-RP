@@ -48,8 +48,8 @@ def sample_profile() -> SkillProfile:
 
 
 def rows_by_name(profile=None):
-    header, skills, evidence = structured_rows(profile or sample_profile(), uuid.UUID(USER), "v1",
-                                               NOW, NATURES)
+    header, skills, evidence, *_ = structured_rows(profile or sample_profile(), uuid.UUID(USER),
+                                                   "v1", NOW, NATURES)
     return header, {s.standard_name: s for s in skills}, evidence
 
 

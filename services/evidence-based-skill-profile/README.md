@@ -25,7 +25,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
 | 7. Evidence-fusion confidence scoring | ✅ Noisy-OR with Rank Order Centroid weights and an SMAA-style sensitivity analysis; student verification with task 8 |
 | 8. Generate and verify the student skill profile | 🟡 Each user's latest profile is saved in `profile_db` and shown again; verification next |
-| 9. Profile completeness and export to C03 | 🟡 Each build is saved as a new structured version for C03 (`student_profiles`, `profile_skills`, `profile_evidence`); skills are linked to SSKS live (SSKS has it → its SK- ID; not → proposed as a candidate); education and experience records, proficiency and completeness next |
+| 9. Profile completeness and export to C03 | 🟡 Each build or review is saved as a new structured version for C03 in all five tables (`student_profiles`, `profile_skills`, `profile_evidence`, `education_records`, `experience_records`); education and experience found in CVs and reviewed by the student; skills linked to SSKS live; proficiency and completeness next |
 | 10. Test and evaluate | Not started |
 
 ## What is built so far
@@ -493,11 +493,13 @@ same columns and constraints, and `app/profile/structured.py` fills them.
 | `student_profiles` | Build (version) | `profile_id`, `user_id`, `profile_version` (`v1`, `v2`, … per user), `created_at`; `domain_id` and `completeness_score` empty for now |
 | `profile_skills` | Skill in that version | SSKS `skill_id`, `standard_name`, the words found (`observed_terms`, the most frequent as `primary_observed_term`), `mapping_status`, `skill_type`, `evidence_confidence` (the fused confidence); proficiency columns empty |
 | `profile_evidence` | Document × evidence type × sentence for a skill | `source_name` (the document), `source_type` (its detected type), `evidence_type`, `excerpt` (the sentence), `verified = false` |
-| `education_records`, `experience_records` | | Not written yet (next step) |
+| `education_records` | Qualification the student confirmed | SLQF `qualification_level`, `field_of_study`, `institution`, `completion_status`, dates (next section) |
+| `experience_records` | Job, internship, volunteering… the student confirmed | `position`, `organisation`, `experience_type`, dates, `is_current`, `description`; `mapping_status = UNMAPPED` (positions are not linked to SSKS roles yet) |
 
 Rules agreed with C03:
 
-- **Versions are never changed.** Each build adds a version; C03 takes the newest by `created_at`
+- **Versions are never changed.** Each build (and each saved review of education and
+  experience) adds a version, written to all five tables in one transaction; C03 takes the newest by `created_at`
   and records the `profile_id` it used. "Clear profile" deletes every version of the user.
 - **Canonical IDs where possible.** A skill with an SSKS `SK-` ID is `VERIFIED`. A C02-only skill
   (`C02-` ID) is proposed to SSKS (next section) and saved as SSKS answers: `VERIFIED` with the
@@ -516,7 +518,41 @@ its `document` and that document's `source_type`.
 Structured versions are written only when `user_id` is a UUID, as auth-service IDs are; any other
 ID saves only the JSON row. `POST /build` returns the version it saved in `profile_version`. On
 Neon the tables already exist (created by `setup.sql`); locally they are created on first use.
-Tests run the real store on an SQLite file (`tests/test_structured_profile.py`).
+Tests run the real store on an SQLite file (`tests/test_structured_profile.py`), and
+`tests/test_postgres_integration.py` runs build → SSKS link → save → review → build on a throwaway
+PostgreSQL with the real `setup.sql` tables, reading them back as C03 does (it is skipped unless
+`C02_TEST_DATABASE_URL` is set, and refuses Neon; the steps are in the file).
+
+### Education and work experience (TAF task 9)
+
+C03 compares a student's qualifications and work history with what a job asks for, so these are
+kept as structured records, not only as CV sections. It works the same for undergraduates,
+graduates and employees: an undergraduate's degree is "still studying", an employee's current job
+"still working here", and a student with no jobs yet simply has none.
+
+**Two ways in, one review.** `app/profile/background.py` reads each CV's education and
+experience sections (rules; every one can be explained) and returns the records as
+**suggestions** (`confirmed: false`). The Skills Profile page shows them next to the student's
+saved records; the student edits, removes or adds records (dropdowns for the qualification
+level, status and experience type) and saves them with `PUT /users/{user_id}/background`. Only
+confirmed records are written to `education_records` and `experience_records`; a new build keeps
+the confirmed ones and adds only new suggestions (a record the student corrected is recognised
+by its other details and not suggested again).
+
+**Unknown stays empty.** Nothing is guessed: no completion status without a date or a word
+like "present"/"reading"; no experience type unless the CV says it ("intern", "volunteer",
+"part-time"…; a job is not assumed to be full time); dates only as written (a month becomes its
+1st, a year 1 January, so experience is never made longer than written).
+
+**Codes C01 and C03 already use.** `qualification_level` is an SLQF level (Sri Lanka
+Qualifications Framework): O/L `SLQF_1`, A/L `SLQF_2`, Diploma `SLQF_3`, HND `SLQF_4`,
+Bachelor's `SLQF_5`, Honours `SLQF_6`, PG Certificate `SLQF_7`, PG Diploma `SLQF_8`, Master's
+`SLQF_9`, MPhil `SLQF_11`, PhD `SLQF_12`; C03 compares levels by their number.
+`completion_status` and `experience_type` use the values the tables allow.
+
+Checked on hand-made CVs of an undergraduate, a graduate, an employee and the Kaggle resume
+layout (`tests/test_background.py`). Limits: rules for common English CV layouts; an unusual
+layout gives fewer suggestions (the student adds them), never invented ones.
 
 ### Live link to SSKS (TAF task 9)
 
@@ -595,6 +631,7 @@ and `SSKS_SERVICE_KEY=${SSKS_INTERNAL_SERVICE_KEY}` are needed for this service 
 | `/api/v1/profile/extract` | `POST` | Upload one document (PDF, DOCX, JPG or PNG; type detected automatically) and get its skills (dictionary + GLiNER) with evidence and confidence, plus unlinked phrases |
 | `/api/v1/profile/build` | `POST` | `files` (at most 10; each type detected automatically) and/or `portfolio_links` (GitHub, at most 3) → one fused student profile; with `user_id` it is also saved, and a UUID `user_id` adds a structured version for C03 (`profile_version` in the answer) |
 | `/api/v1/profile/users/{user_id}` | `GET` | The user's last saved profile (404 if none) |
+| `/api/v1/profile/users/{user_id}/background` | `PUT` | `{"education": [...], "experience": [...]}`: the student's reviewed records; replaces the saved ones and adds a structured version (422 for impossible values, such as an end date before the start date) |
 | `/api/v1/profile/users/{user_id}` | `DELETE` | Clear the user's saved profile and all its structured versions (204, also when there was none) |
 | `/api/v1/profile/normalise` | `POST` | `{"terms": [...]}` (1–200) → each term's skill ID, method and match score |
 | `/api/v1/profile/docs` | `GET` | Interactive API documentation |

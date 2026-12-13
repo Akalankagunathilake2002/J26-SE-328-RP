@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, FileText, Loader2, Sparkles, Trash2, Upload, X } from "lucide-react";
 
+import { BackgroundEditor } from "./BackgroundEditor";
 import { ProfileResults } from "./ProfileResults";
 import { profileApi, type SkillProfile } from "@/lib/profileApi";
 
@@ -318,7 +319,11 @@ export function SkillsProfileBuilder({ userId, firstName }: SkillsProfileBuilder
         </div>
       )}
 
-      {profile && <ProfileResults profile={profile} />}
+      {!loadingSaved && !building && (
+        <BackgroundEditor userId={userId} profile={profile} onSaved={setProfile} />
+      )}
+
+      {profile && (profile.skills.length > 0 || profile.documents.length > 0) && <ProfileResults profile={profile} />}
     </div>
   );
 }

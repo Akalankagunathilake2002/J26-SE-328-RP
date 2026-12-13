@@ -7,11 +7,18 @@ the evidence is. The evidence for each skill from all documents is then
 fused into one confidence: proof from independent documents adds up (Noisy-OR), and support from
 several kinds of document raises it further (source diversity). So a skill listed in the CV and
 backed by a project report and a certificate becomes strong, while a skill only listed stays weak.
+
+Each CV is also read for education and work experience (app/profile/background.py): suggestions
+the student reviews before they are saved for C03.
 """
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from app.evidence.fusion import Evidence, confidence_level, fuse
+from app.profile.background import (
+    education_from_text, experience_from_text, merge_education, merge_experience,
+)
+from app.schemas.background import EducationEntry, ExperienceEntry
 from app.extraction.pipeline import extract_from_document
 from app.schemas.evidence import SourceType
 from app.schemas.extraction import DocumentExtraction, SkillMention
@@ -48,6 +55,20 @@ def _read_github(url: str) -> list:
     from app.collection.github import get_github_reader
 
     return get_github_reader().read(url)
+
+
+# CV bytes and name -> (education, experience) suggestions found in it.
+BackgroundReader = Callable[[bytes, str], tuple[list[EducationEntry], list[ExperienceEntry]]]
+
+
+def _read_background(data: bytes, name: str) -> tuple[list[EducationEntry], list[ExperienceEntry]]:
+    from app.extraction.reader import DocumentError, extract_text
+
+    try:
+        text = extract_text(data, name)
+    except DocumentError:
+        return [], []
+    return education_from_text(text, document=name), experience_from_text(text, document=name)
 
 
 def default_link_reader() -> LinkReader:
@@ -92,8 +113,11 @@ def fuse_skills(found: list[tuple[str, SourceType, SkillMention]]) -> list[Profi
 
 def _read_all(documents: list[SubmittedDocument], extract: Extractor,
               links: Sequence[str] = (), read_link: LinkReader = _read_github,
-              detect: TypeDetector = _detect_type):
+              detect: TypeDetector = _detect_type,
+              read_background: BackgroundReader | None = None):
     summaries, found, unlinked = [], [], []
+    education: list[EducationEntry] = []
+    experience: list[ExperienceEntry] = []
 
     def add(name: str, source: SourceType, result: DocumentExtraction,
             detected_by: str | None = None, confidence: float | None = None) -> None:
@@ -112,26 +136,35 @@ def _read_all(documents: list[SubmittedDocument], extract: Extractor,
             source, detected_by, confidence = (detected.source_type, detected.method,
                                                detected.confidence)
         add(name, source, extract(document.data, document.name, source), detected_by, confidence)
+        if read_background and source == SourceType.CV:
+            found_education, found_experience = read_background(document.data, document.name)
+            education = merge_education(education, [e.model_copy(update={"document": name})
+                                                    for e in found_education])
+            experience = merge_experience(experience, [e.model_copy(update={"document": name})
+                                                       for e in found_experience])
     for link in links:
         for repository in read_link(link):
             add(repository.name, repository.source, repository.extraction, "github")
-    return summaries, found, unlinked
+    return summaries, found, unlinked, education, experience
 
 
 def build_profile(documents: list[SubmittedDocument],
                   extract: Extractor = extract_from_document,
                   links: Sequence[str] = (),
                   read_link: LinkReader = _read_github,
-                  detect: TypeDetector = _detect_type) -> SkillProfile:
+                  detect: TypeDetector = _detect_type,
+                  read_background: BackgroundReader | None = _read_background) -> SkillProfile:
     """Read every document and portfolio link, then fuse each skill's evidence across them."""
-    summaries, found, unlinked = _read_all(documents, extract, links, read_link, detect)
-    return SkillProfile(documents=summaries, skills=fuse_skills(found), unlinked=unlinked)
+    summaries, found, unlinked, education, experience = _read_all(
+        documents, extract, links, read_link, detect, read_background)
+    return SkillProfile(documents=summaries, skills=fuse_skills(found), unlinked=unlinked,
+                        education=education, experience=experience)
 
 
 def profile_evidence(documents: list[SubmittedDocument],
                      extract: Extractor = extract_from_document) -> dict[str, list[Evidence]]:
     """Skill ID -> its evidence from all documents, unfused (for the sensitivity analysis)."""
-    _, found, _ = _read_all(documents, extract)
+    _, found, *_ = _read_all(documents, extract)
     evidence: dict[str, list[Evidence]] = {}
     for name, source, m in found:
         evidence.setdefault(m.skill_id, []).append(

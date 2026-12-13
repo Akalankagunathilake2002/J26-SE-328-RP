@@ -7,12 +7,14 @@ from app.api.routers.extraction import MAX_UPLOAD_BYTES
 from app.collection.github import GitHubError
 from app.extraction.reader import DocumentError
 from app.integrations.ssks import SsksResolver, default_ssks_resolver
+from app.profile.background import merge_education, merge_experience
 from app.profile.builder import (
     LinkReader, SubmittedDocument, TypeDetector, build_profile, default_link_reader,
     default_type_detector,
 )
 from app.profile.ssks_link import link_profile
 from app.profile.store import STORE_ERRORS, ProfileStore, default_profile_store
+from app.schemas.background import BackgroundUpdate
 from app.schemas.profile import SkillProfile
 
 MAX_DOCUMENTS = 10
@@ -30,8 +32,8 @@ def _split(values: list[str]) -> list[str]:
 @router.post("/build", response_model=SkillProfile)
 async def build_skill_profile(
     files: list[UploadFile] = File(
-        default=[], description="PDF, DOCX or TXT documents: CV, certificates, project or "
-                                "internship reports, transcripts. Each file's type is detected "
+        default=[], description="PDF, DOCX, JPG or PNG documents: CV, certificates, experience "
+                                "letters, project reports, transcripts. Each file's type is detected "
                                 "from its content."),
     portfolio_links: list[str] = Form(
         default=[], description="GitHub user or repository links (comma-separated is fine)"),
@@ -47,8 +49,9 @@ async def build_skill_profile(
     """Build one skill profile from documents and GitHub links, fusing each skill's evidence.
 
     With a user_id the profile is also saved: it replaces the user's latest profile, and a UUID
-    user_id adds a new structured version (student_profiles, profile_skills, profile_evidence)
-    that C03 reads.
+    user_id adds a new structured version that C03 reads. The education and experience the
+    student confirmed before are kept; records found in the CVs are added as suggestions
+    (confirmed false), which the student reviews and saves with PUT /users/{user_id}/background.
     """
     portfolio_links = _split(portfolio_links)
     files = [upload for upload in files if upload.filename]
@@ -77,6 +80,16 @@ async def build_skill_profile(
     profile = await link_profile(profile, ssks)
     if user_id and user_id.strip():
         try:
+            previous = await store.load(user_id.strip())
+        except STORE_ERRORS:
+            logger.exception("Could not load the saved profile of %s", user_id)
+            previous = None
+        if previous is not None:
+            profile.education = merge_education(
+                [e for e in previous.education if e.confirmed], profile.education)
+            profile.experience = merge_experience(
+                [e for e in previous.experience if e.confirmed], profile.experience)
+        try:
             result = await store.save(user_id.strip(), profile)
             profile.saved_at, profile.profile_version = result.saved_at, result.profile_version
         except STORE_ERRORS:
@@ -97,6 +110,31 @@ async def get_saved_profile(
                             "Saved profiles are unavailable right now") from error
     if profile is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No saved profile yet")
+    return profile
+
+
+@router.put("/users/{user_id}/background", response_model=SkillProfile)
+async def save_background(
+    user_id: str, update: BackgroundUpdate,
+    store: ProfileStore = Depends(default_profile_store),
+) -> SkillProfile:
+    """Save the student's reviewed education and experience (TAF task 9).
+
+    The records sent replace the ones saved before and are all treated as confirmed: suggestions
+    the student did not keep are simply not sent. The skills stay as last built. A UUID user_id
+    adds a new structured version for C03 (earlier versions are kept). Works before any document
+    was uploaded too: the profile then has education and experience only.
+    """
+    try:
+        profile = await store.load(user_id) or SkillProfile(documents=[], skills=[])
+        profile.education = [e.model_copy(update={"confirmed": True}) for e in update.education]
+        profile.experience = [e.model_copy(update={"confirmed": True}) for e in update.experience]
+        result = await store.save(user_id, profile)
+    except STORE_ERRORS as error:
+        logger.exception("Could not save the background of %s", user_id)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Saved profiles are unavailable right now") from error
+    profile.saved_at, profile.profile_version = result.saved_at, result.profile_version
     return profile
 
 

@@ -74,9 +74,86 @@ export interface SkillProfile {
   documents: ProfileDocument[];
   skills: ProfileSkill[];
   unlinked: UnlinkedSpan[];
+  education: EducationEntry[];
+  experience: ExperienceEntry[];
   /** When the profile was saved for the user (null when it could not be saved). */
   saved_at: string | null;
+  /** The structured version saved for the readiness engine (v1, v2, ...). */
+  profile_version?: string | null;
 }
+
+export type CompletionStatus = "COMPLETED" | "IN_PROGRESS" | "NOT_COMPLETED";
+
+export type ExperienceType =
+  | "FULL_TIME_EMPLOYMENT"
+  | "PART_TIME_EMPLOYMENT"
+  | "INTERNSHIP"
+  | "APPRENTICESHIP"
+  | "FREELANCE"
+  | "SELF_EMPLOYMENT"
+  | "VOLUNTEERING"
+  | "CONTRACT";
+
+interface BackgroundRecord {
+  /** "cv": found in a CV; "student": typed in. */
+  source: "cv" | "student";
+  /** False for a suggestion from a CV that the student has not saved yet. */
+  confirmed: boolean;
+  document: string | null;
+  /** ISO dates (YYYY-MM-DD); null when unknown. */
+  start_date: string | null;
+  end_date: string | null;
+}
+
+export interface EducationEntry extends BackgroundRecord {
+  /** SLQF level code, e.g. "SLQF_5"; null when unknown. */
+  qualification_level: string | null;
+  field_of_study: string | null;
+  institution: string | null;
+  completion_status: CompletionStatus | null;
+}
+
+export interface ExperienceEntry extends BackgroundRecord {
+  position: string | null;
+  organisation: string | null;
+  experience_type: ExperienceType | null;
+  /** Still working there (then there is no end date). */
+  is_current: boolean | null;
+  description: string | null;
+}
+
+// Sri Lanka Qualifications Framework levels: the codes the job profiles and readiness engine use.
+export const QUALIFICATION_LEVELS: Record<string, string> = {
+  SLQF_1: "G.C.E. O/L",
+  SLQF_2: "G.C.E. A/L",
+  SLQF_3: "Diploma",
+  SLQF_4: "Higher Diploma / HND",
+  SLQF_5: "Bachelor's degree",
+  SLQF_6: "Bachelor's degree (Honours)",
+  SLQF_7: "Postgraduate Certificate",
+  SLQF_8: "Postgraduate Diploma",
+  SLQF_9: "Master's degree",
+  SLQF_10: "Master's degree (research)",
+  SLQF_11: "MPhil",
+  SLQF_12: "PhD / Doctorate",
+};
+
+export const COMPLETION_LABELS: Record<CompletionStatus, string> = {
+  COMPLETED: "Completed",
+  IN_PROGRESS: "Still studying",
+  NOT_COMPLETED: "Not completed",
+};
+
+export const EXPERIENCE_TYPE_LABELS: Record<ExperienceType, string> = {
+  INTERNSHIP: "Internship",
+  FULL_TIME_EMPLOYMENT: "Full-time job",
+  PART_TIME_EMPLOYMENT: "Part-time job",
+  FREELANCE: "Freelance",
+  VOLUNTEERING: "Volunteering",
+  CONTRACT: "Contract",
+  APPRENTICESHIP: "Apprenticeship",
+  SELF_EMPLOYMENT: "Self-employed",
+};
 
 export const SOURCE_LABELS: Record<SourceType, string> = {
   cv: "CV",
@@ -101,6 +178,8 @@ async function errorMessage(response: Response): Promise<string> {
   const body = await response.json().catch(() => null);
   const detail = body?.detail;
   if (typeof detail === "string") return detail;
+  // A refused record: FastAPI lists what is wrong ("Value error, start_date must not be after end_date")
+  if (Array.isArray(detail) && typeof detail[0]?.msg === "string") return detail[0].msg.replace(/^Value error, /, "");
   if (response.status >= 502) return "The skill profile service is not running. Please try again shortly.";
   return `Request failed (${response.status})`;
 }
@@ -132,6 +211,26 @@ export const profileApi = {
       throw new Error("Can't reach the skill profile service. Is it running?");
     }
     if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await errorMessage(response));
+    return response.json();
+  },
+
+  /** Save the student's reviewed education and experience (replaces what was saved before). */
+  async saveBackground(
+    userId: string,
+    education: EducationEntry[],
+    experience: ExperienceEntry[],
+  ): Promise<SkillProfile> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/api/v1/profile/users/${encodeURIComponent(userId)}/background`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ education, experience }),
+      });
+    } catch {
+      throw new Error("Can't reach the skill profile service. Is it running?");
+    }
     if (!response.ok) throw new Error(await errorMessage(response));
     return response.json();
   },
