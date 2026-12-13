@@ -47,6 +47,23 @@ const PROOF_ORDER = [
 
 const LEVELS: (ConfidenceLevel | "all")[] = ["all", "strong", "moderate", "weak"];
 
+type SortOrder = "strongest" | "weakest" | "name";
+
+const SORTS: Record<SortOrder, { label: string; compare: (a: ProfileSkill, b: ProfileSkill) => number }> = {
+  strongest: { label: "Strongest first", compare: (a, b) => b.confidence - a.confidence || a.name.localeCompare(b.name) },
+  weakest: { label: "Weakest first", compare: (a, b) => a.confidence - b.confidence || a.name.localeCompare(b.name) },
+  name: { label: "A–Z", compare: (a, b) => a.name.localeCompare(b.name) },
+};
+
+// A skill matches the search by its name or by the words the student wrote for it
+function matchesSearch(skill: ProfileSkill, query: string) {
+  if (!query) return true;
+  return (
+    skill.name.toLowerCase().includes(query) ||
+    skill.mentions.some((mention) => mention.matched_text.toLowerCase().includes(query))
+  );
+}
+
 function percent(value: number) {
   return `${Math.round(value * 100)}%`;
 }
@@ -55,6 +72,9 @@ function percent(value: number) {
 export function ProfileResults({ profile }: { profile: SkillProfile }) {
   const [tab, setTab] = useState<"skills" | "analysis">("skills");
   const [level, setLevel] = useState<ConfidenceLevel | "all">("all");
+  const [search, setSearch] = useState("");
+  const [proof, setProof] = useState<SourceType | "all">("all");
+  const [sort, setSort] = useState<SortOrder>("strongest");
 
   const counts = useMemo(() => {
     const result = { strong: 0, moderate: 0, weak: 0 };
@@ -62,7 +82,27 @@ export function ProfileResults({ profile }: { profile: SkillProfile }) {
     return result;
   }, [profile]);
 
-  const shown = profile.skills.filter((skill) => level === "all" || skill.confidence_level === level);
+  // Only the kinds of documents this profile has can be chosen as proof
+  const proofKinds = useMemo(
+    () => (Object.keys(SOURCE_LABELS) as SourceType[]).filter((source) =>
+      profile.skills.some((skill) => skill.source_types.includes(source)),
+    ),
+    [profile],
+  );
+
+  const query = search.trim().toLowerCase();
+  const filtered = query !== "" || proof !== "all" || level !== "all";
+  const shown = profile.skills
+    .filter((skill) => level === "all" || skill.confidence_level === level)
+    .filter((skill) => proof === "all" || skill.source_types.includes(proof))
+    .filter((skill) => matchesSearch(skill, query))
+    .sort(SORTS[sort].compare);
+
+  function clearFilters() {
+    setSearch("");
+    setProof("all");
+    setLevel("all");
+  }
 
   return (
     <div className="space-y-6">
@@ -146,6 +186,44 @@ export function ProfileResults({ profile }: { profile: SkillProfile }) {
 
       {tab === "skills" ? (
         <section className="rounded-2xl border-2 border-ink bg-white p-5 shadow-[4px_4px_0px_#000] sm:p-6">
+          <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+            <label className="flex items-center gap-2 rounded-xl border-2 border-ink bg-page px-3 py-2">
+              <Search className="size-4 shrink-0" />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search your skills…"
+                aria-label="Search skills"
+                className="w-full bg-transparent text-sm outline-none"
+              />
+            </label>
+            <select
+              value={proof}
+              onChange={(event) => setProof(event.target.value as SourceType | "all")}
+              aria-label="Proof from"
+              className="rounded-xl border-2 border-ink bg-white px-3 py-2 text-sm font-semibold"
+            >
+              <option value="all">Proof: any document</option>
+              {proofKinds.map((source) => (
+                <option key={source} value={source}>
+                  Proof: {SOURCE_LABELS[source]}
+                </option>
+              ))}
+            </select>
+            <select
+              value={sort}
+              onChange={(event) => setSort(event.target.value as SortOrder)}
+              aria-label="Sort skills"
+              className="rounded-xl border-2 border-ink bg-white px-3 py-2 text-sm font-semibold"
+            >
+              {(Object.keys(SORTS) as SortOrder[]).map((value) => (
+                <option key={value} value={value}>
+                  {SORTS[value].label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="mb-3 flex flex-wrap gap-1.5 border-b-2 border-ink pb-3">
             {LEVELS.map((value) => (
               <button
@@ -161,8 +239,24 @@ export function ProfileResults({ profile }: { profile: SkillProfile }) {
               </button>
             ))}
           </div>
+          {filtered && shown.length > 0 && (
+            <p className="mb-1 text-xs text-muted">
+              Showing {shown.length} of {profile.skills.length} skills.
+            </p>
+          )}
           {shown.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted">No skills at this level.</p>
+            <div className="py-6 text-center text-sm text-muted">
+              <p>No skills match.</p>
+              {filtered && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="mt-2 rounded-lg border-2 border-ink bg-white px-3 py-1 font-bold text-ink"
+                >
+                  Clear search and filters
+                </button>
+              )}
+            </div>
           ) : (
             <ul>
               {shown.map((skill) => (

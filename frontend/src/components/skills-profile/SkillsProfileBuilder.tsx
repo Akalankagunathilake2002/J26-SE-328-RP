@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, FileText, Loader2, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, FileText, Loader2, Sparkles, Trash2, Upload, X } from "lucide-react";
 
 import { BackgroundEditor } from "./BackgroundEditor";
 import { ProfileResults } from "./ProfileResults";
+import { openProfileReport } from "./profileReport";
 import { profileApi, type SkillProfile } from "@/lib/profileApi";
 
 const ACCEPTED = ".pdf,.docx,.jpg,.jpeg,.png";
@@ -102,6 +103,16 @@ export function SkillsProfileBuilder({ userId, firstName }: SkillsProfileBuilder
     } finally {
       setBuilding(false);
     }
+  }
+
+  // A printable report of the profile; the browser's print dialog saves it as a PDF
+  function download() {
+    if (!profile) return;
+    setError(
+      openProfileReport(profile, firstName)
+        ? null
+        : "Your browser blocked the report. Allow pop-ups for this site and try again.",
+    );
   }
 
   // Delete the saved profile (also from the database) so the user can start again
@@ -307,6 +318,14 @@ export function SkillsProfileBuilder({ userId, firstName }: SkillsProfileBuilder
               ? `Saved to your account on ${savedOn(profile.saved_at)}. Add evidence and build again to update it.`
               : "This profile could not be saved, so it will be gone after a refresh."}
           </p>
+          <button
+            type="button"
+            onClick={download}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-full border-2 border-ink bg-sun px-4 text-sm font-bold shadow-[3px_3px_0px_#000] transition-transform hover:-translate-y-0.5"
+          >
+            <Download className="size-4" />
+            Download PDF
+          </button>
           <button
             type="button"
             onClick={clear}
