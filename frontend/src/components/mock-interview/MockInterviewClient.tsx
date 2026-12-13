@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import React, { useState } from "react";
 import { Mic, BookOpen } from "lucide-react";
 import StudentContextBanner from "./StudentContextBanner";
@@ -24,6 +25,9 @@ export default function MockInterviewClient({ user, invitations = [], highlightI
   // Set by the interview setup (CV + role + level); null shows the setup screen
   const [profile, setProfile] = useState<InterviewProfile | null>(null);
   const [interviewKey, setInterviewKey] = useState(0);
+  const router = useRouter();
+  // During a company's interview there is nothing else on the page: switching tabs would end it
+  const companyInterview = !!profile?.invitation;
 
   // Sessions, answers and learning history are stored against the account id
   const studentId = user.id;
@@ -40,22 +44,26 @@ export default function MockInterviewClient({ user, invitations = [], highlightI
   return (
     // mi-type: this page's typography (Space Grotesk, upright), see globals.css
     <div className="mi-type mx-auto max-w-[1440px] space-y-6">
-      <StudentContextBanner
-        studentId={studentId}
-        studentName={studentName}
-        targetRole={targetRole}
-        skills={studentSkills}
-        learningPriority={learningPriority}
-      />
+      {!companyInterview && (
+        <>
+          <StudentContextBanner
+            studentId={studentId}
+            studentName={studentName}
+            targetRole={targetRole}
+            skills={studentSkills}
+            learningPriority={learningPriority}
+          />
 
-      <div className="flex flex-wrap items-center gap-2 border-b-2 border-ink pb-4">
-        <button onClick={() => setActiveTab("interview")} className={tabClass(activeTab === "interview", "bg-lime")}>
-          <Mic className="size-4" /> AI Mock Interview Studio
-        </button>
-        <button onClick={() => setActiveTab("learning")} className={tabClass(activeTab === "learning", "bg-butter")}>
-          <BookOpen className="size-4" /> Skillaro Edu Assistant
-        </button>
-      </div>
+          <div className="flex flex-wrap items-center gap-2 border-b-2 border-ink pb-4">
+            <button onClick={() => setActiveTab("interview")} className={tabClass(activeTab === "interview", "bg-lime")}>
+              <Mic className="size-4" /> AI Mock Interview Studio
+            </button>
+            <button onClick={() => setActiveTab("learning")} className={tabClass(activeTab === "learning", "bg-butter")}>
+              <BookOpen className="size-4" /> Skillaro Edu Assistant
+            </button>
+          </div>
+        </>
+      )}
 
       <div>
         {activeTab === "interview" &&
@@ -67,6 +75,7 @@ export default function MockInterviewClient({ user, invitations = [], highlightI
               onExit={() => {
                 setProfile(null);
                 setInterviewKey((k) => k + 1);
+                if (companyInterview) router.refresh();     // its status changed
               }}
             />
           ) : (

@@ -214,12 +214,14 @@ export default function InterviewReport({ report, role, level, delivery, onResta
                   {[t.technical_accuracy, t.relevance, t.explanation_quality, t.clarity].map((s) => s?.toFixed(1)).join(" / ")}
                 </span>
               ) : (
-                <span className="text-xs font-bold text-muted">Not answered</span>
+                <span className="text-xs font-bold text-muted">{t.transcript ? "Being scored" : "Not answered"}</span>
               )}
             </div>
             <p className="text-sm font-bold text-ink">{t.question}</p>
             {t.transcript && <p className="text-xs italic text-muted">&ldquo;{t.transcript}&rdquo;</p>}
             <DeliveryRow d={delivery[t.turn_id]} />
+            {t.technical_feedback && <p className="text-sm text-ink"><b>Assessment:</b> {t.technical_feedback}</p>}
+            {t.communication_feedback && <p className="text-sm text-ink"><b>Communication:</b> {t.communication_feedback}</p>}
             {t.evaluated && (
               <div className="grid gap-3 sm:grid-cols-2">
                 {t.strengths.length > 0 && (

@@ -27,6 +27,7 @@ import CandidateWebcam from "./CandidateWebcam";
 import InterviewReport from "./InterviewReport";
 import RecordingPanel from "./RecordingPanel";
 import { InterviewRecorder, type Recording } from "@/lib/interviewRecorder";
+import { LiveBroadcaster } from "@/lib/liveInterview";
 import { useDeliveryAnalysis, type DeliveryMetrics } from "./useDeliveryAnalysis";
 import type { InterviewProfile } from "./InterviewSetup";
 import {
@@ -59,6 +60,9 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.fl
 export default function InterviewStudio({ studentId, profile, onExit }: InterviewStudioProps) {
   const { role: targetRole, level, skills, summary } = profile;
   const studentName = profile.name || "Candidate";
+  // An interview a company scheduled: a plain conversation. Scores, feedback and the report go to the company
+  // only (the server never sends them here), so nothing about the answers is shown to the candidate.
+  const company = profile.invitation;
 
   const [session, setSession] = useState<InterviewSession | null>(null);
   const [questionData, setQuestionData] = useState<InterviewQuestionResponse | null>(null);
@@ -96,6 +100,8 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
 
   // End of interview
   const [report, setReport] = useState<Report | null>(null);
+  const [finished, setFinished] = useState(false);          // a company's interview ended (no report here)
+  const [typedAnswer, setTypedAnswer] = useState("");
   const [ending, setEnding] = useState(false);
   const endedRef = useRef(false);
   const finishingRef = useRef(false);
@@ -104,10 +110,10 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!startedAt || report) return;
+    if (!startedAt || report || finished) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [startedAt, report]);
+  }, [startedAt, report, finished]);
 
   // The interviewer avatar is the single voice source. It speaks either the question or, after an
   // answer, its spoken feedback; bumping speakRequest asks it to speak `speech`.
@@ -121,6 +127,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   });
   // ---------------------------------------------------------------- whole-interview recording (opt-in)
   const recorderRef = useRef<InterviewRecorder | null>(null);
+  const liveRef = useRef<LiveBroadcaster | null>(null);     // lets the company watch while it runs
   const [recState, setRecState] = useState<"off" | "recording" | "finalising" | "done">("off");
   const [recording, setRecording] = useState<Recording | null>(null);
   const [recNote, setRecNote] = useState("");
@@ -151,6 +158,8 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
       .start()
       .then(({ micCaptured }) => {
         setRecState("recording");
+        if (profile.invitation && rec.stream && !endedRef.current)
+          liveRef.current = new LiveBroadcaster(profile.invitation.id, rec.stream);
         if (!micCaptured) setRecNote("your microphone couldn't be recorded");
       })
       .catch((e) => {
@@ -241,6 +250,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
     setEvaluationError("");
     setRecordedDuration(0);
     setWaitingForMic(false);
+    setTypedAnswer("");
     pendingDeliveryRef.current = {};
   };
 
@@ -393,11 +403,14 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
           const res = await ragApi.transcribeAudio(audioBlob);
           setTranscript(res.transcript);
           // Hands-free: Submit Answer goes straight to evaluation (or to Elena's reply)
-          if (handsFreeRef.current) submitAnswerRef.current?.(res.transcript, durationSec);
+          if (company && !res.transcript.trim()) setAnswerError("I couldn't hear an answer. Please answer again.");
+          else if (handsFreeRef.current) submitAnswerRef.current?.(res.transcript, durationSec);
         } catch (err) {
           // Never put words in the candidate's mouth: the transcript is what gets scored
           setAnswerError(
-            `${err instanceof Error ? err.message : "Transcription failed."} Your recording wasn't transcribed. Record again or type your answer.`
+            company
+              ? "Your answer didn't come through. Please answer again, or type it below."
+              : `${err instanceof Error ? err.message : "Transcription failed."} Your recording wasn't transcribed. Record again or type your answer.`
           );
         } finally {
           setTranscribing(false);
@@ -452,16 +465,11 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   }, [micOn, waitingForMic, isRecording]);
 
   // ---------------------------------------------------------------- evaluation
-  const handleEvaluate = async (answer: string = transcript, spokenSeconds: number = recordedDuration) => {
-    if (!questionData || !answer.trim() || endedRef.current) return;
-    setEvaluating(true);
-    setEvaluationError("");
-    setInterviewState("thinking");
-
-    // Only measured values: pace needs a real recording; camera cues only if the candidate opted in
+  // Only measured values: pace needs a real recording; camera cues only if the candidate opted in
+  const measureDelivery = (answer: string, spokenSeconds: number): DeliveryTelemetry => {
     const words = answer.trim().split(/\s+/).length;
     const fillers = (answer.match(/\b(um+|uh+|erm+|hmm+|you know|i mean)\b/gi) || []).length;
-    const telemetry: DeliveryTelemetry = {
+    return {
       filler_words_count: fillers,
       ...(spokenSeconds > 0 && {
         speaking_duration_seconds: spokenSeconds,
@@ -469,6 +477,15 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
       }),
       ...pendingDeliveryRef.current,
     };
+  };
+
+  const handleEvaluate = async (answer: string = transcript, spokenSeconds: number = recordedDuration) => {
+    if (!questionData || !answer.trim() || endedRef.current) return;
+    setEvaluating(true);
+    setEvaluationError("");
+    setInterviewState("thinking");
+
+    const telemetry = measureDelivery(answer, spokenSeconds);
 
     try {
       const res = await ragApi.evaluateAnswer(questionData.turn_id, answer, studentId, telemetry);
@@ -500,14 +517,16 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
     }
   };
 
-  // Introduction and closing answers aren't scored: Elena replies, and the closing reply is her goodbye
-  const handleRespond = async (answer: string = transcript) => {
+  // Introduction and closing answers aren't scored: Elena replies, and the closing reply is her goodbye.
+  // In a company's interview every answer goes this way; role answers are scored for the company afterwards.
+  const handleRespond = async (answer: string = transcript, spokenSeconds: number = recordedDuration) => {
     if (!questionData || !answer.trim() || endedRef.current) return;
     setEvaluating(true);
     setEvaluationError("");
     setInterviewState("thinking");
     try {
-      const res = await ragApi.respondToAnswer(questionData.turn_id, answer.trim(), studentId);
+      const pace = company && questionData.phase === "core" ? measureDelivery(answer, spokenSeconds) : undefined;
+      const res = await ragApi.respondToAnswer(questionData.turn_id, answer.trim(), studentId, pace);
       if (endedRef.current) return;
       setReply(res.reply);
       if (res.interview_complete) {
@@ -516,8 +535,11 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
       }
       sayAsInterviewer(res.reply, "feedback", res.avatar_job_ids ?? []);
       if (handsFreeRef.current && session) {
+        const context = questionContext(
+          questionData.phase === "core" ? { question: questionData.question, answer: answer.trim(), missing: [] } : undefined
+        );
         prefetchAfterFeedbackStarts(() =>
-          ragApi.getInterviewQuestion(session.session_id, studentId, targetRole, level, skills, questionContext()).catch(() => null)
+          ragApi.getInterviewQuestion(session.session_id, studentId, targetRole, level, skills, context).catch(() => null)
         );
       }
     } catch (err) {
@@ -529,7 +551,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   };
 
   const handleSubmitAnswer = (answer?: string, spokenSeconds?: number) =>
-    questionData?.phase === "core" ? handleEvaluate(answer, spokenSeconds) : handleRespond(answer);
+    questionData?.phase === "core" && !company ? handleEvaluate(answer, spokenSeconds) : handleRespond(answer, spokenSeconds);
 
   useEffect(() => {
     handsFreeRef.current = handsFree;
@@ -540,7 +562,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
   // ---------------------------------------------------------------- end
   const handleEnd = async () => {
     if (!session || ending) return;
-    if (!window.confirm("End the interview and see your report?")) return;
+    if (!window.confirm(company ? "End the interview? You can't restart it." : "End the interview and see your report?")) return;
     await finishInterview();
   };
 
@@ -556,6 +578,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
     stopLevelMeter();
     analysis.stopCollecting();
     discardPrefetch();
+    liveRef.current?.stop();
     const rec = recorderRef.current;
     if (rec) {
       setRecState("finalising");
@@ -565,9 +588,12 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
       });
     }
     try {
-      setReport(await ragApi.endInterview(session.session_id));
+      if (company) {
+        await ragApi.closeInterview(session.session_id);
+        setFinished(true);
+      } else setReport(await ragApi.endInterview(session.session_id));
     } catch (err) {
-      setAnswerError(`${err instanceof Error ? err.message : "Couldn't load the report."}`);
+      setAnswerError(`${err instanceof Error ? err.message : company ? "The interview couldn't be closed. Please try again." : "Couldn't load the report."}`);
       endedRef.current = false;
       finishingRef.current = false;
     } finally {
@@ -582,7 +608,36 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
     if (r && r.state !== "inactive") r.stop();
     // Leaving mid-interview: the whole-interview recording is thrown away, never uploaded
     if (recorderRef.current?.active) recorderRef.current.discard();
+    liveRef.current?.stop();
   }, []);
+
+  if (company && finished) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <section className="space-y-3 border-2 border-ink bg-white p-6 shadow-[5px_5px_0_var(--color-ink)]">
+          <h2 className="flex items-center gap-2 font-display text-2xl uppercase tracking-wide text-ink">
+            <CheckCircle2 className="size-6" /> Interview finished
+          </h2>
+          <p className="text-sm text-ink">
+            Thank you{studentName === "Candidate" ? "" : `, ${studentName.split(" ")[0]}`}. Your interview for{" "}
+            <b>{company.jobTitle}</b> is with {company.companyName} now.
+          </p>
+        </section>
+        {profile.record && (
+          <RecordingPanel
+            recording={recording}
+            finalising={recState === "finalising"}
+            fileName=""
+            note={recNote}
+            uploadFor={{ invitationId: company.id, companyName: company.companyName }}
+          />
+        )}
+        <button onClick={onExit} className="hard-shadow-sm bg-white px-4 py-2 text-xs font-bold uppercase text-ink">
+          Back to interviews
+        </button>
+      </div>
+    );
+  }
 
   if (report) {
     return (
@@ -593,11 +648,6 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
             finalising={recState === "finalising"}
             fileName={`Skillaro interview - ${targetRole} - ${new Date(startedAt ?? 0).toISOString().slice(0, 16).replace("T", " ").replace(":", "-")}`}
             note={recNote}
-            uploadFor={
-              profile.invitation
-                ? { invitationId: profile.invitation.id, companyName: profile.invitation.companyName }
-                : undefined
-            }
           />
         )}
         <InterviewReport report={report} role={targetRole} level={level} delivery={deliveryByTurn} onRestart={onExit} studentId={studentId} />
@@ -620,20 +670,26 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="border border-ink bg-pink px-2 py-0.5 font-condensed text-xs font-bold uppercase tracking-wider text-ink">
-              {targetRole}
+              {company ? company.jobTitle : targetRole}
             </span>
-            <span className="border border-ink bg-lime px-2 py-0.5 text-xs font-bold text-ink">{level}</span>
+            {!company && <span className="border border-ink bg-lime px-2 py-0.5 text-xs font-bold text-ink">{level}</span>}
             {profile.analysisConsent && (
               <span className="border border-ink bg-cyan px-2 py-0.5 text-xs font-bold text-ink">Delivery analysis on</span>
             )}
             {recState === "recording" && (
-              <span className="flex items-center gap-1 border border-ink bg-white px-2 py-0.5 text-xs font-bold text-red-600" title="This interview is being recorded in your browser">
+              <span className="flex items-center gap-1 border border-ink bg-white px-2 py-0.5 text-xs font-bold text-red-600" title={company ? `Recorded for ${company.companyName}, who may also watch live` : "This interview is being recorded in your browser"}>
                 <span className="size-2 animate-pulse rounded-full bg-red-600" /> REC
               </span>
             )}
           </div>
-          <h2 className="font-display text-2xl uppercase tracking-wide text-ink mt-1">AI Mock Interview Studio</h2>
-          <p className="text-xs text-muted">Face-to-face interview with Elena Vance (AI Lead Interviewer).</p>
+          <h2 className="font-display text-2xl uppercase tracking-wide text-ink mt-1">
+            {company ? `Interview with ${company.companyName}` : "AI Mock Interview Studio"}
+          </h2>
+          <p className="text-xs text-muted">
+            {company
+              ? `Your interviewer is Elena, an AI. The interview is recorded, and ${company.companyName} may watch it live.`
+              : "Face-to-face interview with Elena Vance (AI Lead Interviewer)."}
+          </p>
           {session && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Interview progress">
               {PHASES.map((p, i) => {
@@ -705,8 +761,8 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
                 setInterviewState("speaking");
                 deferredPrefetchRef.current?.run();
               }}
-              topic={questionData.topic}
-              difficulty={questionData.difficulty}
+              topic={company ? company.jobTitle : questionData.topic}
+              difficulty={company ? company.companyName : questionData.difficulty}
             />
             <CandidateWebcam
               candidateName={`${studentName} (Candidate)`}
@@ -745,15 +801,15 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
                 className="hard-shadow flex items-center gap-2 bg-lime px-6 py-2.5 font-condensed text-sm font-bold uppercase tracking-wider text-ink transition-transform hover:-translate-y-0.5"
               >
                 {handsFree ? <Send className="size-4" /> : <Square className="size-4" />}
-                {handsFree ? "Submit answer" : "Stop recording"}
+                {company ? "I've finished answering" : handsFree ? "Submit answer" : "Stop recording"}
               </button>
             ) : (
               <button
                 onClick={startRecording}
-                disabled={transcribing || evaluating || interviewState === "speaking"}
+                disabled={transcribing || evaluating || interviewState === "speaking" || (!!company && !!reply)}
                 className="hard-shadow flex items-center gap-2 bg-sun px-6 py-2.5 font-condensed text-sm font-bold uppercase tracking-wider text-ink transition-transform hover:-translate-y-0.5 disabled:opacity-50"
               >
-                <Mic className="size-4" /> {transcript.trim() ? "Answer again" : "Start answer"}
+                <Mic className="size-4" /> {transcript.trim() && !company ? "Answer again" : "Start answer"}
               </button>
             )}
 
@@ -766,14 +822,18 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
               End interview
             </button>
 
-            <label className="flex cursor-pointer items-center gap-1.5 border border-ink bg-cream px-2 py-1 text-xs font-bold text-ink">
-              <input type="checkbox" checked={handsFree} onChange={(e) => setHandsFree(e.target.checked)} className="accent-brand-blue" />
-              Hands-free
-            </label>
+            {!company && (
+              <label className="flex cursor-pointer items-center gap-1.5 border border-ink bg-cream px-2 py-1 text-xs font-bold text-ink">
+                <input type="checkbox" checked={handsFree} onChange={(e) => setHandsFree(e.target.checked)} className="accent-brand-blue" />
+                Hands-free
+              </label>
+            )}
 
             <p className="w-full text-center text-[11px] font-medium text-muted">
               {waitingForMic
                 ? "Your mic is muted. Unmute to start answering."
+                : company && (transcribing || evaluating)
+                ? "Elena is listening…"
                 : transcribing
                 ? "Transcribing your answer…"
                 : evaluating
@@ -781,9 +841,13 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
                   ? "Elena is evaluating your answer…"
                   : "Elena is listening…"
                 : goodbyeGiven
-                ? "That's the end of the interview. Your report opens next."
+                ? company
+                  ? "That's the end of the interview."
+                  : "That's the end of the interview. Your report opens next."
                 : isRecording
-                ? handsFree
+                ? company
+                  ? "Take your time. Click I've finished answering when you're done."
+                  : handsFree
                   ? "Speak your answer, then click Submit answer."
                   : "Speak your answer, then click Stop recording to review it."
                 : handsFree
@@ -792,7 +856,61 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
             </p>
           </div>
 
-          {/* Question & rubric */}
+          {company && (
+            <div className="space-y-4 border-2 border-ink bg-white p-5 shadow-[5px_5px_0_var(--color-ink)]">
+              <p aria-live="polite" className="text-base font-bold leading-relaxed text-ink sm:text-lg">
+                <span className="mr-2 font-condensed text-xs font-bold uppercase tracking-wider text-muted">Elena</span>
+                {speech.text || questionData.question}
+              </p>
+              {(answerError || evaluationError) && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 border-2 border-ink bg-pink/40 p-3 text-sm font-bold text-ink">
+                  <AlertCircle className="size-4 shrink-0" />
+                  <span className="flex-1">{evaluationError ? "That didn't go through. Your answer is kept." : answerError}</span>
+                  {evaluationError ? (
+                    <button onClick={() => handleSubmitAnswer()} className="hard-shadow-sm bg-white px-3 py-1.5 text-xs uppercase">Send again</button>
+                  ) : reply && !goodbyeGiven ? (
+                    <button onClick={handleNextQuestion} disabled={nextLoading} className="hard-shadow-sm bg-white px-3 py-1.5 text-xs uppercase disabled:opacity-50">Continue</button>
+                  ) : goodbyeGiven ? (
+                    <button onClick={() => finishInterview()} className="hard-shadow-sm bg-white px-3 py-1.5 text-xs uppercase">Finish</button>
+                  ) : null}
+                </div>
+              )}
+              {!reply && !goodbyeGiven && (
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-bold text-muted hover:text-ink">Microphone not working? Type your answer</summary>
+                  <form
+                    className="mt-2 flex flex-col gap-2 sm:flex-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const answer = typedAnswer.trim();
+                      if (!answer || evaluating || transcribing) return;
+                      if (isRecording) {
+                        discardRecordingRef.current = true;
+                        stopRecording();
+                      }
+                      pendingDeliveryRef.current = {};
+                      setTranscript(answer);
+                      void handleSubmitAnswer(answer, 0);
+                    }}
+                  >
+                    <textarea
+                      aria-label="Your answer"
+                      rows={3}
+                      value={typedAnswer}
+                      onChange={(e) => setTypedAnswer(e.target.value)}
+                      className="flex-1 border-2 border-ink bg-cream p-3 text-sm text-ink focus:bg-white focus:outline-none"
+                    />
+                    <button disabled={evaluating || transcribing || !typedAnswer.trim()} className="hard-shadow-sm self-end bg-lime px-4 py-2 text-xs font-bold uppercase text-ink disabled:opacity-50">
+                      Send
+                    </button>
+                  </form>
+                </details>
+              )}
+            </div>
+          )}
+
+          {/* Question & rubric (practice) */}
+          {!company && (
           <div className="border-2 border-ink bg-white p-5 sm:p-6 shadow-[5px_5px_0_var(--color-ink)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-ink pb-3">
               <div className="flex items-center gap-2">
@@ -837,7 +955,10 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
             )}
           </div>
 
-          {/* Answer & feedback */}
+          )}
+
+          {/* Answer & feedback (practice) */}
+          {!company && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <div className="border-2 border-ink bg-white p-5 sm:p-6 shadow-[5px_5px_0_var(--color-ink)] space-y-4">
               <h3 className="border-b-2 border-ink pb-3 font-condensed text-lg font-bold uppercase tracking-wider text-ink flex items-center gap-2">
@@ -1034,6 +1155,7 @@ export default function InterviewStudio({ studentId, profile, onExit }: Intervie
               )}
             </div>
           </div>
+          )}
         </div>
       )}
     </div>

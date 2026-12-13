@@ -87,8 +87,8 @@ export function ScheduleInterviewButton({
                 Schedule an interview with {firstName}
               </h2>
               <p className="mt-1 text-[13px] leading-normal text-[#5a5663]">
-                {firstName} gets an email and a calendar invite. At that time they do a Skillaro AI interview with Elena, and
-                you see the report here. The invite includes a Google Meet link for a live conversation with you.
+                {firstName} gets an email and a calendar invite. At that time they do a Skillaro AI interview with Elena:
+                watch it live or afterwards, and see the report here. Only you get the results. The invite includes a Google Meet link for a live conversation with you.
               </p>
             </div>
             <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="grid size-8 shrink-0 place-items-center rounded-full text-[#5a5663] hover:bg-[#f4f1ea]">
