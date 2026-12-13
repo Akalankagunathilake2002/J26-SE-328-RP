@@ -1,10 +1,10 @@
 import { cookies } from "next/headers";
 
-import { getUser, SESSION_COOKIE } from "@/lib/auth";
+import { getCurrentUser, SESSION_COOKIE } from "@/lib/auth";
 import { forwardStudentReadinessRequest } from "@/lib/studentProxy";
 
 export async function GET(request: Request): Promise<Response> {
-  const [cookieStore, user] = await Promise.all([cookies(), getUser()]);
+  const [cookieStore, user] = await Promise.all([cookies(), getCurrentUser()]);
   const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
   if (!token || !user?.id) {
     return Response.json({ detail: "Your session has ended. Log in again." }, { status: 401 });
@@ -19,7 +19,7 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const [cookieStore, user] = await Promise.all([cookies(), getUser()]);
+  const [cookieStore, user] = await Promise.all([cookies(), getCurrentUser()]);
   const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
   if (!token || !user?.id) {
     return Response.json({ detail: "Your session has ended. Log in again." }, { status: 401 });

@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 
-import { getUser, SESSION_COOKIE } from "@/lib/auth";
+import { getCurrentUser, SESSION_COOKIE } from "@/lib/auth";
 import { forwardStudentReadinessRequest } from "@/lib/studentProxy";
 
 export async function GET(
@@ -10,7 +10,7 @@ export async function GET(
   const [{ analysisId }, cookieStore, user] = await Promise.all([
     ctx.params,
     cookies(),
-    getUser(),
+    getCurrentUser(),
   ]);
   const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
   return forwardStudentReadinessRequest(

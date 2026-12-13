@@ -7,6 +7,7 @@ import type { User } from "@/lib/auth";
 import { CAREER_LEVELS, dayAgo, EMPLOYMENT_TYPES, formatDay, isEmailLink, type Job, type MyApplications } from "@/lib/jobs";
 
 import { ApplyPanel } from "./ApplyPanel";
+import { JobReadinessAction } from "./JobReadinessAction";
 
 // The Jobs page (/jobs): live jobs that verified companies posted on Skillaro, and the student's applications.
 
@@ -221,6 +222,15 @@ function JobDetail({ job, mine, user }: { job: Job; mine: MyApplications; user: 
           <h3 className="text-sm font-extrabold">About the job</h3>
           <p className="text-sm leading-relaxed whitespace-pre-line text-[#2c2935]">{job.description}</p>
         </section>
+      )}
+
+      {user.role === "user" && (
+        <JobReadinessAction
+          key={`readiness-${job.vacancy_id}`}
+          jobVacancyId={job.vacancy_id}
+          jobTitle={job.title}
+          studentName={user.full_name}
+        />
       )}
 
       {user.role !== "user" ? (

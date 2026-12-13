@@ -378,23 +378,39 @@ export function ReadinessSyncView({
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#efebe3] bg-[#faf8f5] px-4 py-3 text-xs text-[#4a4752]">
-          <div className="flex items-center gap-2">
-            <Clock className="size-4 text-[#5b3df5]" aria-hidden="true" />
-            <span>
-              <strong className="font-semibold text-[#141413]">
-                Last Successful Synchronisation:
-              </strong>{" "}
-              {lastSyncAt
-                ? `${formatAnalysisDate(lastSyncAt)}${lastSyncBy ? ` (triggered by ${lastSyncBy})` : ""}`
-                : syncStatusError
-                  ? `Unavailable (${syncStatusError})`
-                  : "No clean synchronisation recorded yet"}
+        <div className="flex flex-col gap-2 rounded-xl border border-[#efebe3] bg-[#faf8f5] px-4 py-3 text-xs text-[#4a4752]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="size-4 text-[#5b3df5]" aria-hidden="true" />
+              <span>
+                <strong className="font-semibold text-[#141413]">
+                  Last Successful Synchronisation:
+                </strong>{" "}
+                {lastSyncAt
+                  ? `${formatAnalysisDate(lastSyncAt)}${lastSyncBy ? ` (triggered by ${lastSyncBy})` : ""}`
+                  : syncStatusError
+                    ? `Unavailable (${syncStatusError})`
+                    : "No clean synchronisation recorded yet"}
+              </span>
+            </div>
+            <span className="text-[11px] text-[#6b6979]">
+              Updated automatically only when a run completes without failures or conflicts.
             </span>
           </div>
-          <span className="text-[11px] text-[#6b6979]">
-            Updated automatically only when a run completes without failures or conflicts.
-          </span>
+          {summary && summaryOutcomeState !== "SUCCESS" && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-[#e4dfd5] pt-2 text-[11px] text-[#5a5663]">
+              <StatusBadge
+                tone={summaryOutcomeState === "FAILED" ? "danger" : "warning"}
+                label={summaryOutcomeState === "FAILED" ? "Latest Run Failed" : "Latest Run Partial"}
+              />
+              <span>
+                <strong className="font-semibold text-[#141413]">Latest Run:</strong>{" "}
+                {formatAnalysisDate(summary.synchronized_at)}
+                {summary.triggered_by ? ` (triggered by ${summary.triggered_by})` : ""}
+                {` — ${summary.failed_count} failed, ${summary.conflict_count} conflict(s)`}
+              </span>
+            </div>
+          )}
         </div>
 
         {errorInfo && (

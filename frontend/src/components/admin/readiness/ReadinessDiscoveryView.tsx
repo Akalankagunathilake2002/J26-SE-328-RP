@@ -49,6 +49,7 @@ export interface DiscoveryRunWithContext extends CandidateDiscoveryRun {
   role_name?: string | null;
   role_id?: string | null;
   career_level?: string | null;
+  pairs_below_threshold_count?: number | null;
 }
 
 export interface ReadinessDiscoveryViewProps {

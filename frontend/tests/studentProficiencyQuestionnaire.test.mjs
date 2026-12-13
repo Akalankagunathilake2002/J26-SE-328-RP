@@ -64,7 +64,7 @@ function compileModules() {
        SESSION_COOKIE: "session",
        getSessionToken: async () => globalThis.__TEST_SESSION_TOKEN__ || null,
        getSession: async () => globalThis.__TEST_SESSION_PAYLOAD__ || null,
-       getUser: async () => globalThis.__TEST_SESSION_USER__ || null,
+       getCurrentUser: async () => globalThis.__TEST_SESSION_USER__ || null,
      };`,
   );
 

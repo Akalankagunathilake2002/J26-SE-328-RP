@@ -97,7 +97,7 @@ export function ProgressAndMatches({
                     style={{ height: `${pct}%` }}
                   />
                   <span className="text-[10px] font-bold text-muted truncate max-w-full">
-                    {formatAnalysisDate(run.created_at)}
+                    {formatAnalysisDate(run.createdAt)}
                   </span>
                 </button>
               );
@@ -146,7 +146,7 @@ export function ProgressAndMatches({
                     {target.role_name}
                   </p>
                   <p className="text-[11px] font-semibold text-muted">
-                    {formatCareerLevel(target.career_level)} · {formatAnalysisDate(target.created_at)}
+                    {formatCareerLevel(target.career_level)} · {formatAnalysisDate(target.createdAt)}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

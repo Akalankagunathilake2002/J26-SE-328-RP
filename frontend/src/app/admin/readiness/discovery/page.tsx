@@ -89,10 +89,12 @@ export default async function AdminReadinessDiscoveryPage() {
           : "Failed to inspect candidate discovery activity from Career Readiness Engine (C03).";
     }
   } else {
-    initialError =
-      diagRes.reason instanceof Error
-        ? diagRes.reason.message
-        : "Failed to inspect candidate discovery activity from Career Readiness Engine (C03).";
+    if (diagRes.status === "rejected") {
+      initialError =
+        diagRes.reason instanceof Error
+          ? diagRes.reason.message
+          : "Failed to inspect candidate discovery activity from Career Readiness Engine (C03).";
+    }
   }
 
   return (

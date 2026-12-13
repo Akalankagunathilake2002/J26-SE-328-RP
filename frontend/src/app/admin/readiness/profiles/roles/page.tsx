@@ -21,7 +21,7 @@ export default async function AdminReadinessRoleProfilesPage() {
   const [profRes, domRes] = await Promise.allSettled([
     fetchServerReadinessIndustryProfiles({
       profile_type: "ROLE",
-      status: "PUBLISHED",
+      status: "ALL",
       latest_only: true,
     }),
     fetchServerSsksDomains(),
