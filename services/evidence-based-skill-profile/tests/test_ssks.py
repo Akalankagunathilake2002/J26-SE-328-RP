@@ -291,14 +291,22 @@ def test_only_short_confident_impersonal_phrases_are_sent(phrase, sendable):
 
 # The whole build step
 
+def candidate_per_name(body):
+    """Like SSKS: each new name waits for review under its own candidate ID."""
+    return 201, {"candidate_entity_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, body["submitted_name"])),
+                 "review_status": "PENDING"}
+
+
 @pytest.mark.anyio
 async def test_linking_a_profile_turns_known_phrases_into_skills():
     profile = sample_profile().model_copy(update={"unlinked": [
         span("Power BI"), span("HRIS system"), span("Nimal Perera", section=SectionType.HEADER)]})
-    fake = FakeSsks(normalize=knows_power_bi)
+    fake = FakeSsks(normalize=knows_power_bi, propose=candidate_per_name)
 
     linked = await link_profile(profile, resolver(fake))
     skills = {s.name: s for s in linked.skills}
+    hris_id = uuid.uuid5(uuid.NAMESPACE_DNS, "HRIS system")
+    deep_id = uuid.uuid5(uuid.NAMESPACE_DNS, "Deep Learning")
 
     power_bi = skills["Microsoft Power BI"]
     assert (power_bi.skill_id, power_bi.mapping_status) == ("SK-002000", "VERIFIED")
@@ -307,12 +315,12 @@ async def test_linking_a_profile_turns_known_phrases_into_skills():
     assert power_bi.confidence > 0
 
     hris = skills["HRIS system"]
-    assert hris.skill_id == f"{CANDIDATE_PREFIX}{CANDIDATE_ID}"
-    assert (hris.mapping_status, hris.candidate_skill_id) == ("CANDIDATE", uuid.UUID(CANDIDATE_ID))
+    assert hris.skill_id == f"{CANDIDATE_PREFIX}{hris_id}"
+    assert (hris.mapping_status, hris.candidate_skill_id) == ("CANDIDATE", hris_id)
 
     assert skills["Python"].mapping_status == "VERIFIED"
     assert (skills["Deep Learning"].mapping_status,
-            skills["Deep Learning"].candidate_skill_id) == ("CANDIDATE", uuid.UUID(CANDIDATE_ID))
+            skills["Deep Learning"].candidate_skill_id) == ("CANDIDATE", deep_id)
     # Only the header name stays unlinked, and it was never sent.
     assert [s.text for s in linked.unlinked] == ["Nimal Perera"]
     assert "Nimal Perera" not in json.dumps(fake.requests[0][1])
@@ -334,6 +342,35 @@ async def test_a_phrase_for_a_skill_already_in_the_profile_adds_to_its_evidence(
     assert len(python) == 1
     assert len(python[0].mentions) == len(before.mentions) + 1
     assert python[0].confidence >= before.confidence
+
+
+@pytest.mark.anyio
+async def test_a_phrase_written_in_other_cases_is_linked_every_time():
+    profile = sample_profile().model_copy(update={"unlinked": [span("Power BI"), span("power bi"),
+                                                               span("POWER  BI")]})
+    linked = await link_profile(profile, resolver(FakeSsks(normalize=knows_power_bi)))
+    power_bi = [s for s in linked.skills if s.skill_id == "SK-002000"]
+    assert len(power_bi) == 1 and len(power_bi[0].mentions) == 3
+    assert linked.unlinked == []
+
+
+@pytest.mark.anyio
+async def test_skills_ssks_knows_as_the_same_skill_become_one():
+    # SSKS says C02's "Deep Learning" is SK-000899, which the profile already has (as Python here).
+    def deep_learning_is_known(body):
+        return 409, {"error_code": "CANONICAL_ENTITY_EXISTS", "canonical_id": "SK-000899",
+                     "canonical_preferred_name": "Python"}
+
+    profile = sample_profile()
+    before = {s.skill_id: s for s in profile.skills}
+    linked = await link_profile(profile, resolver(FakeSsks(propose=deep_learning_is_known)))
+
+    ids = [s.skill_id for s in linked.skills]
+    assert ids.count("SK-000899") == 1 and "C02-000001" not in ids
+    merged = next(s for s in linked.skills if s.skill_id == "SK-000899")
+    assert merged.name == "Python" and merged.mapping_status == "VERIFIED"
+    assert len(merged.mentions) == len(before["SK-000899"].mentions) + len(before["C02-000001"].mentions)
+    assert len(linked.skills) == len(profile.skills) - 1
 
 
 @pytest.mark.anyio

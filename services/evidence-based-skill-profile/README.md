@@ -25,7 +25,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
 | 7. Evidence-fusion confidence scoring | ✅ Noisy-OR with Rank Order Centroid weights and an SMAA-style sensitivity analysis; student verification with task 8 |
 | 8. Generate and verify the student skill profile | 🟡 Each user's latest profile is saved in `profile_db` and shown again; verification next |
-| 9. Profile completeness and export to C03 | 🟡 Each build or review is saved as a new structured version for C03 in all five tables (`student_profiles`, `profile_skills`, `profile_evidence`, `education_records`, `experience_records`); education and experience found in CVs and reviewed by the student; skills linked to SSKS live; proficiency and completeness next |
+| 9. Profile completeness and export to C03 | 🟡 Each build or review is saved as a new structured version for C03 in all five tables (`student_profiles`, `profile_skills`, `profile_evidence`, `education_records`, `experience_records`); education and experience found in CVs and reviewed by the student; skills linked to SSKS live, one row per canonical skill; proficiency and completeness next |
 | 10. Test and evaluate | Not started |
 
 ## What is built so far
@@ -610,6 +610,10 @@ company's name outside the header) can still pass these checks; SSKS reviewers r
   being built or saved: the profile is then kept as the dictionary built it.
 - **No new tables.** Unlike C01, C02 keeps no table of its proposals: answers are kept in memory.
   SSKS merges repeated proposals of the same name, so after a restart C02 simply asks again.
+- **One row per canonical skill.** When SSKS says two skills of a profile are the same skill
+  (a `C02-` skill it knows under an `SK-` ID the profile already has, or two phrases waiting as
+  the same candidate), they become one skill with their evidence fused, so C03 never gets the same
+  skill twice in a version. Phrases are matched however they are written ("Docker", "docker").
 - **Page and C03 agree.** Linking happens before the profile is shown and saved, so the Skills
   Profile page and the rows for C03 list the same skills. Each skill shows `mapping_status`,
   `ssks_skill_id` (when SSKS knows a `C02-` skill under an `SK-` ID) and `candidate_skill_id`;
