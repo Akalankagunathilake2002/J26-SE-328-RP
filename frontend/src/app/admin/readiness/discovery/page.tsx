@@ -58,7 +58,7 @@ export default async function AdminReadinessDiscoveryPage() {
     recentAnalyses = historyRes.value.items;
   }
 
-  if (diagRes.status === "fulfilled") {
+  if (diagRes.status === "fulfilled" && diagRes.value) {
     initialDiagnostics = diagRes.value;
     initialRuns.push(...diagRes.value.items);
   } else if (recentAnalyses.length > 0) {

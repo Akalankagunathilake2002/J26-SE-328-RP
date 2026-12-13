@@ -22,6 +22,7 @@ import {
 import {
   fetchAdminAnalyses,
   fetchAdminCandidateDiscoveryRuns,
+  fetchAdminDiscoveryDiagnostics,
   fetchAdminEmbeddingConsumptionDiagnostics,
   formatReadinessAdminError,
   type DiscoveryDiagnosticsResponse,
@@ -131,6 +132,9 @@ export function ReadinessDiscoveryView({
   initialEmbeddingDiagnosticsError = null,
 }: ReadinessDiscoveryViewProps) {
   const [runs, setRuns] = useState<DiscoveryRunWithContext[]>(initialRuns);
+  const [diagnostics, setDiagnostics] = useState<DiscoveryDiagnosticsResponse | null>(
+    initialDiagnostics,
+  );
   const [analyses, setAnalyses] = useState<AnalysisHistoryItem[]>(recentAnalyses);
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedAnalysisOption, setSelectedAnalysisOption] = useState("");
@@ -238,12 +242,39 @@ export function ReadinessDiscoveryView({
     setIsLoading(true);
     setErrorInfo(null);
     try {
-      const history = await fetchAdminAnalyses({ limit: DEFAULT_ADMIN_PAGE_SIZE, offset: 0 });
-      setAnalyses(history.items);
+      const [diagRes, historyRes] = await Promise.allSettled([
+        fetchAdminDiscoveryDiagnostics({
+          status: statusFilter || undefined,
+          limit: DEFAULT_ADMIN_PAGE_SIZE,
+          offset: 0,
+        }),
+        fetchAdminAnalyses({ limit: DEFAULT_ADMIN_PAGE_SIZE, offset: 0 }),
+      ]);
+      void loadEmbeddingDiagnostics(embScope, embReason, embPage);
 
-      if (history.items.length === 0) {
+      if (historyRes.status === "fulfilled") {
+        setAnalyses(historyRes.value.items);
+      }
+
+      if (diagRes.status === "fulfilled") {
+        setDiagnostics(diagRes.value);
+        setRuns(diagRes.value.items);
+        setPage(1);
+        return;
+      }
+
+      const history = historyRes.status === "fulfilled" ? historyRes.value : null;
+      if (!history || history.items.length === 0) {
         setRuns([]);
         setPage(1);
+        if (diagRes.status === "rejected") {
+          setErrorInfo(
+            formatReadinessAdminError(
+              diagRes.reason,
+              "Unable to retrieve candidate discovery activity from Career Readiness Engine (C03).",
+            ),
+          );
+        }
         return;
       }
 
@@ -572,7 +603,7 @@ export function ReadinessDiscoveryView({
         </div>
       </section>
 
-      {initialDiagnostics && (
+      {diagnostics && (
         <section
           aria-label="Aggregated discovery telemetry"
           className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6"
@@ -580,37 +611,37 @@ export function ReadinessDiscoveryView({
           <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
             <span className="block text-[11px] text-[#6b6979]">Pairs Evaluated</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
-              {initialDiagnostics.summary.total_pairs_evaluated}
+              {diagnostics.summary.total_pairs_evaluated}
             </span>
           </div>
           <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
             <span className="block text-[11px] text-[#6b6979]">Above Threshold</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
-              {initialDiagnostics.summary.total_pairs_above_threshold}
+              {diagnostics.summary.total_pairs_above_threshold}
             </span>
           </div>
           <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
             <span className="block text-[11px] text-[#6b6979]">Filtered (&lt; Threshold)</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#5a5663] tabular-nums">
-              {initialDiagnostics.summary.total_pairs_below_threshold}
+              {diagnostics.summary.total_pairs_below_threshold}
             </span>
           </div>
           <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
             <span className="block text-[11px] text-[#6b6979]">Duplicates Suppressed</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
-              {initialDiagnostics.summary.total_duplicates_suppressed}
+              {diagnostics.summary.total_duplicates_suppressed}
             </span>
           </div>
           <div className="rounded-[14px] border border-[#f2dec0] bg-[#fffaf2] px-4 py-3">
             <span className="block text-[11px] text-[#8a5710]">Missing Embeddings</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
-              {initialDiagnostics.summary.total_missing_embeddings}
+              {diagnostics.summary.total_missing_embeddings}
             </span>
           </div>
           <div className="rounded-[14px] border border-[#f2dec0] bg-[#fffaf2] px-4 py-3">
             <span className="block text-[11px] text-[#8a5710]">Unready Embeddings</span>
             <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
-              {initialDiagnostics.summary.total_unready_embeddings}
+              {diagnostics.summary.total_unready_embeddings}
             </span>
           </div>
         </section>

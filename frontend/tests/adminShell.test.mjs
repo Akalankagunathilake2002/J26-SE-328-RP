@@ -108,6 +108,8 @@ function compileModules() {
        fetchServerReadinessAnalysisById: async () => null,
        fetchServerReadinessAnalysisReport: async () => null,
        fetchServerCandidateDiscoveryRuns: async () => [],
+       fetchServerEmbeddingConsumptionDiagnostics: async () => null,
+       fetchServerDiscoveryDiagnostics: async () => null,
        fetchServerReadinessSyncStatus: async () => null,
        fetchServerReadinessSettings: async () => ({ active_config_version: "1.0", settings: [] }),
        fetchServerAdminStudentDirectory: async () => ({}),
