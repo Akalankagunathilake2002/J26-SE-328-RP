@@ -40,8 +40,7 @@ export function SkillAnalysisDashboard({
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const response = await readinessApi.listAnalyses({
-        user_id: userId,
+      const response = await readinessApi.listStudentAnalyses({
         limit: 10,
         offset: 0,
       });
@@ -59,8 +58,7 @@ export function SkillAnalysisDashboard({
   useEffect(() => {
     let ignore = false;
     readinessApi
-      .listAnalyses({
-        user_id: userId,
+      .listStudentAnalyses({
         limit: 10,
         offset: 0,
       })
@@ -100,7 +98,9 @@ export function SkillAnalysisDashboard({
   // Open detailed report modal for any historical analysis record
   const handleViewResult = async (analysisId: string) => {
     try {
-      const result = await fetchDetailedAnalysisResult(analysisId);
+      const result = await fetchDetailedAnalysisResult(analysisId, {
+        useStudentProxy: true,
+      });
       setActiveResult(result);
       setIsResultModalOpen(true);
     } catch (err) {
@@ -124,7 +124,11 @@ export function SkillAnalysisDashboard({
 
       <OverviewCards stats={overviewStats} loading={historyLoading} />
 
-      <ProgressAndMatches />
+      <ProgressAndMatches
+        items={historyItems}
+        loading={historyLoading}
+        onViewDetails={handleViewResult}
+      />
 
       <RecentAnalysisHistory
         userId={userId}

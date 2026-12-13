@@ -714,12 +714,55 @@ export const readinessApi = {
       },
     );
   },
+
+  // Student-authenticated endpoints routed through Next.js session proxies
+  async createStudentAnalysis(payload: AnalysisCreatePayload): Promise<C04AnalysisResponse> {
+    return fetchReadinessJson<C04AnalysisResponse>(
+      "/api/readiness/student/analyses",
+      "Failed to initiate career readiness analysis",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async listStudentAnalyses(
+    params?: AnalysisHistoryQueryParams,
+  ): Promise<AnalysisHistoryResponse> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.role_id) query.set("role_id", params.role_id);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.offset !== undefined) query.set("offset", String(params.offset));
+    const qs = query.toString();
+    return fetchReadinessJson<AnalysisHistoryResponse>(
+      `/api/readiness/student/analyses${qs ? `?${qs}` : ""}`,
+      "Failed to retrieve analysis history",
+    );
+  },
+
+  async getStudentAnalysisById(analysisId: string): Promise<AnalysisDetailResponse> {
+    return fetchReadinessJson<AnalysisDetailResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}`,
+      `Failed to retrieve analysis details for ${analysisId}`,
+    );
+  },
+
+  async getStudentAnalysisReport(analysisId: string): Promise<AnalysisReportResponse> {
+    return fetchReadinessJson<AnalysisReportResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/report`,
+      `Failed to retrieve analysis explanation report for ${analysisId}`,
+    );
+  },
 };
 
-// Formatted role option for the target role selector
+// Formatted role or vacancy option for the target selector
 export interface TargetRoleOption {
   id: string;
   roleId: string;
+  profileType: "ROLE" | "VACANCY";
   label: string;
   roleName: string;
   careerLevel: string;
@@ -1069,13 +1112,20 @@ function resolveQualitativeTier(score: number | null, status: AnalysisStatus): s
 }
 
 // Combines analysis detail and report endpoints into a unified modal result
-export async function fetchDetailedAnalysisResult(analysisId: string): Promise<DetailedAnalysisResult> {
-  const detail = await readinessApi.getAnalysisById(analysisId);
+export async function fetchDetailedAnalysisResult(
+  analysisId: string,
+  options?: { useStudentProxy?: boolean },
+): Promise<DetailedAnalysisResult> {
+  const detail = options?.useStudentProxy
+    ? await readinessApi.getStudentAnalysisById(analysisId)
+    : await readinessApi.getAnalysisById(analysisId);
 
   let report: AnalysisReportResponse | null = null;
   if (detail.status === "COMPLETED") {
     try {
-      report = await readinessApi.getAnalysisReport(analysisId);
+      report = options?.useStudentProxy
+        ? await readinessApi.getStudentAnalysisReport(analysisId)
+        : await readinessApi.getAnalysisReport(analysisId);
     } catch {
       report = null;
     }

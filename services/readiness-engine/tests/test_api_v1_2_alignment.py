@@ -18,7 +18,11 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
-from app.api.dependencies import get_db_session  # noqa: E402
+from app.api.dependencies import (  # noqa: E402
+    AuthenticatedUser,
+    get_db_session,
+    require_authenticated_user,
+)
 from app.api.routers import analyses as analyses_router_mod  # noqa: E402
 from app.api.routers import industry_profiles_router  # noqa: E402
 from app.models.analysis import Analysis, AnalysisStatus  # noqa: E402
@@ -48,7 +52,11 @@ def _create_test_app(async_session: SyncSqliteAsyncSession) -> FastAPI:
     async def _override_db():
         yield async_session
 
+    async def _override_auth():
+        return AuthenticatedUser(user_id=uuid.uuid4(), role="admin")
+
     app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[require_authenticated_user] = _override_auth
     return app
 
 

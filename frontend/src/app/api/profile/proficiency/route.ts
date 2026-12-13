@@ -1,0 +1,11 @@
+import { cookies } from "next/headers";
+
+import { getUser, SESSION_COOKIE } from "@/lib/auth";
+import { forwardStudentC02Request } from "@/lib/studentProxy";
+
+export async function PUT(request: Request): Promise<Response> {
+  const [cookieStore, user] = await Promise.all([cookies(), getUser()]);
+  const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
+  const rawBody = await request.text();
+  return forwardStudentC02Request("PUT", "/proficiency", { token, userId: user?.id }, rawBody);
+}

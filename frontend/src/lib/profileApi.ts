@@ -52,15 +52,44 @@ export interface SkillMention {
   evidence_type: EvidenceType;
 }
 
+export type ProficiencyLevel = "BEGINNER" | "INTERMEDIATE" | "ADVANCED";
+export type ProficiencySource = "SELF_REPORTED" | "NOT_ASSESSED";
+
 export interface ProfileSkill {
   skill_id: string;
   name: string;
   confidence: number;
   confidence_level: ConfidenceLevel;
+  proficiency_level?: string | null;
+  proficiency_source?: string | null;
   evidence: EvidenceContribution[];
   documents: string[];
   source_types: SourceType[];
   mentions: SkillMention[];
+}
+
+export interface SkillProficiencyUpdateItem {
+  skill_id: string;
+  proficiency_level?: ProficiencyLevel | null;
+  proficiency_source: ProficiencySource;
+}
+
+export interface SkillProficiencyOut {
+  skill_id: string;
+  skill_name?: string | null;
+  proficiency_level?: string | null;
+  proficiency_score?: number | null;
+  proficiency_source?: string | null;
+}
+
+export interface ProficiencyUpdateResponse {
+  user_id: string;
+  profile_id: string;
+  profile_version: string;
+  previous_profile_version?: string | null;
+  version_created: boolean;
+  updated_count: number;
+  skills: SkillProficiencyOut[];
 }
 
 export interface UnlinkedSpan {
@@ -246,5 +275,36 @@ export const profileApi = {
       throw new Error("Can't reach the skill profile service. Is it running?");
     }
     if (!response.ok) throw new Error(await errorMessage(response));
+  },
+
+  /** Fetch the authenticated student's saved profile through the session-authenticated Next.js proxy. */
+  async getAuthenticatedSavedProfile(): Promise<SkillProfile | null> {
+    let response: Response;
+    try {
+      response = await fetch("/api/profile/saved", { cache: "no-store" });
+    } catch {
+      throw new Error("Can't reach the skill profile service. Is it running?");
+    }
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await errorMessage(response));
+    return response.json();
+  },
+
+  /** Persist self-reported or NOT_ASSESSED skill proficiencies as a new C02 structured profile version. */
+  async saveProficiency(
+    skills: SkillProficiencyUpdateItem[],
+  ): Promise<ProficiencyUpdateResponse> {
+    let response: Response;
+    try {
+      response = await fetch("/api/profile/proficiency", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ skills }),
+      });
+    } catch {
+      throw new Error("Can't reach the skill profile service. Is it running?");
+    }
+    if (!response.ok) throw new Error(await errorMessage(response));
+    return response.json();
   },
 };

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   BarChart3,
   Briefcase,
+  Building2,
   ChevronDown,
   Lightbulb,
   Loader2,
@@ -16,11 +17,21 @@ import {
 import { CareerReadinessLoadingModal } from "./CareerReadinessLoadingModal";
 import { CareerReadinessResultModal } from "./CareerReadinessResultModal";
 import {
+  ProficiencyQuestionnaireModal,
+  extractSkillsNeedingProficiency,
+  type ProficiencyQuestionnaireSkill,
+} from "./ProficiencyQuestionnaireModal";
+import {
   fetchDetailedAnalysisResult,
   formatCareerLevel,
   type DetailedAnalysisResult,
   type TargetRoleOption,
 } from "./types";
+import {
+  profileApi,
+  type SkillProficiencyOut,
+  type SkillProficiencyUpdateItem,
+} from "@/lib/profileApi";
 import {
   ReadinessApiError,
   readinessApi,
@@ -40,19 +51,25 @@ interface SubmitFeedbackState {
   variant: "error" | "warning";
 }
 
-// Maps backend v1.2 industry profile snapshots into dropdown options
+// Maps backend v1.2 industry profile snapshots into ROLE/VACANCY selector options
 function mapProfilesToOptions(profiles: IndustryProfileItem[]): TargetRoleOption[] {
-  return profiles.map((p) => ({
-    id: p.industry_profile_id,
-    roleId: p.role_id || p.industry_profile_id,
-    label: `${p.role_name} — ${formatCareerLevel(p.career_level)}`,
-    roleName: p.role_name,
-    careerLevel: formatCareerLevel(p.career_level),
-    domainName: p.domain_name || p.domain || "Information Technology",
-  }));
+  return profiles.map((p) => {
+    const profileType: "ROLE" | "VACANCY" =
+      p.profile_type === "VACANCY" ? "VACANCY" : "ROLE";
+    const levelText = formatCareerLevel(p.career_level);
+    return {
+      id: p.industry_profile_id,
+      roleId: p.role_id || p.industry_profile_id,
+      profileType,
+      label: p.career_level ? `${p.role_name} — ${levelText}` : p.role_name,
+      roleName: p.role_name,
+      careerLevel: levelText,
+      domainName: p.domain_name || p.domain || "Information Technology",
+    };
+  });
 }
 
-// Target role selection and analysis trigger panel connected to the C03 Readiness Engine
+// Target role/vacancy selection, proficiency check, and analysis trigger panel
 export function StartAnalysisPanel({
   userId,
   studentName,
@@ -63,8 +80,21 @@ export function StartAnalysisPanel({
   const [rolesLoading, setRolesLoading] = useState(true);
   const [rolesError, setRolesError] = useState<string | null>(null);
 
+  const [targetTypeFilter, setTargetTypeFilter] = useState<"ROLE" | "VACANCY">("ROLE");
   const [selectedRoleId, setSelectedRoleId] = useState<string>("");
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+
+  const [isCheckingProficiency, setIsCheckingProficiency] = useState(false);
+  const [isQuestionnaireOpen, setIsQuestionnaireOpen] = useState(false);
+  const [questionnaireSkills, setQuestionnaireSkills] = useState<ProficiencyQuestionnaireSkill[]>([]);
+  const [questionnaireSubmitting, setQuestionnaireSubmitting] = useState(false);
+  const [questionnaireError, setQuestionnaireError] = useState<string | null>(null);
+
+  // Track proficiency updates persisted during this session so C03 receives the newest C02 version
+  const [latestProfileId, setLatestProfileId] = useState<string | undefined>(undefined);
+  const [persistedProficiencies, setPersistedProficiencies] = useState<
+    Record<string, Pick<SkillProficiencyOut, "proficiency_level" | "proficiency_source">>
+  >({});
 
   const [isLoadingModalOpen, setIsLoadingModalOpen] = useState(false);
   const [isApiDone, setIsApiDone] = useState(false);
@@ -72,7 +102,19 @@ export function StartAnalysisPanel({
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
   const [submitFeedback, setSubmitFeedback] = useState<SubmitFeedbackState | null>(null);
 
-  // Fetch real published industry profiles from the Readiness Engine on mount
+  const filteredTargets = useMemo(
+    () => roles.filter((r) => r.profileType === targetTypeFilter),
+    [roles, targetTypeFilter],
+  );
+  const roleCount = useMemo(
+    () => roles.filter((r) => r.profileType === "ROLE").length,
+    [roles],
+  );
+  const vacancyCount = useMemo(
+    () => roles.filter((r) => r.profileType === "VACANCY").length,
+    [roles],
+  );
+
   useEffect(() => {
     let ignore = false;
     readinessApi
@@ -81,8 +123,13 @@ export function StartAnalysisPanel({
         if (ignore) return;
         const options = mapProfilesToOptions(profiles);
         setRoles(options);
-        if (options.length > 0) {
-          setSelectedRoleId((prev) => (prev && options.some((o) => o.id === prev) ? prev : options[0].id));
+        const initialType: "ROLE" | "VACANCY" = options.some((o) => o.profileType === "ROLE")
+          ? "ROLE"
+          : "VACANCY";
+        setTargetTypeFilter(initialType);
+        const firstMatch = options.find((o) => o.profileType === initialType);
+        if (firstMatch) {
+          setSelectedRoleId(firstMatch.id);
         }
         setRolesLoading(false);
       })
@@ -99,6 +146,13 @@ export function StartAnalysisPanel({
     };
   }, []);
 
+  const handleTargetTypeChange = (nextType: "ROLE" | "VACANCY") => {
+    setTargetTypeFilter(nextType);
+    setIsDropdownOpen(false);
+    const matching = roles.filter((r) => r.profileType === nextType);
+    setSelectedRoleId(matching[0]?.id ?? "");
+  };
+
   const reloadRoles = async () => {
     setRolesLoading(true);
     setRolesError(null);
@@ -106,9 +160,10 @@ export function StartAnalysisPanel({
       const profiles = await readinessApi.getIndustryProfiles({ status: "PUBLISHED" });
       const options = mapProfilesToOptions(profiles);
       setRoles(options);
-      if (options.length > 0) {
-        setSelectedRoleId((prev) => (prev && options.some((o) => o.id === prev) ? prev : options[0].id));
-      }
+      const matching = options.filter((o) => o.profileType === targetTypeFilter);
+      setSelectedRoleId((prev) =>
+        prev && matching.some((o) => o.id === prev) ? prev : matching[0]?.id ?? "",
+      );
     } catch (err) {
       setRolesError(
         err instanceof Error ? err.message : "Failed to load target industry profiles.",
@@ -118,11 +173,10 @@ export function StartAnalysisPanel({
     }
   };
 
-  const selectedRole = roles.find((r) => r.id === selectedRoleId);
+  const selectedRole = filteredTargets.find((r) => r.id === selectedRoleId);
 
-  // Trigger real analysis pipeline using authenticated user ID and selected profile
-  const handleStartAnalysis = async () => {
-    if (isLoadingModalOpen || !selectedRoleId) {
+  const launchAnalysis = async (profileIdOverride?: string) => {
+    if (!selectedRoleId) {
       return;
     }
 
@@ -132,9 +186,10 @@ export function StartAnalysisPanel({
     setIsLoadingModalOpen(true);
 
     try {
-      const response = await readinessApi.createAnalysis({
+      const response = await readinessApi.createStudentAnalysis({
         user_id: userId,
         industry_profile_id: selectedRoleId,
+        ...(profileIdOverride ? { user_skill_profile_id: profileIdOverride } : {}),
       });
 
       const analysisId = response.analysisId;
@@ -142,8 +197,9 @@ export function StartAnalysisPanel({
         throw new Error("Readiness engine did not return a valid analysis ID.");
       }
 
-      // Fetch full details and deterministic explanation report
-      const fullResult = await fetchDetailedAnalysisResult(analysisId);
+      const fullResult = await fetchDetailedAnalysisResult(analysisId, {
+        useStudentProxy: true,
+      });
       setAnalysisResult(fullResult);
       setIsApiDone(true);
     } catch (err) {
@@ -158,7 +214,7 @@ export function StartAnalysisPanel({
             title: "Role Requirements Unassessable",
             message:
               err.message ||
-              "No assessable industry requirements were found for this role, so a readiness percentage could not be calculated.",
+              "No assessable industry requirements were found for this target, so a readiness percentage could not be calculated.",
           });
           return;
         }
@@ -189,7 +245,79 @@ export function StartAnalysisPanel({
     }
   };
 
-  // Transition from animated loader into detailed results modal upon completion
+  // Pre-flight check: compare target requirements against saved C02 skills before launching C03
+  const handleStartAnalysis = async () => {
+    if (isLoadingModalOpen || isCheckingProficiency || !selectedRoleId) {
+      return;
+    }
+
+    setSubmitFeedback(null);
+    setQuestionnaireError(null);
+    setIsCheckingProficiency(true);
+
+    try {
+      const [savedProfile, targetDetail] = await Promise.all([
+        profileApi.getAuthenticatedSavedProfile(),
+        readinessApi.getIndustryProfile(selectedRoleId),
+      ]);
+
+      const needingInput = extractSkillsNeedingProficiency(
+        targetDetail.requirements || [],
+        savedProfile?.skills || [],
+        persistedProficiencies,
+      );
+
+      if (needingInput.length > 0) {
+        setQuestionnaireSkills(needingInput);
+        setIsQuestionnaireOpen(true);
+        return;
+      }
+
+      await launchAnalysis(latestProfileId);
+    } catch (err) {
+      setSubmitFeedback({
+        variant: "error",
+        title: "Unable to Prepare Analysis",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not load your saved skill profile or target requirements.",
+      });
+    } finally {
+      setIsCheckingProficiency(false);
+    }
+  };
+
+  const handlePersistProficiencyAndRun = async (items: SkillProficiencyUpdateItem[]) => {
+    setQuestionnaireSubmitting(true);
+    setQuestionnaireError(null);
+    try {
+      const updated = await profileApi.saveProficiency(items);
+      const nextOverrides: Record<
+        string,
+        Pick<SkillProficiencyOut, "proficiency_level" | "proficiency_source">
+      > = { ...persistedProficiencies };
+      for (const skill of updated.skills) {
+        nextOverrides[skill.skill_id] = {
+          proficiency_level: skill.proficiency_level,
+          proficiency_source: skill.proficiency_source,
+        };
+      }
+      setPersistedProficiencies(nextOverrides);
+      setLatestProfileId(updated.profile_id);
+      setIsQuestionnaireOpen(false);
+      await launchAnalysis(updated.profile_id);
+    } catch (err) {
+      setQuestionnaireError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save your proficiency responses to your profile.",
+      );
+    } finally {
+      setQuestionnaireSubmitting(false);
+    }
+  };
+
   const handleLoadingComplete = () => {
     setIsLoadingModalOpen(false);
     if (analysisResult) {
@@ -201,12 +329,46 @@ export function StartAnalysisPanel({
   return (
     <div className="bg-white border-2 border-ink rounded-2xl p-5 sm:p-6 shadow-[4px_4px_0px_#000]">
       {/* Header */}
-      <div className="flex items-center gap-2 mb-4">
-        <BarChart3 className="size-5 text-ink" />
-        <h2 className="font-extrabold text-lg sm:text-xl text-ink">Start New Analysis</h2>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <BarChart3 className="size-5 text-ink" />
+          <h2 className="font-extrabold text-lg sm:text-xl text-ink">Start New Analysis</h2>
+        </div>
+
+        {/* ROLE vs VACANCY Target Type Selector */}
+        <div
+          role="group"
+          aria-label="Analysis target type"
+          className="inline-flex rounded-xl border-2 border-ink bg-cream p-0.5 shadow-[2px_2px_0px_#000]"
+        >
+          <button
+            type="button"
+            onClick={() => handleTargetTypeChange("ROLE")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              targetTypeFilter === "ROLE"
+                ? "bg-lime text-ink border border-ink"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <Briefcase className="size-3.5" />
+            <span>Career Role ({roleCount})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTargetTypeChange("VACANCY")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              targetTypeFilter === "VACANCY"
+                ? "bg-sun text-ink border border-ink"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <Building2 className="size-3.5" />
+            <span>Job Ad ({vacancyCount})</span>
+          </button>
+        </div>
       </div>
 
-      {/* Submission feedback banner for unassessable roles or request errors */}
+      {/* Submission feedback banner */}
       {submitFeedback && (
         <div
           className={`mb-4 rounded-xl p-3.5 flex items-start gap-3 border-2 ${
@@ -227,9 +389,8 @@ export function StartAnalysisPanel({
         </div>
       )}
 
-      {/* Form Controls: Domain & Target Role */}
+      {/* Form Controls: Domain & Target Role/Vacancy */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Fixed domain for IT scope */}
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-ink mb-1.5">
             Domain
@@ -245,17 +406,16 @@ export function StartAnalysisPanel({
           </div>
         </div>
 
-        {/* Target role dropdown selector */}
         <div className="relative">
           <label className="block text-xs font-bold uppercase tracking-wider text-ink mb-1.5">
-            Target Role
+            {targetTypeFilter === "VACANCY" ? "Target Job Advertisement" : "Target Career Role"}
           </label>
 
           {rolesLoading ? (
             <div className="w-full bg-white border-2 border-ink rounded-xl px-4 py-3 flex items-center justify-between shadow-[2px_2px_0px_#000]">
               <div className="flex items-center gap-2.5 text-muted text-sm font-semibold">
                 <Loader2 className="size-4 animate-spin text-ink" />
-                <span>Loading available roles...</span>
+                <span>Loading available targets...</span>
               </div>
             </div>
           ) : rolesError ? (
@@ -270,9 +430,10 @@ export function StartAnalysisPanel({
                 Retry
               </button>
             </div>
-          ) : roles.length === 0 ? (
+          ) : filteredTargets.length === 0 ? (
             <div className="w-full bg-gray-50 border-2 border-ink/40 rounded-xl px-4 py-3 text-xs font-semibold text-muted">
-              No target roles available.
+              No published{" "}
+              {targetTypeFilter === "VACANCY" ? "job advertisements" : "career roles"} available.
             </div>
           ) : (
             <>
@@ -284,9 +445,13 @@ export function StartAnalysisPanel({
                 className="w-full bg-white border-2 border-ink rounded-xl px-4 py-3 flex items-center justify-between gap-2 shadow-[2px_2px_0px_#000] hover:bg-cream transition-colors text-left cursor-pointer"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <Briefcase className="size-5 text-ink shrink-0" />
+                  {targetTypeFilter === "VACANCY" ? (
+                    <Building2 className="size-5 text-ink shrink-0" />
+                  ) : (
+                    <Briefcase className="size-5 text-ink shrink-0" />
+                  )}
                   <span className="text-sm font-bold text-ink truncate">
-                    {selectedRole ? selectedRole.label : "Select target role"}
+                    {selectedRole ? selectedRole.label : "Select target"}
                   </span>
                 </div>
                 <ChevronDown
@@ -296,13 +461,12 @@ export function StartAnalysisPanel({
                 />
               </button>
 
-              {/* Dropdown Options */}
               {isDropdownOpen && (
                 <ul
                   role="listbox"
                   className="absolute left-0 right-0 mt-1.5 bg-white border-2 border-ink rounded-xl shadow-[4px_4px_0px_#000] py-1 z-30 max-h-60 overflow-y-auto"
                 >
-                  {roles.map((role) => (
+                  {filteredTargets.map((role) => (
                     <li
                       key={role.id}
                       role="option"
@@ -311,14 +475,23 @@ export function StartAnalysisPanel({
                         setSelectedRoleId(role.id);
                         setIsDropdownOpen(false);
                       }}
-                      className={`px-4 py-2.5 text-sm font-semibold cursor-pointer transition-colors flex items-center gap-2.5 ${
+                      className={`px-4 py-2.5 text-sm font-semibold cursor-pointer transition-colors flex items-center justify-between gap-2.5 ${
                         role.id === selectedRoleId
                           ? "bg-lime text-ink font-bold"
                           : "hover:bg-sand text-ink"
                       }`}
                     >
-                      <Briefcase className="size-4 shrink-0" />
-                      <span>{role.label}</span>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {role.profileType === "VACANCY" ? (
+                          <Building2 className="size-4 shrink-0" />
+                        ) : (
+                          <Briefcase className="size-4 shrink-0" />
+                        )}
+                        <span className="truncate">{role.label}</span>
+                      </div>
+                      <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded border border-ink/40 bg-white shrink-0">
+                        {role.profileType}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -331,16 +504,36 @@ export function StartAnalysisPanel({
       {/* Full-width Analyze Readiness Button */}
       <button
         type="button"
-        disabled={isLoadingModalOpen || rolesLoading || roles.length === 0}
+        disabled={
+          isLoadingModalOpen ||
+          isCheckingProficiency ||
+          rolesLoading ||
+          filteredTargets.length === 0 ||
+          !selectedRoleId
+        }
         onClick={handleStartAnalysis}
         className={`mt-4 w-full bg-sun hover:bg-butter border-2 border-ink shadow-[3px_3px_0px_#000] rounded-xl py-3.5 px-6 font-black text-base sm:text-lg text-ink flex items-center justify-center gap-2.5 transition-all ${
-          isLoadingModalOpen || rolesLoading || roles.length === 0
+          isLoadingModalOpen ||
+          isCheckingProficiency ||
+          rolesLoading ||
+          filteredTargets.length === 0 ||
+          !selectedRoleId
             ? "opacity-60 cursor-not-allowed"
             : "cursor-pointer hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-[2px_2px_0px_#000] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
         }`}
       >
-        <Zap className={`size-5 fill-ink text-ink ${isLoadingModalOpen ? "animate-pulse" : ""}`} />
-        <span>{isLoadingModalOpen ? "Analyzing Readiness..." : "Analyze Readiness"}</span>
+        <Zap
+          className={`size-5 fill-ink text-ink ${
+            isLoadingModalOpen || isCheckingProficiency ? "animate-pulse" : ""
+          }`}
+        />
+        <span>
+          {isCheckingProficiency
+            ? "Checking Skill Proficiency..."
+            : isLoadingModalOpen
+              ? "Analyzing Readiness..."
+              : "Analyze Readiness"}
+        </span>
       </button>
 
       {/* Instructions Panel */}
@@ -349,12 +542,9 @@ export function StartAnalysisPanel({
           <span className="size-8 rounded-full bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0">
             <Lightbulb className="size-4 text-ink fill-sun" />
           </span>
-          <h3 className="font-extrabold text-base sm:text-lg text-ink">
-            What happens next?
-          </h3>
+          <h3 className="font-extrabold text-base sm:text-lg text-ink">What happens next?</h3>
         </div>
 
-        {/* 3 Step List */}
         <div className="flex flex-col gap-3.5 w-full">
           <div className="flex items-start gap-3">
             <span className="size-7 rounded-full bg-[#edddfc] border-2 border-ink font-black text-xs flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0 mt-0.5">
@@ -362,10 +552,10 @@ export function StartAnalysisPanel({
             </span>
             <div>
               <p className="font-bold text-xs sm:text-sm text-ink leading-tight">
-                We compare your saved skill profile
+                We check your saved skill profile &amp; self-reported proficiency
               </p>
               <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
-                Your demonstrated skills and proficiency are compared with the selected industry role.
+                If any relevant skills lack proficiency input, you can optionally rate or skip them first.
               </p>
             </div>
           </div>
@@ -376,10 +566,10 @@ export function StartAnalysisPanel({
             </span>
             <div>
               <p className="font-bold text-xs sm:text-sm text-ink leading-tight">
-                We evaluate skill matches
+                We evaluate exact and verified skill matches
               </p>
               <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
-                Both exact matches and verified relationship-based skill matches are considered.
+                Your updated profile version is matched against the selected career role or job ad.
               </p>
             </div>
           </div>
@@ -393,14 +583,31 @@ export function StartAnalysisPanel({
                 We identify your readiness and gaps
               </p>
               <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
-                You&apos;ll receive a readiness score, skill gaps, and ranked learning priorities for improvement.
+                You&apos;ll receive a deterministic readiness score, skill gaps, and ranked learning priorities.
               </p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Career Readiness Loading Modal with animated progression */}
+      {/* Proficiency Questionnaire Modal */}
+      <ProficiencyQuestionnaireModal
+        isOpen={isQuestionnaireOpen}
+        targetLabel={selectedRole?.label ?? "Selected Target"}
+        targetType={selectedRole?.profileType ?? targetTypeFilter}
+        skills={questionnaireSkills}
+        submitting={questionnaireSubmitting}
+        errorMessage={questionnaireError}
+        onClose={() => {
+          if (!questionnaireSubmitting) {
+            setIsQuestionnaireOpen(false);
+          }
+        }}
+        onSubmit={handlePersistProficiencyAndRun}
+        onSkipAll={handlePersistProficiencyAndRun}
+      />
+
+      {/* Career Readiness Loading Modal */}
       <CareerReadinessLoadingModal
         isOpen={isLoadingModalOpen}
         isCompleted={isApiDone}

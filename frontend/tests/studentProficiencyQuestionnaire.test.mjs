@@ -1,0 +1,433 @@
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FRONTEND_DIR = path.resolve(__dirname, "..");
+const SRC_DIR = path.join(FRONTEND_DIR, "src");
+
+const require = createRequire(import.meta.url);
+const ts = require(path.join(FRONTEND_DIR, "node_modules", "typescript"));
+const React = require(path.join(FRONTEND_DIR, "node_modules", "react"));
+const ReactDOMServer = require(path.join(FRONTEND_DIR, "node_modules", "react-dom/server"));
+
+let tmpBuildDir;
+let mods = {};
+const originalFetch = globalThis.fetch;
+
+function compileModules() {
+  tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillaro-stage33-test-"));
+  fs.writeFileSync(path.join(tmpBuildDir, "package.json"), JSON.stringify({ type: "commonjs" }));
+
+  const srcNodeModules = path.join(FRONTEND_DIR, "node_modules");
+  for (const [pkg, target] of [
+    ["react", path.join(srcNodeModules, "react")],
+    ["react/jsx-runtime", path.join(srcNodeModules, "react", "jsx-runtime.js")],
+    ["react-dom", path.join(srcNodeModules, "react-dom")],
+    ["react-dom/server", path.join(srcNodeModules, "react-dom", "server.node.js")],
+    ["lucide-react", path.join(srcNodeModules, "lucide-react")],
+  ]) {
+    const outFile = path.join(tmpBuildDir, "node_modules", `${pkg}.js`);
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, `module.exports = require(${JSON.stringify(target)});`);
+  }
+
+  // Stub next/server, next/headers, and @/lib/auth for route handler tests
+  const nextDir = path.join(tmpBuildDir, "node_modules", "next");
+  fs.mkdirSync(nextDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(nextDir, "server.js"),
+    `module.exports = {
+       NextRequest: Request,
+       NextResponse: Response,
+     };`,
+  );
+  fs.writeFileSync(
+    path.join(nextDir, "headers.js"),
+    `module.exports = {
+       cookies: async () => ({
+         get: (name) => (name === "session" && globalThis.__TEST_SESSION_TOKEN__ ? { value: globalThis.__TEST_SESSION_TOKEN__ } : undefined),
+       }),
+     };`,
+  );
+
+  const authOut = path.join(tmpBuildDir, "lib", "auth.js");
+  fs.mkdirSync(path.dirname(authOut), { recursive: true });
+  fs.writeFileSync(
+    authOut,
+    `module.exports = {
+       SESSION_COOKIE: "session",
+       getSessionToken: async () => globalThis.__TEST_SESSION_TOKEN__ || null,
+       getSession: async () => globalThis.__TEST_SESSION_PAYLOAD__ || null,
+       getUser: async () => globalThis.__TEST_SESSION_USER__ || null,
+     };`,
+  );
+
+  const filesToCompile = [
+    "lib/readinessApi.ts",
+    "lib/reportGenerator.ts",
+    "lib/profileApi.ts",
+    "lib/studentProxy.ts",
+    "app/api/readiness/student/analyses/route.ts",
+    "components/skill-analysis/types.ts",
+    "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
+    "components/skill-analysis/ProgressAndMatches.tsx",
+    "components/skill-analysis/CareerReadinessLoadingModal.tsx",
+    "components/skill-analysis/CareerReadinessResultModal.tsx",
+    "components/skill-analysis/StartAnalysisPanel.tsx",
+  ];
+
+  for (const relFile of filesToCompile) {
+    const absInput = path.join(SRC_DIR, relFile);
+    let sourceText = fs.readFileSync(absInput, "utf8");
+    sourceText = sourceText.replace(/from\s+["']@\/([^"']+)["']/g, (_, subPath) => {
+      const targetAbs = path.join(tmpBuildDir, subPath);
+      const fromDir = path.dirname(path.join(tmpBuildDir, relFile));
+      let rel = path.relative(fromDir, targetAbs).replace(/\\/g, "/");
+      if (!rel.startsWith(".")) rel = `./${rel}`;
+      return `from "${rel}"`;
+    });
+
+    const result = ts.transpileModule(sourceText, {
+      fileName: absInput,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        moduleResolution: ts.ModuleResolutionKind.Node10,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.ReactJSX,
+        esModuleInterop: true,
+      },
+    });
+    const outRel = relFile.replace(/\.tsx?$/, ".js");
+    const absOut = path.join(tmpBuildDir, outRel);
+    fs.mkdirSync(path.dirname(absOut), { recursive: true });
+    fs.writeFileSync(absOut, result.outputText, "utf8");
+  }
+
+  const cjsRequire = createRequire(pathToFileURL(path.join(tmpBuildDir, "index.js")).href);
+  mods = {
+    readinessApi: cjsRequire("./lib/readinessApi.js"),
+    profileApi: cjsRequire("./lib/profileApi.js"),
+    studentProxy: cjsRequire("./lib/studentProxy.js"),
+    studentAnalysesRoute: cjsRequire("./app/api/readiness/student/analyses/route.js"),
+    questionnaire: cjsRequire("./components/skill-analysis/ProficiencyQuestionnaireModal.js"),
+    progressAndMatches: cjsRequire("./components/skill-analysis/ProgressAndMatches.js"),
+    startPanel: cjsRequire("./components/skill-analysis/StartAnalysisPanel.js"),
+  };
+}
+
+before(() => {
+  compileModules();
+});
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  delete globalThis.__TEST_SESSION_TOKEN__;
+  delete globalThis.__TEST_SESSION_PAYLOAD__;
+  delete globalThis.__TEST_SESSION_USER__;
+  if (tmpBuildDir && fs.existsSync(tmpBuildDir)) {
+    fs.rmSync(tmpBuildDir, { recursive: true, force: true });
+  }
+});
+
+test("1. extractSkillsNeedingProficiency isolates missing/NOT_ASSESSED student skills without treating confidence as proficiency", () => {
+  const { extractSkillsNeedingProficiency } = mods.questionnaire;
+  const requirements = [
+    { skill_id: "sk-python", standard_name: "Python" },
+    { skill_id: "sk-sql", standard_name: "SQL" },
+    { skill_id: "sk-docker", standard_name: "Docker" },
+    { skill_id: "sk-k8s", standard_name: "Kubernetes" },
+    { skill_id: "sk-python", standard_name: "Python" }, // duplicate req
+    { skill_id: null, standard_name: "Unmapped Skill" },
+  ];
+  const studentSkills = [
+    // High confidence, but NO proficiency -> MUST be requested
+    { skill_id: "sk-python", name: "Python", proficiency_level: null, proficiency_source: null },
+    // Explicit NOT_ASSESSED -> MUST be requested
+    { skill_id: "sk-sql", name: "SQL", proficiency_level: null, proficiency_source: "NOT_ASSESSED" },
+    // Already assessed -> MUST NOT be requested
+    { skill_id: "sk-docker", name: "Docker", proficiency_level: "INTERMEDIATE", proficiency_source: "SELF_REPORTED" },
+    // sk-k8s is NOT in studentSkills -> MUST NOT fabricate a proficiency claim
+  ];
+
+  const needed = extractSkillsNeedingProficiency(requirements, studentSkills);
+  assert.deepEqual(
+    needed.map((s) => s.skillId),
+    ["sk-python", "sk-sql"],
+  );
+
+  // When persistedOverrides has Python saved, only SQL remains
+  const remaining = extractSkillsNeedingProficiency(requirements, studentSkills, {
+    "sk-python": { proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" },
+  });
+  assert.deepEqual(
+    remaining.map((s) => s.skillId),
+    ["sk-sql"],
+  );
+});
+
+test("2. buildProficiencyUpdatePayload maps ratings to SELF_REPORTED and skipped/unanswered to NOT_ASSESSED", () => {
+  const { buildProficiencyUpdatePayload } = mods.questionnaire;
+  const skills = [
+    { skillId: "sk-1" },
+    { skillId: "sk-2" },
+    { skillId: "sk-3" },
+    { skillId: "sk-4" },
+    { skillId: "sk-5" },
+  ];
+  const payload = buildProficiencyUpdatePayload(skills, {
+    "sk-1": "BEGINNER",
+    "sk-2": "INTERMEDIATE",
+    "sk-3": "ADVANCED",
+    "sk-4": "SKIP",
+    // sk-5 left unanswered -> partial submission treats unanswered as NOT_ASSESSED
+  });
+
+  assert.deepEqual(payload, [
+    { skill_id: "sk-1", proficiency_level: "BEGINNER", proficiency_source: "SELF_REPORTED" },
+    { skill_id: "sk-2", proficiency_level: "INTERMEDIATE", proficiency_source: "SELF_REPORTED" },
+    { skill_id: "sk-3", proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" },
+    { skill_id: "sk-4", proficiency_level: null, proficiency_source: "NOT_ASSESSED" },
+    { skill_id: "sk-5", proficiency_level: null, proficiency_source: "NOT_ASSESSED" },
+  ]);
+});
+
+test("3. studentProxy rejects missing session (401) and forwards Bearer token + pinned user_id", async () => {
+  const { forwardStudentC02Request } = mods.studentProxy;
+
+  const unauthRes = await forwardStudentC02Request("PUT", "/proficiency", {
+    token: null,
+    userId: "student-1",
+  });
+  assert.equal(unauthRes.status, 401);
+
+  const calls = [];
+  const okRes = await forwardStudentC02Request(
+    "PUT",
+    "/proficiency",
+    {
+      token: "jwt-abc",
+      userId: "student-1",
+      gatewayUrl: "http://gateway.test:8080",
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        return Response.json({ profile_id: "prof-v2", profile_version: "v2" }, { status: 200 });
+      },
+    },
+    JSON.stringify({ skills: [] }),
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://gateway.test:8080/api/v1/profile/users/student-1/proficiency");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer jwt-abc");
+});
+
+test("4. POST /api/readiness/student/analyses pins user_id to authenticated session and preserves user_skill_profile_id", async () => {
+  const { POST } = mods.studentAnalysesRoute;
+  globalThis.__TEST_SESSION_TOKEN__ = "jwt-student-9";
+  globalThis.__TEST_SESSION_PAYLOAD__ = { sub: "student-9", role: "STUDENT" };
+  globalThis.__TEST_SESSION_USER__ = { id: "student-9", role: "STUDENT" };
+
+  const forwarded = [];
+  globalThis.fetch = async (url, init) => {
+    forwarded.push({ url, init });
+    return Response.json({ analysis_id: "ana-99", status: "COMPLETED" }, { status: 201 });
+  };
+
+  const req = new Request("http://localhost/api/readiness/student/analyses", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      user_id: "spoofed-other-user",
+      industry_profile_id: "ind-1",
+      user_skill_profile_id: "prof-v2",
+    }),
+  });
+
+  const res = await POST(req);
+  assert.equal(res.status, 201);
+  assert.equal(forwarded.length, 1);
+  const sentBody = JSON.parse(forwarded[0].init.body);
+  assert.equal(sentBody.user_id, "student-9");
+  assert.equal(sentBody.industry_profile_id, "ind-1");
+  assert.equal(sentBody.user_skill_profile_id, "prof-v2");
+  assert.equal(forwarded[0].init.headers.Authorization, "Bearer jwt-student-9");
+});
+
+test("5. profileApi.saveProficiency & readinessApi student proxy calls handle success and validation errors", async () => {
+  const { profileApi } = mods.profileApi;
+  const { readinessApi, fetchDetailedAnalysisResult } = mods.readinessApi;
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url === "/api/profile/proficiency") {
+      return Response.json(
+        {
+          user_id: "student-1",
+          profile_id: "prof-v3",
+          profile_version: "v3",
+          previous_profile_version: "v2",
+          version_created: true,
+          updated_count: 1,
+          skills: [
+            {
+              skill_id: "sk-python",
+              skill_name: "Python",
+              proficiency_level: "ADVANCED",
+              proficiency_score: 0.9,
+              proficiency_source: "SELF_REPORTED",
+            },
+          ],
+        },
+        { status: 200 },
+      );
+    }
+    if (url === "/api/readiness/student/analyses" && init?.method === "POST") {
+      return Response.json(
+        {
+          analysisId: "ana-new",
+          userId: "student-1",
+          industryProfileId: "vac-1",
+          userSkillProfileId: "prof-v3",
+          status: "COMPLETED",
+          readinessScore: 0.82,
+          readinessBand: "HIGH",
+        },
+        { status: 201 },
+      );
+    }
+    if (url === "/api/readiness/student/analyses/ana-new") {
+      return Response.json({
+        analysis_id: "ana-new",
+        user_id: "student-1",
+        industry_profile_id: "vac-1",
+        status: "COMPLETED",
+        readiness_percentage: 82,
+        readiness_band: "HIGH",
+        created_at: "2026-12-13T10:00:00Z",
+        matched_skills: [],
+        gap_skills: [],
+        unassessed_skills: [],
+      });
+    }
+    if (url === "/api/readiness/student/analyses/ana-new/report") {
+      return Response.json({ readinessSummary: { readinessScore: 82 } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const saved = await profileApi.saveProficiency([
+    { skill_id: "sk-python", proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" },
+  ]);
+  assert.equal(saved.profile_id, "prof-v3");
+  assert.equal(saved.profile_version, "v3");
+
+  const created = await readinessApi.createStudentAnalysis({
+    industry_profile_id: "vac-1",
+    user_skill_profile_id: saved.profile_id,
+  });
+  assert.equal(created.analysisId, "ana-new");
+
+  const detail = await fetchDetailedAnalysisResult("ana-new", { useStudentProxy: true });
+  assert.equal(detail.analysisId, "ana-new");
+  assert.equal(detail.readinessScore, 82);
+
+  // Validation error test
+  globalThis.fetch = async () =>
+    Response.json({ detail: "Invalid proficiency payload." }, { status: 422 });
+  await assert.rejects(
+    () =>
+      profileApi.saveProficiency([
+        { skill_id: "sk-unknown", proficiency_level: "BEGINNER", proficiency_source: "SELF_REPORTED" },
+      ]),
+    /Invalid proficiency payload/,
+  );
+});
+
+test("6. ProficiencyQuestionnaireModal renders VACANCY/ROLE badge, options, disclaimer, and error state", () => {
+  const { ProficiencyQuestionnaireModal } = mods.questionnaire;
+  const html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ProficiencyQuestionnaireModal, {
+      isOpen: true,
+      targetLabel: "Backend Engineer — Acme Corp",
+      targetType: "VACANCY",
+      skills: [
+        {
+          skillId: "sk-python",
+          skillName: "Python",
+          existingProficiencyLevel: null,
+          existingProficiencySource: "NOT_ASSESSED",
+        },
+      ],
+      submitting: false,
+      errorMessage: "Profile version conflict detected.",
+      onClose: () => {},
+      onSubmit: () => {},
+      onSkipAll: () => {},
+    }),
+  );
+
+  assert.match(html, /Self-Reported Proficiency Check/);
+  assert.match(html, /Job Ad/);
+  assert.match(html, /Python/);
+  assert.match(html, /Beginner/);
+  assert.match(html, /Intermediate/);
+  assert.match(html, /Advanced/);
+  assert.match(html, /Not Sure \/ Skip/);
+  assert.match(html, /self-reported/);
+  assert.match(html, /Profile version conflict detected/);
+});
+
+test("7. ProgressAndMatches removes fake bars and shows honest empty state or real completed history", () => {
+  const { ProgressAndMatches } = mods.progressAndMatches;
+
+  const emptyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ProgressAndMatches, {
+      items: [],
+      loading: false,
+    }),
+  );
+  assert.match(emptyHtml, /No completed analyses yet/);
+  assert.match(emptyHtml, /No evaluated targets yet/);
+  assert.doesNotMatch(emptyHtml, /COMING SOON/);
+
+  const populatedHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ProgressAndMatches, {
+      items: [
+        {
+          analysis_id: "ana-1",
+          user_id: "u-1",
+          industry_profile_id: "ind-1",
+          role_name: "Cloud Engineer",
+          career_level: "JUNIOR",
+          status: "COMPLETED",
+          readiness_percentage: 74,
+          readiness_band: "MODERATE",
+          created_at: "2026-12-10T10:00:00Z",
+        },
+      ],
+      loading: false,
+    }),
+  );
+  assert.match(populatedHtml, /Cloud Engineer/);
+  assert.match(populatedHtml, /74%/);
+});
+
+test("8. StartAnalysisPanel renders explicit ROLE and VACANCY target-type selector", () => {
+  const { StartAnalysisPanel } = mods.startPanel;
+  const html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(StartAnalysisPanel, {
+      userId: "student-1",
+      studentName: "Ayesha",
+    }),
+  );
+  assert.match(html, /Career Role \(0\)/);
+  assert.match(html, /Job Ad \(0\)/);
+  assert.match(html, /Analyze Readiness/);
+});
