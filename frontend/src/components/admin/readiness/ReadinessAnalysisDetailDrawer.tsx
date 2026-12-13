@@ -14,16 +14,19 @@ import {
   X,
 } from "lucide-react";
 
+import Link from "next/link";
 import {
   formatAnalysisReference,
   type AnalysisDetailResponse,
   type AnalysisHistoryItem,
   type AnalysisReportResponse,
+  type CandidateDiscoveryRun,
   type ScoringConfigSnapshotItem,
 } from "@/lib/readinessApi";
 import {
   fetchAdminAnalysisById,
   fetchAdminAnalysisReport,
+  fetchAdminCandidateDiscoveryRuns,
   fetchAdminReadinessConfigSnapshot,
   formatReadinessAdminError,
 } from "@/lib/readinessAdminApi";
@@ -102,6 +105,7 @@ export function ReadinessAnalysisDetailDrawer({
 }: ReadinessAnalysisDetailDrawerProps) {
   const [detail, setDetail] = useState<AnalysisDetailResponse | null>(null);
   const [report, setReport] = useState<AnalysisReportResponse | null>(null);
+  const [discoveryRuns, setDiscoveryRuns] = useState<CandidateDiscoveryRun[]>([]);
   const [configSnapshot, setConfigSnapshot] = useState<ScoringConfigSnapshotItem | null>(null);
   const [snapshotLookupState, setSnapshotLookupState] = useState<
     "IDLE" | "FOUND" | "UNAVAILABLE" | "ERROR"
@@ -119,6 +123,7 @@ export function ReadinessAnalysisDetailDrawer({
       if (!analysis) {
         setDetail(null);
         setReport(null);
+        setDiscoveryRuns([]);
         setConfigSnapshot(null);
         setSnapshotLookupState("IDLE");
         setDetailError(null);
@@ -129,6 +134,7 @@ export function ReadinessAnalysisDetailDrawer({
       setDetailError(null);
       setDetail(null);
       setReport(null);
+      setDiscoveryRuns([]);
       setConfigSnapshot(null);
       setSnapshotLookupState("IDLE");
 
@@ -136,6 +142,13 @@ export function ReadinessAnalysisDetailDrawer({
         const fetchedDetail = await fetchAdminAnalysisById(analysis.analysis_id);
         if (!active) return;
         setDetail(fetchedDetail);
+
+        try {
+          const runs = await fetchAdminCandidateDiscoveryRuns(analysis.analysis_id);
+          if (active) setDiscoveryRuns(runs);
+        } catch {
+          // Non-fatal: discovery telemetry is optional per analysis.
+        }
 
         const version =
           fetchedDetail.scoring_config_version || analysis.scoring_config_version;
@@ -664,6 +677,47 @@ export function ReadinessAnalysisDetailDrawer({
                 )}
               </section>
             </div>
+          )}
+
+          {/* Per-Analysis Candidate Discovery Telemetry */}
+          {discoveryRuns.length > 0 && (
+            <section className="space-y-2.5 rounded-xl border border-[#e4dfd5] bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#6b6979]">
+                  Candidate Discovery Telemetry
+                </h4>
+                <Link
+                  href={`/admin/candidates?source_reference=${encodeURIComponent(analysis.analysis_id)}`}
+                  className="text-[11px] font-semibold text-[#5b3df5] hover:underline"
+                >
+                  Review Proposals
+                </Link>
+              </div>
+              {discoveryRuns.map((run) => (
+                <div
+                  key={run.id}
+                  className="rounded-lg border border-[#efebe3] bg-[#faf8f5] p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusBadge status={run.status} dot />
+                    <span className="font-mono text-[11px] text-[#6b6979]">
+                      {run.embedding_model}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#4a4752] tabular-nums">
+                    Skills requested: <strong>{run.skills_requested_count ?? 0}</strong> · Missing:{" "}
+                    <strong>{run.skills_missing_embedding_count ?? 0}</strong> · Unready:{" "}
+                    <strong>{run.skills_unready_embedding_count ?? 0}</strong>
+                  </p>
+                  <p className="text-[11px] text-[#4a4752] tabular-nums">
+                    Pairs evaluated: <strong>{run.pairs_evaluated_count ?? 0}</strong> · Above
+                    threshold: <strong>{run.pairs_above_threshold_count ?? 0}</strong> · Submitted:{" "}
+                    <strong>{run.candidates_submitted_count}</strong> · Duplicates suppressed:{" "}
+                    <strong>{run.already_exists_count ?? 0}</strong>
+                  </p>
+                </div>
+              ))}
+            </section>
           )}
 
           {/* Distinct Explanation Report Section (Completed Analyses Only) */}

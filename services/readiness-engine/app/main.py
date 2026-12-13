@@ -4,6 +4,7 @@ from fastapi import APIRouter, FastAPI
 
 from app.api.routers import (
     analyses_router,
+    diagnostics_router,
     health_router,
     industry_profiles_router,
     settings_router,
@@ -36,12 +37,14 @@ def create_app() -> FastAPI:
     readiness_router.include_router(analyses_router)
     readiness_router.include_router(industry_profiles_router)
     readiness_router.include_router(settings_router)
+    readiness_router.include_router(diagnostics_router)
 
     app.include_router(readiness_router)
     app.include_router(health_router)
     app.include_router(analyses_router)
     app.include_router(industry_profiles_router)
     app.include_router(settings_router)
+    app.include_router(diagnostics_router)
 
     return app
 

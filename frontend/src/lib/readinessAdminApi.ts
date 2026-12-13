@@ -289,6 +289,107 @@ export async function fetchAdminCandidateDiscoveryRuns(
   );
 }
 
+export interface ExcludedEmbeddingSkillItem {
+  skill_id: string;
+  preferred_name: string;
+  skill_status: string;
+  sync_status: string | null;
+  exclusion_reason: string;
+  exclusion_detail: string;
+  embedding_model: string;
+  status_revision: string | null;
+  embedding_revision: string | null;
+  embedding_dimension: number | null;
+}
+
+export interface EmbeddingConsumptionDiagnostics {
+  embedding_model: string;
+  expected_dimension: number;
+  scope: "all" | "profiles" | string;
+  total_relevant_skills: number;
+  ready_compatible_count: number;
+  excluded_from_discovery_count: number;
+  missing_embedding_count: number;
+  pending_count: number;
+  stale_count: number;
+  failed_count: number;
+  inactive_or_retired_count: number;
+  revision_mismatch_count: number;
+  hash_mismatch_count: number;
+  dimension_mismatch_count: number;
+  excluded_skills: ExcludedEmbeddingSkillItem[];
+  excluded_total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DiscoveryDiagnosticsSummary {
+  total_runs: number;
+  completed_runs: number;
+  partial_runs: number;
+  failed_runs: number;
+  total_skills_requested: number;
+  total_missing_embeddings: number;
+  total_unready_embeddings: number;
+  total_pairs_evaluated: number;
+  total_pairs_above_threshold: number;
+  total_pairs_below_threshold: number;
+  total_candidates_submitted: number;
+  total_duplicates_suppressed: number;
+  total_failed_submissions: number;
+}
+
+export interface DiscoveryDiagnosticRunItem extends CandidateDiscoveryRun {
+  role_id?: string | null;
+  role_name?: string | null;
+  career_level?: string | null;
+  pairs_below_threshold_count?: number;
+}
+
+export interface DiscoveryDiagnosticsResponse {
+  summary: DiscoveryDiagnosticsSummary;
+  items: DiscoveryDiagnosticRunItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export async function fetchAdminEmbeddingConsumptionDiagnostics(params?: {
+  scope?: "all" | "profiles";
+  reason?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<EmbeddingConsumptionDiagnostics> {
+  const search = new URLSearchParams();
+  if (params?.scope) search.set("scope", params.scope);
+  if (params?.reason) search.set("reason", params.reason);
+  if (params?.limit !== undefined) search.set("limit", String(params.limit));
+  if (params?.offset !== undefined) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return fetchAdminReadinessJson<EmbeddingConsumptionDiagnostics>(
+    `/readiness/diagnostics/embeddings${qs ? `?${qs}` : ""}`,
+    "Failed to load C03 embedding consumption diagnostics",
+  );
+}
+
+export async function fetchAdminDiscoveryDiagnostics(params?: {
+  status?: string;
+  analysis_id?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<DiscoveryDiagnosticsResponse> {
+  const search = new URLSearchParams();
+  if (params?.status) search.set("status", params.status);
+  if (params?.analysis_id) search.set("analysis_id", params.analysis_id);
+  if (params?.limit !== undefined) search.set("limit", String(params.limit));
+  if (params?.offset !== undefined) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return fetchAdminReadinessJson<DiscoveryDiagnosticsResponse>(
+    `/readiness/diagnostics/discovery${qs ? `?${qs}` : ""}`,
+    "Failed to load C03 candidate discovery diagnostics",
+  );
+}
+
 export async function triggerAdminProfileSync(): Promise<IndustryProfileSyncSummary> {
   return readinessApi.syncIndustryProfiles();
 }

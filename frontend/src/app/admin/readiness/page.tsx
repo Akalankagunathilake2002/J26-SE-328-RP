@@ -5,8 +5,10 @@ import type {
   IndustryProfileSyncStatusResponse,
   ReadinessHealthResponse,
 } from "@/lib/readinessApi";
+import type { EmbeddingConsumptionDiagnostics } from "@/lib/readinessAdminApi";
 import {
   fetchServerCandidateDiscoveryRuns,
+  fetchServerEmbeddingConsumptionDiagnostics,
   fetchServerReadinessAnalyses,
   fetchServerReadinessHealth,
   fetchServerReadinessIndustryProfiles,
@@ -38,8 +40,10 @@ export default async function AdminReadinessOverviewPage() {
   let discoveryError: string | null = null;
   let syncStatus: IndustryProfileSyncStatusResponse | null = null;
   let syncStatusError: string | null = null;
+  let embeddingDiagnostics: EmbeddingConsumptionDiagnostics | null = null;
+  let embeddingDiagnosticsError: string | null = null;
 
-  const [healthRes, roleProfRes, vacancyProfRes, analysesRes, syncStatusRes] =
+  const [healthRes, roleProfRes, vacancyProfRes, analysesRes, syncStatusRes, embDiagRes] =
     await Promise.allSettled([
       fetchServerReadinessHealth(),
       fetchServerReadinessIndustryProfiles({
@@ -54,6 +58,7 @@ export default async function AdminReadinessOverviewPage() {
       }),
       fetchServerReadinessAnalyses({ limit: 5, offset: 0 }),
       fetchServerReadinessSyncStatus(),
+      fetchServerEmbeddingConsumptionDiagnostics({ scope: "all", limit: 5, offset: 0 }),
     ]);
 
   if (healthRes.status === "fulfilled") {
@@ -89,6 +94,15 @@ export default async function AdminReadinessOverviewPage() {
     syncStatusError = toErrorMessage(
       syncStatusRes.reason,
       "Last synchronisation status is currently unavailable.",
+    );
+  }
+
+  if (embDiagRes.status === "fulfilled") {
+    embeddingDiagnostics = embDiagRes.value;
+  } else {
+    embeddingDiagnosticsError = toErrorMessage(
+      embDiagRes.reason,
+      "C03 embedding consumption diagnostics are currently unavailable.",
     );
   }
 
@@ -132,6 +146,8 @@ export default async function AdminReadinessOverviewPage() {
       discoveryError={recentDiscoveryRuns.length > 0 ? null : discoveryError}
       syncStatus={syncStatus}
       syncStatusError={syncStatusError}
+      embeddingDiagnostics={embeddingDiagnostics}
+      embeddingDiagnosticsError={embeddingDiagnosticsError}
     />
   );
 }

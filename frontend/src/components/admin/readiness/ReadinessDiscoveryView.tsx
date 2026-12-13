@@ -22,16 +22,22 @@ import {
 import {
   fetchAdminAnalyses,
   fetchAdminCandidateDiscoveryRuns,
+  fetchAdminEmbeddingConsumptionDiagnostics,
   formatReadinessAdminError,
+  type DiscoveryDiagnosticsResponse,
+  type EmbeddingConsumptionDiagnostics,
+  type ExcludedEmbeddingSkillItem,
 } from "@/lib/readinessAdminApi";
 import {
   Button,
   DEFAULT_ADMIN_PAGE_SIZE,
   DataTable,
+  EmptyState,
   ErrorState,
   FilterBar,
   PageHeader,
   Pagination,
+  SectionHeader,
   SelectFilter,
   StatusBadge,
   buttonClasses,
@@ -48,7 +54,27 @@ export interface ReadinessDiscoveryViewProps {
   initialRuns?: DiscoveryRunWithContext[];
   recentAnalyses?: AnalysisHistoryItem[];
   initialError?: string | null;
+  initialDiagnostics?: DiscoveryDiagnosticsResponse | null;
+  initialEmbeddingDiagnostics?: EmbeddingConsumptionDiagnostics | null;
+  initialEmbeddingDiagnosticsError?: string | null;
 }
+
+const EXCLUSION_REASON_OPTIONS = [
+  { value: "", label: "All Exclusion Reasons" },
+  { value: "MISSING_EMBEDDING", label: "Missing Embedding" },
+  { value: "PENDING", label: "Pending in SSKS" },
+  { value: "STALE", label: "Stale in SSKS" },
+  { value: "FAILED", label: "Failed in SSKS" },
+  { value: "REVISION_MISMATCH", label: "Model Revision Mismatch" },
+  { value: "HASH_MISMATCH", label: "Text Hash Mismatch" },
+  { value: "DIMENSION_MISMATCH", label: "Dimension Mismatch" },
+  { value: "INACTIVE_OR_RETIRED", label: "Inactive / Retired" },
+];
+
+const EMBEDDING_SCOPE_OPTIONS = [
+  { value: "all", label: "All Canonical Skills" },
+  { value: "profiles", label: "Published Profile Skills" },
+];
 
 const RUN_STATUS_OPTIONS = [
   { value: "", label: "All Statuses" },
@@ -100,6 +126,9 @@ export function ReadinessDiscoveryView({
   initialRuns = [],
   recentAnalyses = [],
   initialError = null,
+  initialDiagnostics = null,
+  initialEmbeddingDiagnostics = null,
+  initialEmbeddingDiagnosticsError = null,
 }: ReadinessDiscoveryViewProps) {
   const [runs, setRuns] = useState<DiscoveryRunWithContext[]>(initialRuns);
   const [analyses, setAnalyses] = useState<AnalysisHistoryItem[]>(recentAnalyses);
@@ -109,6 +138,44 @@ export function ReadinessDiscoveryView({
   const [lookupValidationError, setLookupValidationError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
+
+  // C03 Embedding Consumption Diagnostics state
+  const [embDiag, setEmbDiag] = useState<EmbeddingConsumptionDiagnostics | null>(
+    initialEmbeddingDiagnostics,
+  );
+  const [embDiagError, setEmbDiagError] = useState<string | null>(
+    initialEmbeddingDiagnosticsError,
+  );
+  const [embScope, setEmbScope] = useState<"all" | "profiles">("all");
+  const [embReason, setEmbReason] = useState("");
+  const [embPage, setEmbPage] = useState(1);
+  const [embLoading, setEmbLoading] = useState(false);
+
+  const loadEmbeddingDiagnostics = useCallback(
+    async (nextScope: "all" | "profiles", nextReason: string, nextPage: number) => {
+      setEmbLoading(true);
+      setEmbDiagError(null);
+      try {
+        const res = await fetchAdminEmbeddingConsumptionDiagnostics({
+          scope: nextScope,
+          reason: nextReason || undefined,
+          limit: DEFAULT_ADMIN_PAGE_SIZE,
+          offset: (nextPage - 1) * DEFAULT_ADMIN_PAGE_SIZE,
+        });
+        setEmbDiag(res);
+      } catch (err) {
+        setEmbDiagError(
+          formatReadinessAdminError(
+            err,
+            "Unable to load C03 embedding consumption diagnostics.",
+          ).message,
+        );
+      } finally {
+        setEmbLoading(false);
+      }
+    },
+    [],
+  );
   const [errorInfo, setErrorInfo] = useState<{
     title: string;
     message: string;
@@ -505,6 +572,50 @@ export function ReadinessDiscoveryView({
         </div>
       </section>
 
+      {initialDiagnostics && (
+        <section
+          aria-label="Aggregated discovery telemetry"
+          className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6"
+        >
+          <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
+            <span className="block text-[11px] text-[#6b6979]">Pairs Evaluated</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+              {initialDiagnostics.summary.total_pairs_evaluated}
+            </span>
+          </div>
+          <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
+            <span className="block text-[11px] text-[#6b6979]">Above Threshold</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+              {initialDiagnostics.summary.total_pairs_above_threshold}
+            </span>
+          </div>
+          <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
+            <span className="block text-[11px] text-[#6b6979]">Filtered (&lt; Threshold)</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#5a5663] tabular-nums">
+              {initialDiagnostics.summary.total_pairs_below_threshold}
+            </span>
+          </div>
+          <div className="rounded-[14px] border border-[#e4dfd5] bg-white px-4 py-3">
+            <span className="block text-[11px] text-[#6b6979]">Duplicates Suppressed</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#141413] tabular-nums">
+              {initialDiagnostics.summary.total_duplicates_suppressed}
+            </span>
+          </div>
+          <div className="rounded-[14px] border border-[#f2dec0] bg-[#fffaf2] px-4 py-3">
+            <span className="block text-[11px] text-[#8a5710]">Missing Embeddings</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
+              {initialDiagnostics.summary.total_missing_embeddings}
+            </span>
+          </div>
+          <div className="rounded-[14px] border border-[#f2dec0] bg-[#fffaf2] px-4 py-3">
+            <span className="block text-[11px] text-[#8a5710]">Unready Embeddings</span>
+            <span className="mt-1 font-editorial text-xl font-semibold text-[#8a5710] tabular-nums">
+              {initialDiagnostics.summary.total_unready_embeddings}
+            </span>
+          </div>
+        </section>
+      )}
+
       {errorInfo && (
         <ErrorState
           variant="banner"
@@ -740,6 +851,17 @@ export function ReadinessDiscoveryView({
                     </dd>
                   </div>
                   <div>
+                    <dt className="font-medium text-[#6b6979]">Filtered (&lt; Threshold)</dt>
+                    <dd className="mt-0.5 font-semibold text-[#5a5663] tabular-nums">
+                      {selectedRun.pairs_below_threshold_count ??
+                        Math.max(
+                          0,
+                          (selectedRun.pairs_evaluated_count ?? 0) -
+                            (selectedRun.pairs_above_threshold_count ?? 0),
+                        )}
+                    </dd>
+                  </div>
+                  <div>
                     <dt className="font-medium text-[#6b6979]">Already Existed (409)</dt>
                     <dd className="mt-0.5 font-semibold text-[#141413] tabular-nums">
                       {selectedRun.already_exists_count ?? 0}
@@ -805,6 +927,188 @@ export function ReadinessDiscoveryView({
           </div>
         </div>
       )}
+
+      {/* C03 Embedding Consumption Health & Excluded Skills */}
+      <section className="space-y-4 rounded-[18px] border border-[#e4dfd5] bg-white p-5 shadow-[0_1px_3px_rgba(40,30,10,0.04)]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <SectionHeader
+            title="C03 Embedding Consumption & Excluded Skills"
+            description="Inspect which canonical skills C03 can consume for semantic candidate discovery and why incompatible or unready skills are excluded."
+          />
+          <Link
+            href="/admin/knowledge"
+            className={buttonClasses({ variant: "secondary", size: "sm" })}
+          >
+            <span>Manage Embeddings in SSKS</span>
+            <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+
+        {embDiagError ? (
+          <ErrorState
+            title="C03 embedding consumption diagnostics unavailable"
+            message={embDiagError}
+            onRetry={() => void loadEmbeddingDiagnostics(embScope, embReason, embPage)}
+          />
+        ) : embDiag === null ? (
+          <p className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-4 text-xs text-[#6b6979]">
+            Embedding consumption diagnostics were not loaded.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+              <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3">
+                <span className="block text-[11px] text-[#6b6979]">Relevant</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#141413] tabular-nums">
+                  {embDiag.total_relevant_skills}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#bfe8cb] bg-[#f4fbf7] p-3">
+                <span className="block text-[11px] text-[#14592f]">READY</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#14592f] tabular-nums">
+                  {embDiag.ready_compatible_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3">
+                <span className="block text-[11px] text-[#6b6979]">Missing</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#141413] tabular-nums">
+                  {embDiag.missing_embedding_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#f2dec0] bg-[#fffaf2] p-3">
+                <span className="block text-[11px] text-[#8a5710]">Pending</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#8a5710] tabular-nums">
+                  {embDiag.pending_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#f2dec0] bg-[#fffaf2] p-3">
+                <span className="block text-[11px] text-[#8a5710]">Stale</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#8a5710] tabular-nums">
+                  {embDiag.stale_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efc2c2] bg-[#fff8f8] p-3">
+                <span className="block text-[11px] text-[#842a2a]">Failed</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#842a2a] tabular-nums">
+                  {embDiag.failed_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efc2c2] bg-[#fff8f8] p-3">
+                <span className="block text-[11px] text-[#842a2a]">Rev / Hash</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#842a2a] tabular-nums">
+                  {embDiag.revision_mismatch_count + embDiag.hash_mismatch_count}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#efebe3] bg-[#faf8f5] p-3">
+                <span className="block text-[11px] text-[#6b6979]">Dim / Inactive</span>
+                <span className="mt-1 font-editorial text-lg font-semibold text-[#141413] tabular-nums">
+                  {embDiag.dimension_mismatch_count + embDiag.inactive_or_retired_count}
+                </span>
+              </div>
+            </div>
+
+            <FilterBar>
+              <SelectFilter
+                value={embScope}
+                onChange={(val) => {
+                  const nextScope = val === "profiles" ? "profiles" : "all";
+                  setEmbScope(nextScope);
+                  setEmbPage(1);
+                  void loadEmbeddingDiagnostics(nextScope, embReason, 1);
+                }}
+                options={EMBEDDING_SCOPE_OPTIONS}
+                ariaLabel="Filter embedding consumption scope"
+              />
+              <SelectFilter
+                value={embReason}
+                onChange={(val) => {
+                  setEmbReason(val);
+                  setEmbPage(1);
+                  void loadEmbeddingDiagnostics(embScope, val, 1);
+                }}
+                options={EXCLUSION_REASON_OPTIONS}
+                ariaLabel="Filter by exclusion reason"
+              />
+            </FilterBar>
+
+            {embDiag.excluded_skills.length === 0 ? (
+              <EmptyState
+                title="No excluded skills in this view"
+                description="All skills matching the selected scope and filter have READY, 384-dimensional, hash-compatible embeddings."
+              />
+            ) : (
+              <DataTable<ExcludedEmbeddingSkillItem>
+                columns={[
+                  {
+                    key: "skill",
+                    header: "Canonical Skill",
+                    widthClassName: "w-[220px]",
+                    render: (row) => (
+                      <div>
+                        <p className="font-semibold text-[#141413]">{row.preferred_name}</p>
+                        <p className="font-mono text-[11px] text-[#6b6979]">{row.skill_id}</p>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "reason",
+                    header: "Exclusion Reason",
+                    widthClassName: "w-[170px]",
+                    render: (row) => (
+                      <StatusBadge
+                        tone={
+                          row.exclusion_reason === "FAILED" ||
+                          row.exclusion_reason === "DIMENSION_MISMATCH"
+                            ? "danger"
+                            : "warning"
+                        }
+                        label={row.exclusion_reason}
+                        dot
+                      />
+                    ),
+                  },
+                  {
+                    key: "sync",
+                    header: "SSKS Status",
+                    widthClassName: "w-[120px]",
+                    render: (row) => (
+                      <span className="font-mono text-xs text-[#4a4752]">
+                        {row.sync_status ?? "MISSING"}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "detail",
+                    header: "Diagnostic Explanation",
+                    render: (row) => (
+                      <span className="text-xs text-[#4a4752]">{row.exclusion_detail}</span>
+                    ),
+                  },
+                ]}
+                rows={embDiag.excluded_skills}
+                getRowKey={(row) => row.skill_id}
+                isLoading={embLoading}
+              />
+            )}
+
+            {embDiag.excluded_total > DEFAULT_ADMIN_PAGE_SIZE && (
+              <Pagination
+                page={embPage}
+                pageSize={DEFAULT_ADMIN_PAGE_SIZE}
+                totalCount={embDiag.excluded_total}
+                itemCount={embDiag.excluded_skills.length}
+                hasNextPage={embPage * DEFAULT_ADMIN_PAGE_SIZE < embDiag.excluded_total}
+                isLoading={embLoading}
+                itemLabel="excluded skills"
+                onPageChange={(next) => {
+                  setEmbPage(next);
+                  void loadEmbeddingDiagnostics(embScope, embReason, next);
+                }}
+              />
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
