@@ -39,7 +39,7 @@ def invited(inv) -> tuple:
     text = (f"Hi {inv.candidate_name},\n\n{inv.company_name} has invited you to an interview for {inv.job_title}.\n\n"
             f"When: {when(inv.scheduled_at)}, about {inv.duration_minutes} minutes\n"
             f"Format: a Skillaro AI interview with Elena ({inv.experience_level} {inv.target_role}). "
-            f"{inv.company_name} sees your interview report.\n\nStart your interview (opens 15 minutes before): {link}\n"
+            f"It is recorded, {inv.company_name} may watch it live, and the results go to them.\n\nStart your interview (opens 15 minutes before): {link}\n"
             f"{meet_text}{note_text}\nGood luck!\n")
     meet_html = (f'<p>Live call on Google Meet, if the company joins: <a href="{escape(inv.meet_link)}" '
                  f'style="color:#5b3df5;font-weight:bold">{escape(inv.meet_link)}</a></p>') if inv.meet_link else ""
@@ -50,7 +50,7 @@ def invited(inv) -> tuple:
 <p><b>{escape(inv.company_name)}</b> has invited you to an interview for <b>{escape(inv.job_title)}</b>.</p>
 <p><b>When:</b> {escape(when(inv.scheduled_at))}, about {inv.duration_minutes} minutes<br>
 <b>Format:</b> a Skillaro AI interview with Elena ({escape(inv.experience_level)} {escape(inv.target_role)}).
-{escape(inv.company_name)} sees your interview report.</p>
+It is recorded, {escape(inv.company_name)} may watch it live, and the results go to them.</p>
 <p style="margin:22px 0">{_button(link, "Start your AI interview")}</p>
 <p style="color:#5a5663;font-size:13px">The button works from 15 minutes before the time. Log in with the account you applied with.</p>
 {meet_html}{note_html}<p>Good luck!</p>""")
@@ -93,7 +93,7 @@ def scheduled_for_company(inv, scheduler_name: str) -> tuple:
     text = (f"Hi {scheduler_name},\n\nYou scheduled an interview with {inv.candidate_name} for {inv.job_title}.\n\n"
             f"When: {when(inv.scheduled_at)}, about {inv.duration_minutes} minutes\n"
             f"Format: Skillaro AI interview ({inv.experience_level} {inv.target_role}); it is recorded with the "
-            f"candidate's agreement.\n{meet_text}\nThe report and recording appear here when they finish: {link}\n")
+            f"candidate's agreement.\n{meet_text}\nWatch it live, and see the report and recording afterwards, here: {link}\n")
     meet_html = (f'<p>Google Meet for a live conversation: <a href="{escape(inv.meet_link)}" '
                  f'style="color:#5b3df5;font-weight:bold">{escape(inv.meet_link)}</a></p>') if inv.meet_link else ""
     html = _layout("Interview scheduled", f"""
@@ -104,7 +104,7 @@ def scheduled_for_company(inv, scheduler_name: str) -> tuple:
 candidate's agreement.</p>
 {meet_html}
 <p style="margin:22px 0">{_button(link, "Open the applicant")}</p>
-<p style="color:#5a5663;font-size:13px">The interview report and recording appear there when {escape(inv.candidate_name)} finishes.</p>""")
+<p style="color:#5a5663;font-size:13px">You can watch it live there, and the report and recording appear when {escape(inv.candidate_name)} finishes.</p>""")
     return subject, text, html
 
 

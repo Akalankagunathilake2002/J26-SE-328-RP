@@ -173,6 +173,8 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_CALENDAR_REFRESH_TOKEN: ${GOOGLE_CALENDAR_REFRESH_TOKEN:-}
+      # Watching interviews live (WebRTC): JSON list of STUN/TURN servers; empty uses a public STUN server
+      LIVE_ICE_SERVERS: ${LIVE_ICE_SERVERS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

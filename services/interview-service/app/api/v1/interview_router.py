@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.interview import InterviewSession, InterviewTurn, InterviewDocument
+from app.models.interview import InterviewDocument, InterviewInvitation, InterviewSession, InterviewTurn
 from app.schemas.interview import (
     RoleInfo,
     CVProfileResponse,
@@ -29,7 +29,7 @@ from app.schemas.interview import (
     RespondRequest,
     ConversationReplyResponse,
 )
-from app.services import interview_flow
+from app.services import company_interview, interview_flow
 from app.services.interview_rag import interview_rag_service
 from app.services.stt_service import stt_service, SpeechToTextError
 from app.services.evaluation_rag import evaluation_rag_service, EvaluationError
@@ -82,14 +82,17 @@ async def analyze_cv(file: UploadFile = File(...), db: AsyncSession = Depends(ge
 
 @router.post("/{session_id}/end")
 async def end_session(session_id: str, db: AsyncSession = Depends(get_db)):
-    """Marks the interview as completed and returns its report."""
+    """Marks the interview as completed and returns its report (a practice interview's; a company's interview
+    only confirms that it ended, the report is the company's)."""
     s_uuid = parse_uuid(session_id, "interview session")
     session = await db.get(InterviewSession, s_uuid)
     if not session:
         raise HTTPException(status_code=404, detail="Unknown interview session")
     session.status = "completed"
     await db.commit()
-    return await get_session_report(session_id, db)
+    if await company_interview.invitation_of(db, s_uuid):
+        return {"session_id": session_id, "completed": True}
+    return await build_report(session_id, db)
 
 
 @router.post("/start", response_model=InterviewSessionResponse)
@@ -133,14 +136,19 @@ async def get_question(
     interview = await db.get(InterviewSession, session_id)
     if not interview:
         raise HTTPException(status_code=404, detail="Unknown interview session")
+    invitation = await company_interview.invitation_of(db, session_id)
     phase = await interview_flow.plan(db, interview)
     if phase == "done":
         raise HTTPException(status_code=409, detail="The interview has ended.")
     if phase == "core":
         question = (await interview_flow.follow_up(db, interview)
-                    or await interview_rag_service.generate_interview_question(session=db, request=request))
+                    or await interview_rag_service.generate_interview_question(
+                        session=db, request=request, coaching=invitation is None))
     else:
-        question = await interview_flow.create_turn(db, interview, phase)
+        question = await interview_flow.create_turn(db, interview, phase, invitation)
+    if invitation:
+        # What a strong answer covers, and why this is asked, are for the company only
+        question.rubric_criteria, question.context_or_reason, question.follow_up = [], "", False
     if local_avatar_service.enabled:
         try:
             question.avatar_job_ids = await local_avatar_service.render(question.question)
@@ -286,6 +294,9 @@ async def evaluate_answer(
     parse_uuid(request.turn_id, "interview turn")
     if not request.transcript.strip():
         raise HTTPException(status_code=422, detail="There is no answer to evaluate yet.")
+    turn = await db.get(InterviewTurn, uuid.UUID(request.turn_id))
+    if turn and await company_interview.invitation_of(db, turn.session_id):
+        raise HTTPException(status_code=403, detail=company_interview.CANDIDATE_MESSAGE)
     try:
         result = await evaluation_rag_service.evaluate_spoken_answer(session=db, request=request)
     except EvaluationError as e:
@@ -301,13 +312,27 @@ async def evaluate_answer(
 @router.post("/respond", response_model=ConversationReplyResponse)
 async def respond_to_answer(request: RespondRequest, db: AsyncSession = Depends(get_db)):
     """The interviewer's reply to an introduction or closing answer. These answers aren't scored; the
-    reply to the closing answer is the goodbye (interview_complete)."""
+    reply to the closing answer is the goodbye (interview_complete).
+
+    In an interview a company scheduled, role answers come here too: Elena only acknowledges them, and they are
+    scored in the background for the company."""
     turn = await db.get(InterviewTurn, parse_uuid(request.turn_id, "interview turn"))
     if not turn:
         raise HTTPException(status_code=404, detail="Unknown interview turn")
+    invitation = await company_interview.invitation_of(db, turn.session_id)
+    answer = request.transcript.strip()
     if turn.phase == "core":
-        raise HTTPException(status_code=409, detail="Role questions are evaluated with /evaluate.")
-    reply, done = await interview_flow.reply_to(db, turn, request.transcript.strip())
+        if not invitation:
+            raise HTTPException(status_code=409, detail="Role questions are evaluated with /evaluate.")
+        if not answer:
+            raise HTTPException(status_code=422, detail="There is no answer yet.")
+        turn.transcript = answer
+        await db.commit()
+        reply, done = await company_interview.acknowledge(turn.question, answer, turn.id.int), False
+        company_interview.score_in_background(EvaluateAnswerRequest(
+            **request.model_dump(exclude={"transcript", "student_id"}), transcript=answer, student_id=request.student_id))
+    else:
+        reply, done = await interview_flow.reply_to(db, turn, answer, invitation)
     result = ConversationReplyResponse(turn_id=request.turn_id, phase=turn.phase, reply=reply,
                                        interview_complete=done)
     if local_avatar_service.enabled:
@@ -319,10 +344,14 @@ async def respond_to_answer(request: RespondRequest, db: AsyncSession = Depends(
 
 
 @router.get("/report/{session_id}")
-async def get_session_report(
-    session_id: str,
-    db: AsyncSession = Depends(get_db)
-):
+async def get_session_report(session_id: str, db: AsyncSession = Depends(get_db)):
+    """A practice interview's report. A company's interview has none here: see invitation_router.report."""
+    if await company_interview.invitation_of(db, parse_uuid(session_id, "interview session")):
+        raise HTTPException(status_code=403, detail=company_interview.CANDIDATE_MESSAGE)
+    return await build_report(session_id, db)
+
+
+async def build_report(session_id: str, db: AsyncSession) -> dict:
     """Generates a diagnostic report summarizing the scored role questions of the interview session,
     with the (unscored) introduction and closing exchanges alongside."""
     s_uuid = parse_uuid(session_id, "interview session")
@@ -363,6 +392,8 @@ async def get_session_report(
             "explanation_quality": t_exp,
             "clarity": t_clar,
             "strengths": t.strengths or [],
+            "technical_feedback": t.technical_feedback,
+            "communication_feedback": t.communication_feedback,
             "missing_concepts": t.missing_concepts or [],
             "areas_for_improvement": t.areas_for_improvement or []
         })
@@ -390,10 +421,14 @@ async def get_session_report(
 
 @router.get("/progress/{student_id}")
 async def get_progress(student_id: str, limit: int = 20, db: AsyncSession = Depends(get_db)):
-    """Scores across a student's past interviews (oldest first) and the concepts they keep missing."""
+    """Scores across a student's past practice interviews (oldest first) and the concepts they keep missing.
+    Interviews a company scheduled are left out: those results are the company's."""
     from app.services.progress import summarise_progress
     sessions = (await db.execute(
-        select(InterviewSession).where(InterviewSession.student_id == student_id)
+        select(InterviewSession).where(
+            InterviewSession.student_id == student_id,
+            InterviewSession.id.notin_(select(InterviewInvitation.session_id)
+                                       .where(InterviewInvitation.session_id.isnot(None))))
         .order_by(InterviewSession.created_at.desc()).limit(max(1, min(limit, 50)))
     )).scalars().all()
     ids = [s.id for s in sessions]

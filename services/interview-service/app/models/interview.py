@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Text, Integer, Numeric, DateTime, ForeignKey, Index
 )
@@ -10,6 +10,12 @@ from app.core.database import Base
 # The shared Neon database (infrastructure/neon/setup.sql) stores student ids as uuid, the ids the auth
 # service issues. UUID(as_uuid=False) keeps them as strings in Python, so the API is unchanged.
 StudentId = UUID(as_uuid=False)
+
+
+def utc_now() -> datetime:
+    """With its timezone: a naive time is read as the server's local time, so anywhere but UTC it was stored
+    hours off, and the interview's time budget with it."""
+    return datetime.now(timezone.utc)
 from app.core.config import settings
 
 
@@ -22,7 +28,7 @@ class InterviewDocument(Base):
     topic = Column(String(100), nullable=False)
     difficulty = Column(String(50), nullable=False)  # Entry Level, Mid, Senior
     source = Column(String(255), nullable=False)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     __table_args__ = (
         Index("idx_interview_docs_role_diff", "role", "difficulty"),
@@ -40,7 +46,7 @@ class InterviewChunk(Base):
     rubric = Column(JSONB, nullable=False, default=dict)
     chunk_metadata = Column("metadata", JSONB, nullable=False, default=dict)
     embedding = Column(Vector(settings.EMBEDDING_DIMENSION), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     __table_args__ = (
         Index(
@@ -65,7 +71,7 @@ class InterviewSession(Base):
     duration_minutes = Column(Integer, nullable=True)        # planned length, chosen at setup
     # What the candidate said in the introductions, used to personalise the role questions
     candidate_intro = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
 
 class InterviewTurn(Base):
@@ -93,7 +99,7 @@ class InterviewTurn(Base):
     missing_concepts = Column(JSONB, nullable=True)
     strengths = Column(JSONB, nullable=True)
     areas_for_improvement = Column(JSONB, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
 
 class InterviewExperimentLog(Base):
@@ -104,7 +110,7 @@ class InterviewExperimentLog(Base):
     stt_latency_ms = Column(Numeric(10, 2), nullable=True)
     retrieval_latency_ms = Column(Numeric(10, 2), nullable=True)
     evaluation_latency_ms = Column(Numeric(10, 2), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
 
 class InterviewInvitation(Base):
@@ -136,4 +142,4 @@ class InterviewInvitation(Base):
     recording_bytes = Column(Integer, nullable=True)
     recording_seconds = Column(Integer, nullable=True)
     recording_uploaded_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utc_now)

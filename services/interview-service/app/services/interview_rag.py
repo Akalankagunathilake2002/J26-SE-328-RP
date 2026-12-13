@@ -49,7 +49,8 @@ class InterviewRAGService:
     async def generate_interview_question(
         self,
         session: AsyncSession,
-        request: QuestionGenerationRequest
+        request: QuestionGenerationRequest,
+        coaching: bool = True,               # False in a company's interview: no comment on earlier answers
     ) -> InterviewQuestionResponse:
         """
         Retrieves interview technical concepts and rubrics from pgvector
@@ -138,6 +139,7 @@ class InterviewRAGService:
                 previous_missing=None if first_core else request.previous_missing_concepts,
                 background=background,
                 first_core=first_core,
+                coaching=coaching,
             )
             context_or_reason = f"Evaluates your understanding of {topic} for an {request.experience_level} {request.target_role} position."
         else:
@@ -192,6 +194,7 @@ class InterviewRAGService:
         previous_missing: List[str] | None = None,
         background: str | None = None,
         first_core: bool = False,
+        coaching: bool = True,
     ) -> str:
         from app.core.roles import is_technical
         technical = is_technical(role)
@@ -209,14 +212,17 @@ class InterviewRAGService:
             prompt += (
                 f"Previous question: {previous_question}\n"
                 f"Candidate's answer: {previous_answer[:1500]}\n"
-                + (f"Concepts the answer missed: {', '.join(previous_missing)}\n" if previous_missing else "")
-                + "\nYou already gave spoken feedback on that answer, so don't assess it again. "
-                "Open with a brief natural transition (e.g. 'Let's build on that.' or 'Moving on.'). "
-                "If a missed concept relates to this topic, probe it.\n"
+                + (f"Concepts the answer missed: {', '.join(previous_missing)}\n" if previous_missing and coaching else "")
+                + ("\nThis is a real interview for a company: never say or hint how the answer was (no praise, no "
+                   "criticism). Open with a brief, neutral transition that links to something they said, then ask.\n"
+                   if not coaching else
+                   "\nYou already gave spoken feedback on that answer, so don't assess it again. "
+                   "Open with a brief natural transition (e.g. 'Let's build on that.' or 'Moving on.'). "
+                   "If a missed concept relates to this topic, probe it.\n")
             )
         elif first_core:
             prompt += ("This is the first question after the introductions. Open with one short sentence moving "
-                       "into the role questions (e.g. 'Great, let's get into some questions about the role.').\n")
+                       "into the role questions (e.g. 'Now let's get into some questions about the role.').\n")
         task = ("Formulate ONE clear, scenario-oriented technical interview question testing this concept." if technical
                 else "Formulate ONE clear interview question for this role testing this competency or knowledge: either "
                      "behavioural (\"Tell me about a time...\") or situational (\"How would you handle...\"), "
