@@ -82,6 +82,16 @@ def closing_text(name: Optional[str]) -> str:
     )
 
 
+def company_welcome_text(name: Optional[str], company: str, job_title: str, minutes: int) -> str:
+    who = first_name(name)
+    return (
+        f"Hi{' ' + who if who else ''}, welcome, and thank you for joining. I'm {settings.INTERVIEWER_NAME}, the AI "
+        f"interviewer for {company}, and today we'll talk about the {job_title} position. We have about {minutes} "
+        "minutes: a little about you first, then some questions about the role, and time for your questions at the "
+        "end. To start, could you tell me a little about yourself?"
+    )
+
+
 async def _follow_up_text(session: InterviewSession) -> str:
     """The second introduction question, built on what they said about themselves."""
     prompt = (
@@ -144,15 +154,20 @@ async def follow_up(db: AsyncSession, session: InterviewSession) -> Optional[Int
         context_or_reason=f"Follow-up: your last answer didn't cover {concept}.")
 
 
-async def create_turn(db: AsyncSession, session: InterviewSession, phase: str) -> InterviewQuestionResponse:
-    """Records and returns an introduction or closing turn."""
+async def create_turn(db: AsyncSession, session: InterviewSession, phase: str,
+                      invitation=None) -> InterviewQuestionResponse:
+    """Records and returns an introduction or closing turn. invitation: the company invitation, if any."""
     if phase == "intro":
         intro_count = len((await db.execute(
             select(InterviewTurn.id).where(InterviewTurn.session_id == session.id, InterviewTurn.phase == "intro")
         )).all())
         minutes = session.duration_minutes or settings.INTERVIEW_DEFAULT_MINUTES
-        text = (welcome_text(session.candidate_name, session.target_role, session.experience_level, minutes)
-                if intro_count == 0 else await _follow_up_text(session))
+        if intro_count:
+            text = await _follow_up_text(session)
+        elif invitation:
+            text = company_welcome_text(session.candidate_name, invitation.company_name, invitation.job_title, minutes)
+        else:
+            text = welcome_text(session.candidate_name, session.target_role, session.experience_level, minutes)
         topic, reason = "Introduction", "Getting to know you. This part isn't scored."
     else:
         text = closing_text(session.candidate_name)
@@ -181,13 +196,24 @@ def _aware(t: datetime) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
-async def reply_to(db: AsyncSession, turn: InterviewTurn, transcript: str) -> Tuple[str, bool]:
+def company_goodbye(name: Optional[str], company: str) -> str:
+    who = first_name(name)
+    return (f"Thank you for your time today{', ' + who if who else ''}. The team at {company} will review our "
+            "conversation. Take care, and goodbye.")
+
+
+async def reply_to(db: AsyncSession, turn: InterviewTurn, transcript: str, invitation=None) -> Tuple[str, bool]:
     """What the interviewer says after an introduction or closing answer; True when it is the goodbye."""
     session = await db.get(InterviewSession, turn.session_id)
     turn.transcript = transcript
     who = first_name(session.candidate_name)
     if turn.phase == "intro":
         session.candidate_intro = f"{session.candidate_intro or ''} {transcript}".strip()[-3000:]
+        if invitation:
+            from app.services import company_interview
+            reply = await company_interview.acknowledge(turn.question, transcript, turn.id.int)
+            await db.commit()
+            return reply, False
         prompt = (
             f"You are {settings.INTERVIEWER_NAME}, a friendly interviewer. You asked: {turn.question}\n"
             f"The candidate answered: {transcript[:1500]}\n\n"
@@ -196,6 +222,21 @@ async def reply_to(db: AsyncSession, turn: InterviewTurn, transcript: str) -> Tu
         )
         reply = await interview_rag_service.complete(prompt, temperature=0.5) or "Thank you, that's helpful to know."
         done = False
+    elif invitation:
+        prompt = (
+            f"You are {settings.INTERVIEWER_NAME}, the AI interviewer for {invitation.company_name}, ending an "
+            f"interview for the {invitation.job_title} position. You asked if the candidate has any questions. "
+            f"They said: {transcript[:1500]}\n\n"
+            "If they asked something, reply in one or two sentences. You know nothing about the company beyond its "
+            "name and this job title: for pay, the team, benefits, next steps or how they did, say the company can "
+            "answer that and will see the question. Don't evaluate them, don't promise an outcome, and don't say "
+            "goodbye (that comes next). If they had no questions, reply with just: Alright. "
+            "Plain spoken sentences, no lists, under 45 words."
+        )
+        answer = await interview_rag_service.complete(prompt, temperature=0.4, max_tokens=200) or "Alright."
+        reply = f"{answer} {company_goodbye(session.candidate_name, invitation.company_name)}"
+        session.status = "completed"
+        done = True
     else:
         prompt = (
             f"You are {settings.INTERVIEWER_NAME}, ending a practice interview for a {session.experience_level} "

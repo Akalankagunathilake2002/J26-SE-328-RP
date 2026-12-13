@@ -118,6 +118,8 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_CALENDAR_REFRESH_TOKEN: str = ""
     GOOGLE_CALENDAR_ID: str = "primary"
+    # Watching an interview live (WebRTC): JSON list of STUN/TURN servers; empty uses a public STUN server
+    LIVE_ICE_SERVERS: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

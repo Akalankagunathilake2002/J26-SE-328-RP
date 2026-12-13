@@ -22,7 +22,7 @@ from app.integrations import google_calendar, google_drive
 from app.integrations.callers import Caller, c01_get, current_caller
 from app.integrations.mailer import send_email
 from app.models.interview import InterviewInvitation, InterviewSession
-from app.services import invitation_emails
+from app.services import company_interview, invitation_emails, live_monitor
 
 router = APIRouter(prefix="/interview/invitations", tags=["Scheduled interviews"])
 
@@ -250,14 +250,20 @@ async def start(invitation_id: str, caller: Caller = Depends(current_caller), db
 
 @router.get("/{invitation_id}/report")
 async def report(invitation_id: str, caller: Caller = Depends(current_caller), db: AsyncSession = Depends(get_db)):
-    """The AI interview's report, for the company that scheduled it."""
+    """The AI interview's report, for the company that scheduled it. The only place its scores appear."""
     inv = await _invitation(db, invitation_id)
     if not (caller.role == "admin" or str(inv.company_user_id) == caller.id):
         raise HTTPException(status_code=404, detail="No such interview invitation.")
     if not inv.session_id:
         raise HTTPException(status_code=409, detail="The candidate hasn't started this interview yet.")
-    from app.api.v1.interview_router import get_session_report
-    return {"invitation": (await _with_sessions(db, [inv]))[0], "report": await get_session_report(str(inv.session_id), db)}
+    from app.api.v1.interview_router import build_report
+    scoring = await company_interview.score_unscored(db, inv.session_id, inv.candidate_student_id)
+    result = await build_report(str(inv.session_id), db)
+    # Time since the start only means something while it runs; afterwards the recording says how long it was
+    out = (await _with_sessions(db, [inv]))[0]
+    if out.status == "completed":
+        result["elapsed_minutes"] = round(inv.recording_seconds / 60, 1) if inv.recording_seconds else None
+    return {"invitation": out, "report": result, "answers_being_scored": scoring}
 
 
 # ---------------------------------------------------------------- the interview recording
@@ -334,3 +340,64 @@ async def stream_recording(invitation_id: str, request: Request, caller: Caller 
     headers.update({"Accept-Ranges": "bytes", "Cache-Control": "private, no-store",
                     "Content-Type": inv.recording_mime or headers.get("content-type", "video/mp4")})
     return StreamingResponse(body, status_code=status, headers=headers)
+
+
+# ---------------------------------------------------------------- watching live (WebRTC, services/live_monitor.py)
+MAX_SDP = 100_000
+
+
+class HostPoll(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict, max_length=20)   # viewer id -> session description
+    ended: bool = False
+
+
+class WatchRequest(BaseModel):
+    sdp: str = Field(..., min_length=10, max_length=MAX_SDP)
+
+
+async def _for_company(db: AsyncSession, invitation_id: str, caller: Caller) -> InterviewInvitation:
+    inv = await _invitation(db, invitation_id)
+    if str(inv.company_user_id) != caller.id:
+        raise HTTPException(status_code=404, detail="No such interview invitation.")
+    return inv
+
+
+@router.post("/{invitation_id}/live/host")
+async def live_host(invitation_id: str, body: HostPoll, caller: Caller = Depends(current_caller),
+                    db: AsyncSession = Depends(get_db)):
+    """The candidate's browser, every few seconds during the interview: hands over waiting viewers."""
+    inv = await _invitation(db, invitation_id)
+    if str(inv.candidate_student_id) != caller.id or not inv.session_id:
+        raise HTTPException(status_code=404, detail="No such interview invitation.")
+    if body.ended:
+        live_monitor.host_left(inv.id)
+        return {"offers": [], "ice_servers": []}
+    if any(len(sdp) > MAX_SDP for sdp in body.answers.values()):
+        raise HTTPException(status_code=422, detail="Invalid session description.")
+    return {"offers": live_monitor.host_poll(inv.id, body.answers), "ice_servers": live_monitor.ice_servers()}
+
+
+@router.get("/{invitation_id}/live")
+async def live_status(invitation_id: str, caller: Caller = Depends(current_caller), db: AsyncSession = Depends(get_db)):
+    """Whether the company can watch now. Only the company user who scheduled the interview."""
+    inv = await _for_company(db, invitation_id, caller)
+    session = await db.get(InterviewSession, inv.session_id) if inv.session_id else None
+    return {"live": live_monitor.is_live(inv.id), "status": _status(inv, session, datetime.now(timezone.utc)),
+            "ice_servers": live_monitor.ice_servers()}
+
+
+@router.post("/{invitation_id}/live/watch")
+async def live_watch(invitation_id: str, body: WatchRequest, caller: Caller = Depends(current_caller),
+                     db: AsyncSession = Depends(get_db)):
+    inv = await _for_company(db, invitation_id, caller)
+    viewer_id = live_monitor.watch(inv.id, body.sdp)
+    if viewer_id is None:
+        raise HTTPException(status_code=409, detail="The interview isn't live right now.")
+    return {"viewer_id": viewer_id}
+
+
+@router.get("/{invitation_id}/live/watch/{viewer_id}")
+async def live_answer(invitation_id: str, viewer_id: str, caller: Caller = Depends(current_caller),
+                      db: AsyncSession = Depends(get_db)):
+    inv = await _for_company(db, invitation_id, caller)
+    return {"sdp": live_monitor.answer_for(inv.id, viewer_id)}

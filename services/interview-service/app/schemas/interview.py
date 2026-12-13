@@ -68,10 +68,16 @@ class InterviewQuestionResponse(BaseModel):
 
 
 class RespondRequest(BaseModel):
-    """The candidate's answer to an introduction or closing turn (not scored)."""
+    """The candidate's answer to an introduction or closing turn (not scored), or, in an interview a company
+    scheduled, to any turn: role questions are then scored in the background for the company."""
     turn_id: str
     transcript: str = Field(..., max_length=6000)
     student_id: str
+    # Measured pace of a spoken answer, for the company's scoring
+    speaking_duration_seconds: Optional[float] = Field(None, ge=0)
+    words_per_minute: Optional[float] = Field(None, ge=0)
+    filler_words_count: Optional[int] = Field(None, ge=0)
+    pause_ratio: Optional[float] = Field(None, ge=0, le=1)
 
 
 class ConversationReplyResponse(BaseModel):
