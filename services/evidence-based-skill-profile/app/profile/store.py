@@ -3,9 +3,11 @@
 Two forms are saved together, in one transaction, so they always agree:
 
 - user_profiles: the latest profile as JSON, shown again on the Skills Profile page after a refresh.
-- student_profiles + profile_skills + profile_evidence: a new structured version for C03, which
-  reads these tables directly (app/profile/structured.py). Written only when the user ID is a
-  UUID, as auth-service IDs are.
+- student_profiles + profile_skills + profile_evidence + education_records + experience_records:
+  a new structured version for C03, which reads these tables directly
+  (app/profile/structured.py). Written only when the user ID is a UUID, as auth-service IDs are.
+  Earlier versions are kept; all five tables are written in the same transaction, so a version is
+  saved whole or not at all.
 """
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -75,13 +77,13 @@ class DatabaseProfileStore:
             else:
                 row.profile, row.updated_at = data, saved_at
             if structured_user is not None:
-                header, skills, evidence = structured_rows(
+                header, skills, evidence, education, experience = structured_rows(
                     profile, structured_user, version, saved_at,
                     skill_natures(get_settings().dictionary_path))
                 # Parents first, so the foreign keys hold at every step.
                 session.add(header)
                 await session.flush()
-                session.add_all(skills)
+                session.add_all(skills + education + experience)
                 await session.flush()
                 session.add_all(evidence)
             await session.commit()

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.background import EducationEntry, ExperienceEntry
 from app.schemas.evidence import SourceType
 from app.schemas.extraction import (
     ConfidenceLevel, EvidenceContribution, SectionType, SkillMention, UnlinkedSpan,
@@ -50,6 +51,12 @@ class SkillProfile(BaseModel):
     skills: list[ProfileSkill]
     unlinked: list[UnlinkedSpan] = Field(default_factory=list,
                                          description="Skill-like phrases without a skill ID")
+    education: list[EducationEntry] = Field(
+        default_factory=list, description="Qualifications: the student's confirmed ones and "
+                                          "suggestions found in CVs (confirmed false)")
+    experience: list[ExperienceEntry] = Field(
+        default_factory=list, description="Jobs, internships, volunteering...: confirmed ones and "
+                                          "suggestions found in CVs (confirmed false)")
     saved_at: datetime | None = Field(
         None, description="When the profile was saved for the user; empty when not saved")
     profile_version: str | None = Field(

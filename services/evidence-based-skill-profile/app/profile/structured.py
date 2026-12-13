@@ -10,7 +10,9 @@ snapshot of the version it uses. The rules agreed with C03:
   SSKS's candidate ID, or UNMAPPED. Without an answer, SK- skills are VERIFIED, others UNMAPPED.
 - Evidence confidence and proficiency are kept apart. Proficiency is not measured yet, so its
   columns stay NULL; unknown values are never filled in (domain, completeness score too).
-- Education and experience records are not extracted yet (next step), so none are written.
+- Education and experience: only the records the student confirmed (app/profile/background.py)
+  are written; CV suggestions wait for review. Positions are not linked to SSKS roles yet, so
+  experience mapping_status is UNMAPPED.
 """
 import csv
 import uuid
@@ -21,7 +23,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.integrations.ssks import CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED
-from app.models.profile import ProfileEvidenceRecord, ProfileSkillRecord, StudentProfile
+from app.models.profile import (
+    EducationRecord, ExperienceRecord, ProfileEvidenceRecord, ProfileSkillRecord, StudentProfile,
+)
 from app.schemas.profile import ProfileSkill, SkillProfile
 
 TECHNICAL = "TECHNICAL"
@@ -123,7 +127,8 @@ def _evidence_rows(skill: ProfileSkill, profile_skill_id: uuid.UUID) -> list[Pro
 
 def structured_rows(profile: SkillProfile, user_id: uuid.UUID, version: str,
                     created_at: datetime, natures: dict[str, str]):
-    """The rows of one profile version: (student_profiles row, profile_skills, profile_evidence)."""
+    """The rows of one profile version: (student_profiles row, profile_skills, profile_evidence,
+    education_records, experience_records)."""
     header = StudentProfile(
         profile_id=uuid.uuid4(),
         user_id=user_id,
@@ -137,4 +142,17 @@ def structured_rows(profile: SkillProfile, user_id: uuid.UUID, version: str,
         row = _skill_row(skill, header.profile_id, natures, created_at)
         skills.append(row)
         evidence.extend(_evidence_rows(skill, row.profile_skill_id))
-    return header, skills, evidence
+    education = [EducationRecord(
+        education_id=uuid.uuid4(), profile_id=header.profile_id,
+        qualification_level=e.qualification_level, field_of_study=e.field_of_study,
+        completion_status=e.completion_status, institution=e.institution,
+        start_date=e.start_date, end_date=e.end_date,
+    ) for e in profile.education if e.confirmed]
+    experience = [ExperienceRecord(
+        experience_id=uuid.uuid4(), profile_id=header.profile_id,
+        position=e.position, role_id=None, candidate_role_id=None, mapping_status=UNMAPPED,
+        experience_type=e.experience_type, organisation=e.organisation,
+        start_date=e.start_date, end_date=e.end_date, is_current=e.is_current,
+        description=e.description,
+    ) for e in profile.experience if e.confirmed]
+    return header, skills, evidence, education, experience
