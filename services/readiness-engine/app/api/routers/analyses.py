@@ -237,8 +237,7 @@ async def create_analysis(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You are not authorized to initiate an analysis for another student",
             )
-        if request.user_id is None and request.user_skill_profile_id is None:
-            request = request.model_copy(update={"user_id": current_user.user_id})
+        request = request.model_copy(update={"user_id": current_user.user_id})
     try:
         analysis, c04_payload = await analysis_service.run_analysis(
             session=session,
@@ -247,6 +246,11 @@ async def create_analysis(
         )
         ensure_analysis_access(analysis.user_id, current_user)
         return c04_payload
+    except PermissionError as perm_err:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(perm_err),
+        ) from perm_err
     except UnassessableAnalysisError as unassessable_err:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

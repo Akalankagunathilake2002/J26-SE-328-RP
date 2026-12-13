@@ -63,7 +63,10 @@ const PROFICIENCY_OPTIONS: Array<{
 export function extractSkillsNeedingProficiency(
   requirements: Pick<IndustryProfileRequirementItem, "skill_id" | "standard_name">[],
   studentSkills: Pick<ProfileSkill, "skill_id" | "name" | "proficiency_level" | "proficiency_source">[],
-  persistedOverrides?: Record<string, Pick<SkillProficiencyOut, "proficiency_level" | "proficiency_source">>,
+  authoritativeProficiencies?: Pick<
+    SkillProficiencyOut,
+    "skill_id" | "proficiency_level" | "proficiency_source"
+  >[],
 ): ProficiencyQuestionnaireSkill[] {
   const studentById = new Map<
     string,
@@ -72,6 +75,16 @@ export function extractSkillsNeedingProficiency(
   for (const skill of studentSkills) {
     if (skill.skill_id) {
       studentById.set(skill.skill_id, skill);
+    }
+  }
+
+  const authoritativeById = new Map<
+    string,
+    Pick<SkillProficiencyOut, "skill_id" | "proficiency_level" | "proficiency_source">
+  >();
+  for (const prof of authoritativeProficiencies || []) {
+    if (prof.skill_id) {
+      authoritativeById.set(prof.skill_id, prof);
     }
   }
 
@@ -90,9 +103,9 @@ export function extractSkillsNeedingProficiency(
     }
     seen.add(skillId);
 
-    const override = persistedOverrides?.[skillId];
-    const level = override?.proficiency_level ?? studentSkill.proficiency_level ?? null;
-    const source = override?.proficiency_source ?? studentSkill.proficiency_source ?? null;
+    const authRecord = authoritativeById.get(skillId);
+    const level = authRecord?.proficiency_level ?? studentSkill.proficiency_level ?? null;
+    const source = authRecord?.proficiency_source ?? studentSkill.proficiency_source ?? null;
 
     const hasAssessedLevel =
       typeof level === "string" &&

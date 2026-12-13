@@ -19,6 +19,7 @@ from app.models.profile import (
 )
 from app.profile.structured import version_label, version_number
 from app.schemas.proficiency import (
+    LatestProficiencyResponse,
     ProficiencyUpdateResponse,
     SkillProficiencyOut,
     SkillProficiencyUpdateItem,
@@ -74,6 +75,43 @@ class ProficiencyStore:
 
     def _get_sessionmaker(self) -> async_sessionmaker[AsyncSession]:
         return self._session_factory or get_sessionmaker()
+
+    async def get_latest_proficiency(
+        self,
+        user_id: uuid.UUID,
+    ) -> LatestProficiencyResponse:
+        """Return the latest structured profile version's skill proficiencies for a student."""
+        factory = self._get_sessionmaker()
+        async with factory() as session:
+            latest = (
+                await session.scalars(
+                    select(StudentProfile)
+                    .where(StudentProfile.user_id == user_id)
+                    .order_by(desc(StudentProfile.created_at), desc(StudentProfile.profile_id))
+                    .limit(1)
+                )
+            ).first()
+            if latest is None:
+                raise StructuredProfileNotFoundError(
+                    f"No structured student profile found for user {user_id}"
+                )
+
+            existing_skills = list(
+                (
+                    await session.scalars(
+                        select(ProfileSkillRecord)
+                        .where(ProfileSkillRecord.student_profile_id == latest.profile_id)
+                        .order_by(ProfileSkillRecord.skill_id)
+                    )
+                ).all()
+            )
+
+            return LatestProficiencyResponse(
+                user_id=user_id,
+                profile_id=latest.profile_id,
+                profile_version=latest.profile_version,
+                skills=_to_proficiency_out(existing_skills),
+            )
 
     async def update_proficiency(
         self,

@@ -16,10 +16,37 @@ from app.profile.proficiency_store import (
     UnknownSkillIdsError,
     default_proficiency_store,
 )
-from app.schemas.proficiency import ProficiencyUpdateRequest, ProficiencyUpdateResponse
+from app.schemas.proficiency import (
+    LatestProficiencyResponse,
+    ProficiencyUpdateRequest,
+    ProficiencyUpdateResponse,
+)
 
 router = APIRouter(tags=["proficiency"])
 logger = logging.getLogger(__name__)
+
+
+@router.get(
+    "/users/{user_id}/proficiency",
+    response_model=LatestProficiencyResponse,
+    summary="Retrieve the latest structured student profile proficiencies",
+)
+async def get_user_proficiency(
+    user_id: uuid.UUID,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    store: Annotated[ProficiencyStore, Depends(default_proficiency_store)],
+) -> LatestProficiencyResponse:
+    ensure_profile_ownership(user_id, current_user)
+    try:
+        return await store.get_latest_proficiency(user_id)
+    except StructuredProfileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (SQLAlchemyError, OSError) as exc:
+        logger.exception("Database error while loading proficiency for %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Student profile storage is temporarily unavailable.",
+        ) from exc
 
 
 @router.put(

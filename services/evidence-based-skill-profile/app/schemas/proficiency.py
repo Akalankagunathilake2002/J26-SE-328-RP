@@ -80,3 +80,10 @@ class ProficiencyUpdateResponse(BaseModel):
     version_created: bool
     updated_count: int
     skills: list[SkillProficiencyOut]
+
+
+class LatestProficiencyResponse(BaseModel):
+    user_id: uuid.UUID
+    profile_id: uuid.UUID
+    profile_version: str
+    skills: list[SkillProficiencyOut]

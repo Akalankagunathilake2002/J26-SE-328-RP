@@ -494,3 +494,39 @@ async def test_proficiency_versioning_preserves_history_and_is_idempotent(tmp_pa
         saved_json = await s.get(SavedProfile, str(owner_id))
         assert saved_json is not None
         assert saved_json.profile == {"skills": [{"name": "Python"}], "documents": []}
+
+    # --- GET /users/{user_id}/proficiency returns latest version (v3) with auth/ownership ---
+    other_id = uuid.uuid4()
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1. Owner retrieves latest v3 proficiencies.
+        get_ok = await client.get(f"/api/v1/profile/users/{owner_id}/proficiency")
+        assert get_ok.status_code == 200
+        get_body = get_ok.json()
+        assert get_body["profile_id"] == str(v3_id)
+        assert get_body["profile_version"] == "v3"
+        by_skill = {sk["skill_id"]: sk for sk in get_body["skills"]}
+        assert by_skill["SK-000001"]["proficiency_level"] == "ADVANCED"
+        assert by_skill["SK-000001"]["proficiency_source"] == "SELF_REPORTED"
+        assert by_skill["SK-000001"]["evidence_confidence"] == pytest.approx(0.92, abs=1e-4)
+        assert by_skill["SK-000002"]["proficiency_level"] == "BEGINNER"
+        assert by_skill["SK-000002"]["proficiency_source"] == "SELF_REPORTED"
+        assert by_skill["SK-000002"]["evidence_confidence"] == pytest.approx(0.75, abs=1e-4)
+
+        # 2. Another user cannot read owner's proficiency (403).
+        get_forbidden = await client.get(f"/api/v1/profile/users/{other_id}/proficiency")
+        assert get_forbidden.status_code == 403
+
+        # 3. Missing structured profile -> 404 for authenticated owner without profile.
+        app.dependency_overrides[require_authenticated_user] = lambda: AuthenticatedUser(
+            user_id=other_id, role="user"
+        )
+        get_missing = await client.get(f"/api/v1/profile/users/{other_id}/proficiency")
+        assert get_missing.status_code == 404
+
+        # 4. Unauthenticated request -> 401.
+        app.dependency_overrides.pop(require_authenticated_user, None)
+        get_unauth = await client.get(f"/api/v1/profile/users/{owner_id}/proficiency")
+        assert get_unauth.status_code == 401

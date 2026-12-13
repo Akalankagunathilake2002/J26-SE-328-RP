@@ -73,6 +73,7 @@ function compileModules() {
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
     "lib/studentProxy.ts",
+    "app/api/profile/proficiency/route.ts",
     "app/api/readiness/student/analyses/route.ts",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
@@ -114,6 +115,7 @@ function compileModules() {
     readinessApi: cjsRequire("./lib/readinessApi.js"),
     profileApi: cjsRequire("./lib/profileApi.js"),
     studentProxy: cjsRequire("./lib/studentProxy.js"),
+    profileProficiencyRoute: cjsRequire("./app/api/profile/proficiency/route.js"),
     studentAnalysesRoute: cjsRequire("./app/api/readiness/student/analyses/route.js"),
     questionnaire: cjsRequire("./components/skill-analysis/ProficiencyQuestionnaireModal.js"),
     progressAndMatches: cjsRequire("./components/skill-analysis/ProgressAndMatches.js"),
@@ -161,10 +163,10 @@ test("1. extractSkillsNeedingProficiency isolates missing/NOT_ASSESSED student s
     ["sk-python", "sk-sql"],
   );
 
-  // When persistedOverrides has Python saved, only SQL remains
-  const remaining = extractSkillsNeedingProficiency(requirements, studentSkills, {
-    "sk-python": { proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" },
-  });
+  // When authoritative C02 proficiency endpoint has Python saved, only SQL remains
+  const remaining = extractSkillsNeedingProficiency(requirements, studentSkills, [
+    { skill_id: "sk-python", proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" },
+  ]);
   assert.deepEqual(
     remaining.map((s) => s.skillId),
     ["sk-sql"],
@@ -430,4 +432,64 @@ test("8. StartAnalysisPanel renders explicit ROLE and VACANCY target-type select
   assert.match(html, /Career Role \(0\)/);
   assert.match(html, /Job Ad \(0\)/);
   assert.match(html, /Analyze Readiness/);
+});
+
+test("9. GET /api/profile/proficiency and profileApi.getAuthenticatedProficiency load persisted C02 proficiencies", async () => {
+  const { GET } = mods.profileProficiencyRoute;
+  const { profileApi } = mods.profileApi;
+
+  // Unauthenticated GET returns 401
+  delete globalThis.__TEST_SESSION_TOKEN__;
+  delete globalThis.__TEST_SESSION_USER__;
+  const unauthRes = await GET();
+  assert.equal(unauthRes.status, 401);
+
+  // Authenticated GET forwards Bearer token to C02 /users/{session_user}/proficiency
+  globalThis.__TEST_SESSION_TOKEN__ = "jwt-student-5";
+  globalThis.__TEST_SESSION_USER__ = { id: "student-5", role: "STUDENT" };
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return Response.json({
+      user_id: "student-5",
+      profile_id: "prof-v4",
+      profile_version: "v4",
+      skills: [
+        {
+          skill_id: "sk-python",
+          standard_name: "Python",
+          proficiency_level: "INTERMEDIATE",
+          proficiency_score: 0.6667,
+          proficiency_source: "SELF_REPORTED",
+          evidence_confidence: 0.9,
+        },
+      ],
+    });
+  };
+
+  const proxyRes = await GET();
+  assert.equal(proxyRes.status, 200);
+  assert.equal(calls[0].url, "http://localhost:8080/api/v1/profile/users/student-5/proficiency");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer jwt-student-5");
+
+  // Client helper returns null on 404 and parsed response on 200
+  globalThis.fetch = async () => Response.json({ detail: "Not found" }, { status: 404 });
+  assert.equal(await profileApi.getAuthenticatedProficiency(), null);
+
+  globalThis.fetch = async () =>
+    Response.json({
+      user_id: "student-5",
+      profile_id: "prof-v4",
+      profile_version: "v4",
+      skills: [
+        {
+          skill_id: "sk-python",
+          proficiency_level: "INTERMEDIATE",
+          proficiency_source: "SELF_REPORTED",
+        },
+      ],
+    });
+  const loaded = await profileApi.getAuthenticatedProficiency();
+  assert.equal(loaded.profile_id, "prof-v4");
+  assert.equal(loaded.skills[0].proficiency_level, "INTERMEDIATE");
 });

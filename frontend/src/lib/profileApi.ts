@@ -76,10 +76,19 @@ export interface SkillProficiencyUpdateItem {
 
 export interface SkillProficiencyOut {
   skill_id: string;
+  standard_name?: string | null;
   skill_name?: string | null;
   proficiency_level?: string | null;
   proficiency_score?: number | null;
   proficiency_source?: string | null;
+  evidence_confidence?: number | null;
+}
+
+export interface LatestProficiencyResponse {
+  user_id: string;
+  profile_id: string;
+  profile_version: string;
+  skills: SkillProficiencyOut[];
 }
 
 export interface ProficiencyUpdateResponse {
@@ -282,6 +291,19 @@ export const profileApi = {
     let response: Response;
     try {
       response = await fetch("/api/profile/saved", { cache: "no-store" });
+    } catch {
+      throw new Error("Can't reach the skill profile service. Is it running?");
+    }
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await errorMessage(response));
+    return response.json();
+  },
+
+  /** Fetch the authenticated student's latest structured profile proficiencies via Next.js proxy. */
+  async getAuthenticatedProficiency(): Promise<LatestProficiencyResponse | null> {
+    let response: Response;
+    try {
+      response = await fetch("/api/profile/proficiency", { cache: "no-store" });
     } catch {
       throw new Error("Can't reach the skill profile service. Is it running?");
     }

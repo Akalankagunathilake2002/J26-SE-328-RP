@@ -29,7 +29,6 @@ import {
 } from "./types";
 import {
   profileApi,
-  type SkillProficiencyOut,
   type SkillProficiencyUpdateItem,
 } from "@/lib/profileApi";
 import {
@@ -51,22 +50,24 @@ interface SubmitFeedbackState {
   variant: "error" | "warning";
 }
 
-// Maps backend v1.2 industry profile snapshots into ROLE/VACANCY selector options
+// Maps backend v1.2 industry profile snapshots into eligible ROLE/VACANCY selector options
 function mapProfilesToOptions(profiles: IndustryProfileItem[]): TargetRoleOption[] {
-  return profiles.map((p) => {
-    const profileType: "ROLE" | "VACANCY" =
-      p.profile_type === "VACANCY" ? "VACANCY" : "ROLE";
-    const levelText = formatCareerLevel(p.career_level);
-    return {
-      id: p.industry_profile_id,
-      roleId: p.role_id || p.industry_profile_id,
-      profileType,
-      label: p.career_level ? `${p.role_name} — ${levelText}` : p.role_name,
-      roleName: p.role_name,
-      careerLevel: levelText,
-      domainName: p.domain_name || p.domain || "Information Technology",
-    };
-  });
+  return profiles
+    .filter((p) => p.is_eligible_for_readiness !== false)
+    .map((p) => {
+      const profileType: "ROLE" | "VACANCY" =
+        p.profile_type === "VACANCY" ? "VACANCY" : "ROLE";
+      const levelText = formatCareerLevel(p.career_level);
+      return {
+        id: p.industry_profile_id,
+        roleId: p.role_id || p.industry_profile_id,
+        profileType,
+        label: p.career_level ? `${p.role_name} — ${levelText}` : p.role_name,
+        roleName: p.role_name,
+        careerLevel: levelText,
+        domainName: p.domain_name || p.domain || "Information Technology",
+      };
+    });
 }
 
 // Target role/vacancy selection, proficiency check, and analysis trigger panel
@@ -89,12 +90,6 @@ export function StartAnalysisPanel({
   const [questionnaireSkills, setQuestionnaireSkills] = useState<ProficiencyQuestionnaireSkill[]>([]);
   const [questionnaireSubmitting, setQuestionnaireSubmitting] = useState(false);
   const [questionnaireError, setQuestionnaireError] = useState<string | null>(null);
-
-  // Track proficiency updates persisted during this session so C03 receives the newest C02 version
-  const [latestProfileId, setLatestProfileId] = useState<string | undefined>(undefined);
-  const [persistedProficiencies, setPersistedProficiencies] = useState<
-    Record<string, Pick<SkillProficiencyOut, "proficiency_level" | "proficiency_source">>
-  >({});
 
   const [isLoadingModalOpen, setIsLoadingModalOpen] = useState(false);
   const [isApiDone, setIsApiDone] = useState(false);
@@ -256,15 +251,16 @@ export function StartAnalysisPanel({
     setIsCheckingProficiency(true);
 
     try {
-      const [savedProfile, targetDetail] = await Promise.all([
+      const [savedProfile, latestProficiency, targetDetail] = await Promise.all([
         profileApi.getAuthenticatedSavedProfile(),
+        profileApi.getAuthenticatedProficiency(),
         readinessApi.getIndustryProfile(selectedRoleId),
       ]);
 
       const needingInput = extractSkillsNeedingProficiency(
         targetDetail.requirements || [],
         savedProfile?.skills || [],
-        persistedProficiencies,
+        latestProficiency?.skills || [],
       );
 
       if (needingInput.length > 0) {
@@ -273,7 +269,7 @@ export function StartAnalysisPanel({
         return;
       }
 
-      await launchAnalysis(latestProfileId);
+      await launchAnalysis(latestProficiency?.profile_id);
     } catch (err) {
       setSubmitFeedback({
         variant: "error",
@@ -293,18 +289,6 @@ export function StartAnalysisPanel({
     setQuestionnaireError(null);
     try {
       const updated = await profileApi.saveProficiency(items);
-      const nextOverrides: Record<
-        string,
-        Pick<SkillProficiencyOut, "proficiency_level" | "proficiency_source">
-      > = { ...persistedProficiencies };
-      for (const skill of updated.skills) {
-        nextOverrides[skill.skill_id] = {
-          proficiency_level: skill.proficiency_level,
-          proficiency_source: skill.proficiency_source,
-        };
-      }
-      setPersistedProficiencies(nextOverrides);
-      setLatestProfileId(updated.profile_id);
       setIsQuestionnaireOpen(false);
       await launchAnalysis(updated.profile_id);
     } catch (err) {
