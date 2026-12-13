@@ -115,7 +115,6 @@ function StartPanel({
   onStart: (profile: InterviewProfile) => void;
   onCancel: () => void;
 }) {
-  const [analysis, setAnalysis] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [canRecord, setCanRecord] = useState(true);
   const [starting, setStarting] = useState(false);
@@ -140,7 +139,7 @@ function StartPanel({
       level: result.session.experience_level,
       skills: [],
       summary: "",
-      analysisConsent: analysis,
+      analysisConsent: false, // feedback on delivery is for practice interviews
       durationMinutes: result.session.duration_minutes,
       // A company's interview is always recorded (the candidate agreed above); only the company watches it
       record: canRecord,
@@ -157,26 +156,21 @@ function StartPanel({
   return (
     <div className="space-y-3 border-t-2 border-ink/20 pt-3">
       <p className="text-sm text-ink">
-        Elena interviews you for about {i.duration_minutes} minutes. {i.company_name} sees your scores, feedback and the
-        recording when you finish. Find a quiet place, and allow the camera and microphone when the browser asks.
+        Elena, an AI interviewer, talks with you for about {i.duration_minutes} minutes. Find a quiet place, and allow the camera and microphone when the browser asks.
       </p>
       <label className="flex cursor-pointer items-start gap-2 border-2 border-ink bg-white p-3 text-sm text-ink">
         <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-1 size-4 accent-brand-blue" />
         <span>
-          <b>I agree that this interview is recorded</b> (my camera and microphone, and Elena&apos;s questions) and that the
-          recording is shared only with {i.company_name}, who watch it in their Skillaro dashboard. Skillaro stores it
-          privately; I won&apos;t get a copy.
+          <b>I agree that this interview is recorded and that {i.company_name} may watch it live</b> (my camera and
+          microphone, and Elena&apos;s questions). My answers are scored by AI, and the recording and results go only to{" "}
+          {i.company_name}; I won&apos;t get a copy.
         </span>
       </label>
       {!canRecord && (
         <p className="text-sm font-bold text-ink">
-          This browser can&apos;t record the interview. Use Chrome or Edge on a computer so {i.company_name} gets the recording.
+          This browser can&apos;t record the interview. Use Chrome or Edge on a computer so {i.company_name} can see it.
         </p>
       )}
-      <label className="flex cursor-pointer items-start gap-2 text-sm text-ink">
-        <input type="checkbox" checked={analysis} onChange={(e) => setAnalysis(e.target.checked)} className="mt-1 size-4 accent-brand-blue" />
-        <span>Also give me delivery feedback from the camera (eye contact, pace; analysed in this browser only)</span>
-      </label>
       {error && <p className="text-sm font-bold text-ink">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <button

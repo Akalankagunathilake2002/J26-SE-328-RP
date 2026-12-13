@@ -324,6 +324,8 @@ export interface InterviewReport {
     strengths: string[];
     missing_concepts: string[];
     areas_for_improvement: string[];
+    technical_feedback?: string | null;
+    communication_feedback?: string | null;
   }[];
 }
 
@@ -748,11 +750,19 @@ export const ragApi = {
   },
 
   /** Sends an introduction or closing answer; returns what the interviewer says back */
-  async respondToAnswer(turnId: string, transcript: string, studentId: string): Promise<ConversationReply> {
+  async respondToAnswer(turnId: string, transcript: string, studentId: string, pace?: DeliveryTelemetry): Promise<ConversationReply> {
     const res = await fetch(`${API_BASE}/api/v1/interview/respond`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ turn_id: turnId, transcript, student_id: studentId }),
+      body: JSON.stringify({
+        turn_id: turnId,
+        transcript,
+        student_id: studentId,
+        speaking_duration_seconds: pace?.speaking_duration_seconds,
+        words_per_minute: pace?.words_per_minute,
+        filler_words_count: pace?.filler_words_count,
+        pause_ratio: pace?.pause_ratio,
+      }),
     });
     if (!res.ok) {
       throw await apiError(res, "Interview reply error");
@@ -797,6 +807,11 @@ export const ragApi = {
 
   /** Marks the interview completed and returns its report */
   async endInterview(sessionId: string): Promise<InterviewReport> {
+    return (await this.closeInterview(sessionId)) as InterviewReport;
+  },
+
+  /** Ends an interview. A company's interview only confirms it; its report is for the company. */
+  async closeInterview(sessionId: string): Promise<unknown> {
     const res = await fetch(`${API_BASE}/api/v1/interview/${encodeURIComponent(sessionId)}/end`, { method: "POST" });
     if (!res.ok) {
       throw await apiError(res, "End interview error");

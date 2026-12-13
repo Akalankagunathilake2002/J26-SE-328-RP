@@ -288,12 +288,12 @@ function Interviews({ invitations, firstName }: { invitations: Invitation[] | nu
                 <Pill tone={status.tone}>{status.label}</Pill>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {i.status === "completed" || i.status === "in_progress" ? (
+                {i.status !== "cancelled" && i.status !== "missed" ? (
                   <Link
                     href={`/company/interviews/${i.id}`}
                     className="inline-flex min-h-8 items-center rounded-[10px] bg-[#d0ffa4] px-3 text-[13px] font-bold text-[#1f3a00] hover:bg-[#bff58a]"
                   >
-                    {i.status === "completed" ? (i.has_recording ? "Watch recording & report" : "View interview report") : "View progress"}
+                    {i.status === "completed" ? (i.has_recording ? "Watch recording & report" : "View interview report") : i.status === "in_progress" ? "Watch live" : "Open interview page"}
                   </Link>
                 ) : null}
                 {i.meet_link && i.status !== "cancelled" && (

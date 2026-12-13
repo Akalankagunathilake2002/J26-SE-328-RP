@@ -105,6 +105,8 @@ export class InterviewRecorder {
   private dest: MediaStreamAudioDestinationNode | null = null;
   private startedAt = 0;
   private mimeType = "";
+  /** The composed picture and sound while recording, e.g. to show the interview live */
+  stream: MediaStream | null = null;
 
   constructor(private sources: RecorderSources) {
     this.canvas.width = WIDTH;
@@ -133,7 +135,7 @@ export class InterviewRecorder {
     this.draw(ctx2d);
     this.timer = setInterval(() => this.draw(ctx2d), 1000 / FPS);
 
-    const stream = new MediaStream([...this.canvas.captureStream(FPS).getVideoTracks(), ...this.dest.stream.getAudioTracks()]);
+    const stream = (this.stream = new MediaStream([...this.canvas.captureStream(FPS).getVideoTracks(), ...this.dest.stream.getAudioTracks()]));
     this.mimeType = MIME_TYPES.find((t) => MediaRecorder.isTypeSupported(t)) ?? "";
     this.recorder = new MediaRecorder(stream, {
       mimeType: this.mimeType,
