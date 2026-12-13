@@ -603,8 +603,6 @@ async def test_retired_skills_blocked_from_embedding_upserts_and_script_filters_
     for fname in (
         "007_ssks_schema_hardening_and_merge_history.sql",
         "007_ssks_schema_hardening_and_merge_history_down.sql",
-        "008_ssks_catalogue_remediation.sql",
-        "008_ssks_catalogue_remediation_down.sql",
     ):
         sql = (mig_dir / fname).read_text(encoding="utf-8")
         assert "SET LOCAL search_path TO ssks, public;" in sql

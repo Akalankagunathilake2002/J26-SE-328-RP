@@ -574,12 +574,13 @@ class ReadinessSnapshotRepository:
         normalized_status = status_filter.strip().upper() if status_filter else None
         if normalized_status == "ALL":
             normalized_status = None
-        if normalized_status == "PUBLISHED":
-            stmt = stmt.where(live_eligible_c01_clause())
-        elif normalized_status == "UNPUBLISHED":
-            stmt = stmt.where(c01.profile_status != "PUBLISHED")
-        elif normalized_status is not None:
-            stmt = stmt.where(c01.profile_status == normalized_status)
+        if not latest_only:
+            if normalized_status == "PUBLISHED":
+                stmt = stmt.where(live_eligible_c01_clause())
+            elif normalized_status == "UNPUBLISHED":
+                stmt = stmt.where(c01.profile_status != "PUBLISHED")
+            elif normalized_status is not None:
+                stmt = stmt.where(c01.profile_status == normalized_status)
 
         if domain_id:
             stmt = stmt.where(IndustryProfile.domain_id == domain_id)
@@ -640,6 +641,20 @@ class ReadinessSnapshotRepository:
                     seen.add(key)
                     deduped.append(entry)
             entries = deduped
+            if normalized_status == "PUBLISHED":
+                entries = [
+                    e
+                    for e in entries
+                    if e.live_profile_status == "PUBLISHED" and e.is_eligible_for_readiness
+                ]
+            elif normalized_status == "UNPUBLISHED":
+                entries = [
+                    e
+                    for e in entries
+                    if not (e.live_profile_status == "PUBLISHED" and e.is_eligible_for_readiness)
+                ]
+            elif normalized_status is not None:
+                entries = [e for e in entries if e.live_profile_status == normalized_status]
 
         entries.sort(
             key=lambda e: (
