@@ -54,9 +54,9 @@ export function JobReadinessAction({
   studentName,
   initialEligibleVacancy,
 }: JobReadinessActionProps) {
-  const [eligibleVacancy, setEligibleVacancy] = useState<IndustryProfileItem | null>(
-    initialEligibleVacancy ?? null,
-  );
+  const [fetchedVacancy, setFetchedVacancy] = useState<IndustryProfileItem | null>(null);
+  const eligibleVacancy =
+    initialEligibleVacancy !== undefined ? initialEligibleVacancy : fetchedVacancy;
   const [isCheckingProficiency, setIsCheckingProficiency] = useState(false);
   const [isQuestionnaireOpen, setIsQuestionnaireOpen] = useState(false);
   const [questionnaireSkills, setQuestionnaireSkills] = useState<ProficiencyQuestionnaireSkill[]>([]);
@@ -71,24 +71,20 @@ export function JobReadinessAction({
 
   useEffect(() => {
     if (initialEligibleVacancy !== undefined) {
-      setEligibleVacancy(initialEligibleVacancy);
       return;
     }
 
     let ignore = false;
-    setEligibleVacancy(null);
-    setErrorMessage(null);
-
     readinessApi
       .getIndustryProfiles({ profile_type: "VACANCY", status: "PUBLISHED" })
       .then((profiles) => {
         if (ignore) return;
-        setEligibleVacancy(findEligibleVacancyProfile(profiles, jobVacancyId));
+        setFetchedVacancy(findEligibleVacancyProfile(profiles, jobVacancyId));
       })
       .catch(() => {
         // Hide the readiness action quietly when eligibility cannot be confirmed.
         if (!ignore) {
-          setEligibleVacancy(null);
+          setFetchedVacancy(null);
         }
       });
 

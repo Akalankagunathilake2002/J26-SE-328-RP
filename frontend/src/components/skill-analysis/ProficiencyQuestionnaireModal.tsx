@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -172,15 +172,18 @@ export function ProficiencyQuestionnaireModal({
   onSubmit,
   onSkipAll,
 }: ProficiencyQuestionnaireModalProps) {
+  const [activeKey, setActiveKey] = useState("");
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, QuestionnaireChoice>>({});
 
-  useEffect(() => {
+  const nextKey = isOpen ? `${targetLabel}:${skills.length}` : "";
+  if (nextKey !== activeKey) {
+    setActiveKey(nextKey);
     if (isOpen) {
       setCurrentIndex(0);
       setAnswers({});
     }
-  }, [isOpen, targetLabel, skills.length]);
+  }
 
   if (!isOpen || skills.length === 0) {
     return null;
