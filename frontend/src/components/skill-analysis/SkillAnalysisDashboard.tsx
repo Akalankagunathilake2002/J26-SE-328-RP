@@ -86,13 +86,48 @@ export function SkillAnalysisDashboard({
     return deriveOverviewStats(historyItems, totalCount);
   }, [historyItems, totalCount]);
 
+  const syncAnalysisIdQueryParam = useCallback((analysisId: string | null) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (analysisId) {
+      url.searchParams.set("analysisId", analysisId);
+    } else {
+      url.searchParams.delete("analysisId");
+    }
+    window.history.replaceState(null, "", url.toString());
+  }, []);
+
+  // Reopen persisted result when refreshing with ?analysisId=<uuid>
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const urlAnalysisId = new URLSearchParams(window.location.search).get("analysisId");
+    if (!urlAnalysisId) return;
+    let ignore = false;
+    fetchDetailedAnalysisResult(urlAnalysisId, { useStudentProxy: true })
+      .then((result) => {
+        if (ignore) return;
+        setActiveResult(result);
+        setIsResultModalOpen(true);
+      })
+      .catch((err) => {
+        if (ignore) return;
+        setHistoryError(
+          err instanceof Error ? err.message : "Failed to load persisted analysis result.",
+        );
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
   // Called when a new analysis completes successfully from the StartAnalysisPanel
   const handleAnalysisSuccess = (analysisId: string, result: DetailedAnalysisResult) => {
     // Refresh history and overview statistics
     fetchHistory();
-    // Open detailed results modal
+    // Open detailed results modal and persist selection in URL for browser refresh
     setActiveResult(result);
     setIsResultModalOpen(true);
+    syncAnalysisIdQueryParam(analysisId);
   };
 
   // Open detailed report modal for any historical analysis record
@@ -103,6 +138,7 @@ export function SkillAnalysisDashboard({
       });
       setActiveResult(result);
       setIsResultModalOpen(true);
+      syncAnalysisIdQueryParam(analysisId);
     } catch (err) {
       setHistoryError(
         err instanceof Error ? err.message : "Failed to load detailed analysis report.",
@@ -144,7 +180,10 @@ export function SkillAnalysisDashboard({
       {/* Shared Results Modal */}
       <CareerReadinessResultModal
         isOpen={isResultModalOpen}
-        onClose={() => setIsResultModalOpen(false)}
+        onClose={() => {
+          setIsResultModalOpen(false);
+          syncAnalysisIdQueryParam(null);
+        }}
         data={activeResult}
         studentName={studentName}
       />

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, BarChart3, Briefcase, CheckCircle2, Download, Info, Loader2, MinusCircle, Settings, X } from "lucide-react";
 
 import {
+  formatAnalysisDate,
   formatReadinessPercentage,
   isMatchedSkillResult,
   isMissingSkillResult,
@@ -30,22 +31,6 @@ export function CareerReadinessResultModal({
   studentName,
 }: CareerReadinessResultModalProps) {
   const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
-  const [activeDataKey, setActiveDataKey] = useState<string>("");
-  const [showAllMatched, setShowAllMatched] = useState(false);
-  const [showAllMissing, setShowAllMissing] = useState(false);
-  const [showAllPriorities, setShowAllPriorities] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-
-  // Reset toggles during render when opening a new analysis record without triggering cascading renders
-  const currentKey = data ? `${data.analysisId}-${data.roleName}` : "";
-  if (currentKey !== activeDataKey) {
-    setActiveDataKey(currentKey);
-    setShowAllMatched(false);
-    setShowAllMissing(false);
-    setShowAllPriorities(false);
-    setDownloadError(null);
-  }
 
   // Close modal when Escape key is pressed and lock body scroll
   useEffect(() => {
@@ -65,6 +50,45 @@ export function CareerReadinessResultModal({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen, onClose]);
+
+  if (!isOpen || !data || !isClient) {
+    return null;
+  }
+
+  return createPortal(
+    <CareerReadinessResultContent
+      data={data}
+      studentName={studentName}
+      onClose={onClose}
+    />,
+    document.body
+  );
+}
+
+export function CareerReadinessResultContent({
+  data,
+  studentName,
+  onClose,
+}: {
+  data: DetailedAnalysisResult;
+  studentName?: string;
+  onClose: () => void;
+}) {
+  const [activeDataKey, setActiveDataKey] = useState<string>("");
+  const [showAllMatched, setShowAllMatched] = useState(false);
+  const [showAllMissing, setShowAllMissing] = useState(false);
+  const [showAllPriorities, setShowAllPriorities] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const currentKey = `${data.analysisId}-${data.roleName}`;
+  if (currentKey !== activeDataKey) {
+    setActiveDataKey(currentKey);
+    setShowAllMatched(false);
+    setShowAllMissing(false);
+    setShowAllPriorities(false);
+    setDownloadError(null);
+  }
 
   // Filter skills into matched, missing, and unassessed lists without collapsing unassessed into missing
   const { matchedList, missingList, unassessedList } = useMemo(() => {
@@ -107,10 +131,6 @@ export function CareerReadinessResultModal({
     }
   };
 
-  if (!isOpen || !data || !isClient) {
-    return null;
-  }
-
   // Circular donut score dimensions and calculations
   const radius = 44;
   const circumference = 2 * Math.PI * radius;
@@ -136,7 +156,7 @@ export function CareerReadinessResultModal({
   const visibleMissing = showAllMissing ? missingList : missingList.slice(0, 4);
   const visiblePriorities = showAllPriorities ? data.prioritySkills : data.prioritySkills.slice(0, 4);
 
-  return createPortal(
+  return (
     <div
       role="dialog"
       aria-modal="true"
@@ -162,11 +182,21 @@ export function CareerReadinessResultModal({
               >
                 Career Readiness Result
               </h2>
-              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-ink/75 font-semibold mt-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs text-ink/75 font-semibold mt-0.5">
                 <Briefcase className="size-3 shrink-0 text-ink/70" />
                 <span>
                   {data.roleName} {data.careerLevel ? `— ${data.careerLevel}` : ""}
                 </span>
+                {data.profileType && (
+                  <span className="px-1.5 py-0.5 rounded border border-ink bg-white text-[9px] font-black uppercase text-ink">
+                    {data.profileType === "VACANCY" ? "Job Ad" : "Career Role"}
+                  </span>
+                )}
+                {data.analysisDate && (
+                  <span className="text-[10px] text-ink/60 font-bold">
+                    · {formatAnalysisDate(data.analysisDate)}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -210,8 +240,8 @@ export function CareerReadinessResultModal({
                   <span className="font-black text-2xl sm:text-3xl text-ink leading-none">
                     {scoreDisplay}
                   </span>
-                  <span className="text-[9px] sm:text-[10px] font-extrabold tracking-widest text-muted uppercase mt-0.5">
-                    Readiness
+                  <span className="text-[9px] sm:text-[10px] font-extrabold tracking-widest text-muted uppercase mt-0.5 text-center leading-tight">
+                    Skill Readiness
                   </span>
                 </div>
               </div>
@@ -331,21 +361,34 @@ export function CareerReadinessResultModal({
                       return (
                         <div
                           key={skill.id}
-                          className="flex items-center justify-between gap-1.5 text-xs font-bold text-ink"
+                          className="flex flex-col gap-0.5 text-xs font-bold text-ink"
                           title={
                             provenanceLabel
                               ? `${skill.requiredSkillName} (${provenanceLabel})`
                               : skill.requiredSkillName
                           }
                         >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <CheckCircle2 className="size-3.5 text-emerald-600 fill-emerald-100 shrink-0" />
-                            <span className="truncate">{skill.requiredSkillName}</span>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <CheckCircle2 className="size-3.5 text-emerald-600 fill-emerald-100 shrink-0" />
+                              <span className="truncate">{skill.requiredSkillName}</span>
+                            </div>
+                            {hasRelatedSource && (
+                              <span className="text-[10px] font-semibold text-muted shrink-0 truncate max-w-[95px]">
+                                via {skill.matchedSkillName}
+                              </span>
+                            )}
                           </div>
-                          {hasRelatedSource && (
-                            <span className="text-[10px] font-semibold text-muted shrink-0 truncate max-w-[95px]">
-                              via {skill.matchedSkillName}
-                            </span>
+                          {(skill.userProficiency ||
+                            skill.requiredProficiency ||
+                            typeof skill.evidenceConfidence === "number") && (
+                            <div className="pl-5 text-[10px] font-medium text-muted flex flex-wrap gap-x-2">
+                              {skill.userProficiency && <span>You: {skill.userProficiency}</span>}
+                              {skill.requiredProficiency && <span>Req: {skill.requiredProficiency}</span>}
+                              {typeof skill.evidenceConfidence === "number" && (
+                                <span>Conf: {Math.round(skill.evidenceConfidence * 100)}%</span>
+                              )}
+                            </div>
                           )}
                         </div>
                       );
@@ -392,10 +435,19 @@ export function CareerReadinessResultModal({
                     visibleMissing.map((skill) => (
                       <div
                         key={skill.id}
-                        className="flex items-center gap-1.5 text-xs font-bold text-ink"
+                        className="flex items-center justify-between gap-1.5 text-xs font-bold text-ink"
                       >
-                        <MinusCircle className="size-3.5 text-amber-500 fill-amber-100 shrink-0" />
-                        <span className="truncate" title={skill.requiredSkillName}>{skill.requiredSkillName}</span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <MinusCircle className="size-3.5 text-amber-500 fill-amber-100 shrink-0" />
+                          <span className="truncate" title={skill.requiredSkillName}>
+                            {skill.requiredSkillName}
+                          </span>
+                        </div>
+                        {skill.requiredProficiency && (
+                          <span className="text-[10px] font-semibold text-muted shrink-0">
+                            Req: {skill.requiredProficiency}
+                          </span>
+                        )}
                       </div>
                     ))
                   )}
@@ -483,86 +535,133 @@ export function CareerReadinessResultModal({
           </div>
 
           {/* Separate Non-Skill Dimensions: Education & Experience (excluded from Skill Readiness %) */}
-          {((data.educationResults?.length ?? 0) > 0 || (data.experienceResults?.length ?? 0) > 0) && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-              {(data.educationResults?.length ?? 0) > 0 && (
-                <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
-                  <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
-                    Education Comparison (Separate)
-                  </h4>
-                  <div className="flex flex-col gap-2">
-                    {data.educationResults?.map((edu) => (
-                      <div
-                        key={edu.id}
-                        className="rounded-xl border border-ink/20 bg-slate-50 p-2 text-xs text-ink"
-                      >
-                        <div className="flex items-center justify-between gap-2 font-bold">
-                          <span>{edu.requiredQualificationLevel || "Education Requirement"}</span>
-                          <div className="flex items-center gap-1.5">
-                            <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
-                              {edu.isMandatory === true
-                                ? "Mandatory"
-                                : edu.isMandatory === false
-                                  ? "Optional"
-                                  : "Mandatory: Unspecified"}
-                            </span>
-                            <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
-                              {edu.assessmentStatus}
-                            </span>
-                          </div>
-                        </div>
-                        {edu.notes && (
-                          <p className="mt-1 text-[11px] text-muted leading-snug">{edu.notes}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {(data.experienceResults?.length ?? 0) > 0 && (
-                <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
-                  <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
-                    Experience Comparison (Separate)
-                  </h4>
-                  <div className="flex flex-col gap-2">
-                    {data.experienceResults?.map((exp) => (
-                      <div
-                        key={exp.id}
-                        className="rounded-xl border border-ink/20 bg-slate-50 p-2 text-xs text-ink"
-                      >
-                        <div className="flex items-center justify-between gap-2 font-bold">
-                          <span>
-                            {exp.requiredMonths !== null
-                              ? `Min ${exp.requiredMonths} mo required`
-                              : "Experience Requirement"}
-                            {exp.qualifyingMonths !== null
-                              ? ` • ${exp.qualifyingMonths} mo verified`
-                              : ""}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+            <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
+              <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
+                Education Comparison (Separate)
+              </h4>
+              {(data.educationResults?.length ?? 0) === 0 ? (
+                <p className="text-xs font-medium text-muted">
+                  No education requirements specified for this target.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {data.educationResults?.map((edu) => (
+                    <div
+                      key={edu.id}
+                      className="rounded-xl border border-ink/20 bg-slate-50 p-2.5 text-xs text-ink space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-bold flex-wrap">
+                        <span>{edu.requiredQualificationLevel || "Education Requirement"}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
+                            {edu.isMandatory === true
+                              ? "Mandatory"
+                              : edu.isMandatory === false
+                                ? "Preferred"
+                                : "Mandatory: Unspecified"}
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
-                              {exp.relevantExperienceRequired === true
-                                ? "Relevant Role Required"
-                                : exp.relevantExperienceRequired === false
-                                  ? "General Experience"
-                                  : "Relevance: Unspecified"}
-                            </span>
-                            <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
-                              {exp.assessmentStatus}
-                            </span>
-                          </div>
+                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                            {edu.assessmentStatus}
+                          </span>
                         </div>
-                        {exp.notes && (
-                          <p className="mt-1 text-[11px] text-muted leading-snug">{exp.notes}</p>
-                        )}
                       </div>
-                    ))}
-                  </div>
+                      {(edu.acceptedFields.length > 0 || edu.completionRequirement) && (
+                        <p className="text-[11px] text-ink/80">
+                          {edu.acceptedFields.length > 0
+                            ? `Fields: ${edu.acceptedFields.join(", ")}`
+                            : ""}
+                          {edu.acceptedFields.length > 0 && edu.completionRequirement ? " · " : ""}
+                          {edu.completionRequirement
+                            ? `Required status: ${edu.completionRequirement}`
+                            : ""}
+                        </p>
+                      )}
+                      <p className="text-[11px] font-semibold text-ink/90">
+                        Student qualification:{" "}
+                        {edu.studentQualificationLevel ||
+                        edu.studentFieldOfStudy ||
+                        edu.studentCompletionStatus
+                          ? [
+                              edu.studentQualificationLevel,
+                              edu.studentFieldOfStudy,
+                              edu.studentCompletionStatus,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : "No matching student qualification recorded"}
+                      </p>
+                      {edu.notes && (
+                        <p className="text-[11px] text-muted leading-snug">{edu.notes}</p>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-          )}
+
+            <div className="bg-white border-2 border-ink rounded-2xl p-3.5 shadow-[3px_3px_0px_#000]">
+              <h4 className="font-black text-[11px] sm:text-xs tracking-wide text-ink uppercase mb-2">
+                Experience Comparison (Separate)
+              </h4>
+              {(data.experienceResults?.length ?? 0) === 0 ? (
+                <p className="text-xs font-medium text-muted">
+                  No experience requirements specified for this target.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {data.experienceResults?.map((exp) => (
+                    <div
+                      key={exp.id}
+                      className="rounded-xl border border-ink/20 bg-slate-50 p-2.5 text-xs text-ink space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-bold flex-wrap">
+                        <span>
+                          {exp.requiredMonths !== null
+                            ? `Min ${exp.requiredMonths} mo required`
+                            : exp.minimumYears !== null
+                              ? `Min ${exp.minimumYears} yr required`
+                              : "Experience Requirement"}
+                          {exp.qualifyingMonths !== null
+                            ? ` • ${exp.qualifyingMonths} mo qualifying`
+                            : ""}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded border border-ink/30 px-1.5 py-0.5 text-[10px] bg-white text-ink/80">
+                            {exp.relevantExperienceRequired === true
+                              ? "Relevant Role Required"
+                              : exp.relevantExperienceRequired === false
+                                ? "General Experience"
+                                : "Relevance: Unspecified"}
+                          </span>
+                          <span className="rounded border border-ink px-1.5 py-0.5 text-[10px] bg-white">
+                            {exp.assessmentStatus}
+                          </span>
+                        </div>
+                      </div>
+                      {exp.evidence && exp.evidence.length > 0 && (
+                        <ul className="space-y-0.5 pl-3 list-disc text-[11px] text-ink/85">
+                          {exp.evidence.map((ev) => (
+                            <li key={ev.id}>
+                              <span className="font-semibold">
+                                {ev.position || ev.experienceType || "Experience record"}
+                              </span>
+                              {ev.isExcluded
+                                ? ` — Excluded (${ev.exclusionReason || "not counted"})`
+                                : ` — ${ev.countedMonths} mo counted`}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {exp.notes && (
+                        <p className="text-[11px] text-muted leading-snug">{exp.notes}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
 
           {/* Unassessed Requirements Notice (excluded from scoring, not treated as missing) */}
           {(data.unassessedCount > 0 || unassessedList.length > 0) && (
@@ -616,8 +715,7 @@ export function CareerReadinessResultModal({
           </button>
         </div>
       </div>
-    </div>,
-    document.body
+    </div>
   );
 }
 

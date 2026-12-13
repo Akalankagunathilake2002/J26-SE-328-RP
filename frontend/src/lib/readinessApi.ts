@@ -868,7 +868,9 @@ export interface DetailedAnalysisResult {
   analysisId: string;
   roleId: string;
   roleName: string;
+  profileType?: "ROLE" | "VACANCY" | null;
   careerLevel: string;
+  analysisDate?: string | null;
   status: AnalysisStatus;
   readinessScore: number | null;
   baselineReadinessScore?: number | null;
@@ -1434,7 +1436,14 @@ export async function fetchDetailedAnalysisResult(
     analysisId: detail.analysis_id || analysisId,
     roleId: detail.role_id || detail.industry_profile_id || "",
     roleName: detail.role_name || report?.roleName || "Target Role",
+    profileType:
+      detail.profile_type === "VACANCY"
+        ? "VACANCY"
+        : detail.profile_type === "ROLE"
+          ? "ROLE"
+          : null,
     careerLevel: formatCareerLevel(detail.career_level),
+    analysisDate: detail.completed_at || detail.started_at || null,
     status: detail.status,
     readinessScore: score,
     baselineReadinessScore: baselineRounded,

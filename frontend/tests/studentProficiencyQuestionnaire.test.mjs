@@ -78,6 +78,7 @@ function compileModules() {
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
     "components/skill-analysis/ProgressAndMatches.tsx",
+    "components/skill-analysis/RecentAnalysisHistory.tsx",
     "components/skill-analysis/CareerReadinessLoadingModal.tsx",
     "components/skill-analysis/CareerReadinessResultModal.tsx",
     "components/skill-analysis/StartAnalysisPanel.tsx",
@@ -119,6 +120,8 @@ function compileModules() {
     studentAnalysesRoute: cjsRequire("./app/api/readiness/student/analyses/route.js"),
     questionnaire: cjsRequire("./components/skill-analysis/ProficiencyQuestionnaireModal.js"),
     progressAndMatches: cjsRequire("./components/skill-analysis/ProgressAndMatches.js"),
+    recentHistory: cjsRequire("./components/skill-analysis/RecentAnalysisHistory.js"),
+    resultModal: cjsRequire("./components/skill-analysis/CareerReadinessResultModal.js"),
     startPanel: cjsRequire("./components/skill-analysis/StartAnalysisPanel.js"),
   };
 }
@@ -309,10 +312,12 @@ test("5. profileApi.saveProficiency & readinessApi student proxy calls handle su
         analysis_id: "ana-new",
         user_id: "student-1",
         industry_profile_id: "vac-1",
+        profile_type: "VACANCY",
         status: "COMPLETED",
         readiness_percentage: 82,
         readiness_band: "HIGH",
-        created_at: "2026-12-13T10:00:00Z",
+        started_at: "2026-12-13T10:00:00Z",
+        completed_at: "2026-12-13T10:01:00Z",
         matched_skills: [],
         gap_skills: [],
         unassessed_skills: [],
@@ -339,6 +344,8 @@ test("5. profileApi.saveProficiency & readinessApi student proxy calls handle su
   const detail = await fetchDetailedAnalysisResult("ana-new", { useStudentProxy: true });
   assert.equal(detail.analysisId, "ana-new");
   assert.equal(detail.readinessScore, 82);
+  assert.equal(detail.profileType, "VACANCY");
+  assert.equal(detail.analysisDate, "2026-12-13T10:01:00Z");
 
   // Validation error test
   globalThis.fetch = async () =>
@@ -492,4 +499,194 @@ test("9. GET /api/profile/proficiency and profileApi.getAuthenticatedProficiency
   const loaded = await profileApi.getAuthenticatedProficiency();
   assert.equal(loaded.profile_id, "prof-v4");
   assert.equal(loaded.skills[0].proficiency_level, "INTERMEDIATE");
+});
+
+test("10. RecentAnalysisHistory renders ROLE/VACANCY badges, persisted scores, and empty/error states", () => {
+  const { RecentAnalysisHistory } = mods.recentHistory;
+
+  const emptyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(RecentAnalysisHistory, {
+      items: [],
+      loading: false,
+    }),
+  );
+  assert.match(emptyHtml, /No analyses found/);
+
+  const errorHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(RecentAnalysisHistory, {
+      items: [],
+      loading: false,
+      error: "Readiness Engine unavailable (503)",
+    }),
+  );
+  assert.match(errorHtml, /Readiness Engine unavailable/);
+
+  const listHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(RecentAnalysisHistory, {
+      items: [
+        {
+          analysis_id: "ana-vac-1",
+          user_id: "u-1",
+          industry_profile_id: "vac-1",
+          role_name: "DevOps Vacancy",
+          profile_type: "VACANCY",
+          career_level: "JUNIOR",
+          status: "COMPLETED",
+          readiness_percentage: 78,
+          created_at: "2026-12-13T10:00:00Z",
+        },
+      ],
+      loading: false,
+    }),
+  );
+  assert.match(listHtml, /DevOps Vacancy/);
+  assert.match(listHtml, /Job Ad/);
+  assert.match(listHtml, /78%/);
+});
+
+test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY badge, education, experience evidence, and empty states", () => {
+  const { CareerReadinessResultContent } = mods.resultModal;
+
+  const fullHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(CareerReadinessResultContent, {
+      data: {
+        analysisId: "ana-edu-exp",
+        roleId: "RL-000003",
+        roleName: "Backend Engineer Vacancy",
+        profileType: "VACANCY",
+        careerLevel: "Junior",
+        analysisDate: "2026-12-13T10:00:00Z",
+        status: "COMPLETED",
+        readinessScore: 76,
+        tier: "MODERATE",
+        explanation: "Good core match.",
+        totalRequirements: 2,
+        assessableRequirements: 2,
+        satisfiedCount: 1,
+        partialCount: 0,
+        deficientCount: 0,
+        missingCount: 1,
+        unassessedCount: 0,
+        matchedCount: 1,
+        skills: [
+          {
+            id: "s-1",
+            requiredSkillName: "Python",
+            matchedSkillName: "Python",
+            resultStatus: "MATCHED",
+            userProficiency: "INTERMEDIATE",
+            requiredProficiency: "ADVANCED",
+            evidenceConfidence: 0.9,
+          },
+          {
+            id: "s-2",
+            requiredSkillName: "Kubernetes",
+            resultStatus: "MISSING",
+            requiredProficiency: "BEGINNER",
+          },
+        ],
+        prioritySkills: [],
+        educationResults: [
+          {
+            id: "edu-1",
+            educationRequirementId: "req-edu-1",
+            requiredQualificationLevel: "BACHELOR",
+            acceptedFields: ["Computer Science"],
+            completionRequirement: "COMPLETED",
+            isMandatory: true,
+            studentQualificationLevel: "BACHELOR",
+            studentFieldOfStudy: "Computer Science",
+            studentCompletionStatus: "COMPLETED",
+            assessmentStatus: "MET",
+            qualificationMatch: true,
+            fieldMatch: true,
+            completionMatch: true,
+            notes: "Meets SLQF level 6 requirement.",
+          },
+        ],
+        experienceResults: [
+          {
+            id: "exp-1",
+            experienceRequirementId: "req-exp-1",
+            minimumYears: 1,
+            requiredMonths: 12,
+            qualifyingMonths: 14,
+            relevantExperienceRequired: true,
+            acceptedExperienceTypes: ["FULL_TIME"],
+            experienceTypeMatch: true,
+            relevanceMatch: true,
+            assessmentStatus: "MET",
+            notes: "14 qualifying months after overlap deduplication.",
+            countedRecords: 1,
+            excludedRecords: 1,
+            evidence: [
+              {
+                id: "ev-1",
+                userExperienceId: "uexp-1",
+                position: "Junior Backend Engineer",
+                experienceType: "FULL_TIME",
+                countedMonths: 14,
+                isExcluded: false,
+              },
+              {
+                id: "ev-2",
+                userExperienceId: "uexp-2",
+                position: "Retail Assistant",
+                experienceType: "PART_TIME",
+                countedMonths: 0,
+                isExcluded: true,
+                exclusionReason: "unrelated role",
+              },
+            ],
+          },
+        ],
+      },
+      onClose: () => {},
+    }),
+  );
+
+  const cleanFullHtml = fullHtml.replace(/<!-- -->/g, "");
+  assert.match(cleanFullHtml, /76%/);
+  assert.match(cleanFullHtml, /Skill Readiness/);
+  assert.match(cleanFullHtml, /Job Ad/);
+  assert.match(cleanFullHtml, /Education Comparison \(Separate\)/);
+  assert.match(cleanFullHtml, /Student qualification: BACHELOR/);
+  assert.match(cleanFullHtml, /Experience Comparison \(Separate\)/);
+  assert.match(cleanFullHtml, /14 mo qualifying/);
+  assert.match(cleanFullHtml, /Junior Backend Engineer/);
+  assert.match(cleanFullHtml, /14 mo counted/);
+  assert.match(cleanFullHtml, /Retail Assistant/);
+  assert.match(cleanFullHtml, /Excluded \(unrelated role\)/);
+
+  const emptyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(CareerReadinessResultContent, {
+      data: {
+        analysisId: "ana-empty",
+        roleId: "RL-000001",
+        roleName: "Intern Role",
+        profileType: "ROLE",
+        careerLevel: "Intern",
+        status: "COMPLETED",
+        readinessScore: 100,
+        tier: "HIGH",
+        explanation: "All skills matched.",
+        totalRequirements: 1,
+        assessableRequirements: 1,
+        satisfiedCount: 1,
+        partialCount: 0,
+        deficientCount: 0,
+        missingCount: 0,
+        unassessedCount: 0,
+        matchedCount: 1,
+        skills: [],
+        prioritySkills: [],
+        educationResults: [],
+        experienceResults: [],
+      },
+      onClose: () => {},
+    }),
+  );
+
+  assert.match(emptyHtml, /No education requirements specified for this target/);
+  assert.match(emptyHtml, /No experience requirements specified for this target/);
 });
