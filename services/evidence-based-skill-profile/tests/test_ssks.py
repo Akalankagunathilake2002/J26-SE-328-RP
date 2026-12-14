@@ -12,11 +12,12 @@ from httpx import AsyncClient
 
 from app.config.settings import get_settings
 from app.integrations.ssks import (
-    ProposedSkill, SsksClient, SsksResolver, acceptable_name, default_ssks_resolver,
+    NORMALIZE_BATCH, STATUS_BATCH, ProposedSkill, SsksClient, SsksResolver, acceptable_name, default_ssks_resolver,
     load_proposable_skills,
 )
 from app.main import app
 from app.profile.ssks_link import CANDIDATE_PREFIX, link_profile, phrase_is_sendable
+from app.profile.structured import structured_rows
 from app.schemas.evidence import EvidenceType, SourceType
 from app.schemas.extraction import SectionType, UnlinkedSpan
 from tests.test_structured_profile import sample_profile
@@ -93,7 +94,8 @@ async def test_a_c02_skill_is_proposed_and_becomes_a_candidate():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("code", ["CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS"])
+@pytest.mark.parametrize("code", ["CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS",
+                                  "VERIFIED_ALIAS_EXISTS"])
 async def test_a_skill_ssks_already_has_is_verified(code):
     fake = FakeSsks(propose=lambda body: (409, {
         "detail": "exists", "error_code": code, "canonical_id": "SK-009999",
@@ -102,6 +104,17 @@ async def test_a_skill_ssks_already_has_is_verified(code):
 
     assert (mapping.status, mapping.skill_id, mapping.name) == (
         "VERIFIED", "SK-009999", "deep learning")
+
+
+@pytest.mark.anyio
+async def test_a_skill_ssks_knows_by_an_alias_is_not_proposed_again():
+    fake = FakeSsks(propose=lambda body: (409, {
+        "detail": "alias", "error_code": "VERIFIED_ALIAS_EXISTS", "entity_type": "SKILL",
+        "canonical_id": "SK-009999", "canonical_preferred_name": "deep learning"}))
+    ssks = resolver(fake)
+    await ssks.mappings(["C02-000001"])
+    assert (await ssks.mappings(["C02-000001"]))["C02-000001"].skill_id == "SK-009999"
+    assert len(fake.sent("/entities")) == 1
 
 
 @pytest.mark.anyio
@@ -260,6 +273,72 @@ async def test_proposals_per_build_are_limited():
     assert len(answers) == 2
 
 
+# SSKS refuses requests with more than 500 items (422), so long lists are sent in groups
+
+SSKS_LIMIT = 500
+
+
+@pytest.mark.anyio
+async def test_more_names_than_ssks_accepts_are_looked_up_in_groups():
+    def all_known(body):
+        if len(body["items"]) > SSKS_LIMIT:
+            return 422, {"detail": "too many items"}
+        return 200, {"results": [{"input_name": n, "status": "MATCHED", "canonical_id": f"SK-{n}",
+                                  "preferred_name": n} for n in body["items"]]}
+
+    names = [f"Skill {i}" for i in range(SSKS_LIMIT + 1)]
+    fake = FakeSsks(normalize=all_known)
+    answers = await resolver(fake).link_phrases(names)
+
+    assert {name: m.skill_id for name, m in answers.items()} == {n: f"SK-{n}" for n in names}
+    sent = [body["items"] for body in fake.sent("/skills")]
+    assert max(len(items) for items in sent) == NORMALIZE_BATCH <= SSKS_LIMIT
+    assert [name for items in sent for name in items] == names  # each name once
+
+
+@pytest.mark.anyio
+async def test_names_of_a_group_without_an_answer_are_asked_again():
+    def fails_on_the_second_group(body):
+        if len(fake.sent("/skills")) == 2:
+            return 503, {"detail": "busy"}
+        return 200, {"results": [{"input_name": n, "status": "MATCHED", "canonical_id": f"SK-{n}",
+                                  "preferred_name": n} for n in body["items"]]}
+
+    names = [f"Skill {i}" for i in range(NORMALIZE_BATCH + 1)]
+    fake = FakeSsks(normalize=fails_on_the_second_group)
+    ssks = resolver(fake)
+    assert list(await ssks.link_phrases(names)) == names[:NORMALIZE_BATCH]
+    assert list(await ssks.link_phrases(names)) == names
+    assert fake.sent("/skills")[-1] == {"items": names[NORMALIZE_BATCH:]}
+
+
+@pytest.mark.anyio
+async def test_more_candidates_than_ssks_accepts_are_checked_in_groups():
+    def approved(body):
+        ids = body["candidate_entity_ids"]
+        if len(ids) > SSKS_LIMIT:
+            return 422, {"detail": "too many items"}
+        return 200, {"results": [{"candidate_entity_id": i, "review_status": "APPROVED",
+                                  "canonical_id": "SK-010000"} for i in ids]}
+
+    fake = FakeSsks(status=approved)
+    ids = [uuid.uuid4() for _ in range(SSKS_LIMIT + 1)]
+    answers = await fake.client().statuses(ids)
+    assert list(answers) == ids
+    assert [len(b["candidate_entity_ids"]) for b in fake.sent("/status")] == [STATUS_BATCH, 1]
+
+
+@pytest.mark.anyio
+async def test_a_failed_group_of_candidates_is_not_taken_for_lost_ones():
+    def fails_on_the_second_group(body):
+        if len(fake.sent("/status")) == 2:
+            return 503, {"detail": "busy"}
+        return 200, {"results": []}
+
+    fake = FakeSsks(status=fails_on_the_second_group)
+    assert await fake.client().statuses([uuid.uuid4() for _ in range(STATUS_BATCH + 1)]) is None
+
+
 def test_names_follow_the_ssks_rules():
     assert acceptable_name("Power BI")
     assert not acceptable_name("Built the backend. Then tested it")
@@ -371,6 +450,20 @@ async def test_skills_ssks_knows_as_the_same_skill_become_one():
     assert merged.name == "Python" and merged.mapping_status == "VERIFIED"
     assert len(merged.mentions) == len(before["SK-000899"].mentions) + len(before["C02-000001"].mentions)
     assert len(linked.skills) == len(profile.skills) - 1
+
+
+@pytest.mark.anyio
+async def test_a_verified_c02_skill_is_shown_and_saved_under_the_ssks_name():
+    fake = FakeSsks(propose=lambda body: (409, {
+        "error_code": "VERIFIED_ALIAS_EXISTS", "canonical_id": "SK-009999",
+        "canonical_preferred_name": "Deep learning (neural networks)"}))
+    linked = await link_profile(sample_profile(), resolver(fake))
+
+    skill = next(s for s in linked.skills if s.ssks_skill_id == "SK-009999")
+    assert (skill.name, skill.mapping_status) == ("Deep learning (neural networks)", "VERIFIED")
+    _, rows, *_ = structured_rows(linked, uuid.uuid4(), "v1", datetime.now(UTC), {})
+    row = next(r for r in rows if r.skill_id == "SK-009999")
+    assert (row.standard_name, row.mapping_status) == ("Deep learning (neural networks)", "VERIFIED")
 
 
 @pytest.mark.anyio

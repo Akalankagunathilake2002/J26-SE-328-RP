@@ -54,8 +54,12 @@ SKILL_TYPES = {"PROGRAMMING_LANGUAGE", "PROGRAMMING_SKILL", "PROGRAMMING_PARADIG
                "SOFTWARE_OR_TOOL", "KNOWLEDGE", "OTHER_SKILL"}
 SKILL_NATURES = {"TECHNICAL", "BEHAVIOURAL", "OTHER"}
 # 409 answers from SSKS that still tell us where the name stands.
-CANONICAL_CODES = {"CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS"}
+CANONICAL_CODES = {"CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS", "VERIFIED_ALIAS_EXISTS"}
 PENDING_CODE = "PENDING_CANDIDATE_EXISTS"
+# SSKS accepts at most 500 items per request. Names go in smaller groups: SSKS compares every unknown
+# name with its whole list (about 0.06 s each, measured by C01), and a request must fit the timeout.
+NORMALIZE_BATCH = 50
+STATUS_BATCH = 500
 # SSKS's rules for a candidate name (its app/schemas/candidates.py), checked first so no request
 # is wasted, as C01 does.
 SSKS_MAX_WORDS = 12
@@ -163,7 +167,20 @@ class SsksClient:
             return None
 
     async def normalize(self, names: list[str]) -> dict[str, Lookup] | None:
-        """Name -> SSKS's answer, for up to 500 names in one call."""
+        """Name -> SSKS's answer, asked in groups of NORMALIZE_BATCH.
+
+        When a group gets no answer, the names answered so far are returned and the rest are left
+        out (asked again with the next build); None when SSKS answered nothing.
+        """
+        answers: dict[str, Lookup] = {}
+        for batch in _batches(names, NORMALIZE_BATCH):
+            found = await self._normalize_batch(batch)
+            if found is None:
+                return answers or None
+            answers.update(found)
+        return answers
+
+    async def _normalize_batch(self, names: list[str]) -> dict[str, Lookup] | None:
         response = await self._post("/normalize/skills", {"items": names})
         if response is None or response.status_code != 200:
             if response is not None:
@@ -208,7 +225,20 @@ class SsksClient:
         return None
 
     async def statuses(self, candidate_ids: list[uuid.UUID]) -> dict[uuid.UUID, SkillMapping] | None:
-        """Candidate ID -> its current mapping; candidates SSKS no longer knows are left out."""
+        """Candidate ID -> its current mapping; candidates SSKS no longer knows are left out.
+
+        Asked in groups of STATUS_BATCH. None when any group gets no answer: a candidate that was
+        not answered must not look like one SSKS no longer knows.
+        """
+        answers: dict[uuid.UUID, SkillMapping] = {}
+        for batch in _batches(candidate_ids, STATUS_BATCH):
+            found = await self._status_batch(batch)
+            if found is None:
+                return None
+            answers.update(found)
+        return answers
+
+    async def _status_batch(self, candidate_ids: list[uuid.UUID]) -> dict[uuid.UUID, SkillMapping] | None:
         response = await self._post("/candidates/entities/status",
                                     {"candidate_entity_ids": [str(i) for i in candidate_ids]})
         if response is None or response.status_code != 200:
@@ -217,6 +247,10 @@ class SsksClient:
             return None
         return {uuid.UUID(item["candidate_entity_id"]): _from_candidate(item)
                 for item in _json(response).get("results", [])}
+
+
+def _batches(items: list, size: int) -> list[list]:
+    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 def _json(response: httpx.Response) -> dict:
