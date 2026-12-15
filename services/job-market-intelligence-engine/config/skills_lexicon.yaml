@@ -7,6 +7,8 @@
 #   patterns  (optional) regular expressions, for spellings the aliases can't express
 #   sectors   (optional) only counted in ads from these sectors
 #             ("networking" means building relationships in HR and sales ads)
+#   exclude_after  (optional) words that, right after the match, mean it's a different term, not this
+#                  skill ("audit logging" is a security term, not the "Auditing" skill)
 #   ssk_id    the skill's ID in the Shared Skill Knowledge service; linked in step 7
 #
 # Notes: OCR misreads are added as aliases where they are common ("AIL" for "A/L").
@@ -158,7 +160,9 @@ skills:
   - {skill: Financial reporting & analysis, category: Domain knowledge, ssk_id: null,
      aliases: [financial reporting, financial analysis, financial statements, management accounts, forecasting,
                variance analysis]}
-  - {skill: Auditing, category: Domain knowledge, ssk_id: null, aliases: [audit, audits, auditing, internal audit]}
+  - {skill: Auditing, category: Domain knowledge, ssk_id: null, aliases: [audit, audits, auditing, internal audit],
+     # "Audit logging"/"audit trail(s)" is a security/engineering term, not this skill.
+     exclude_after: [log, logs, logging, trail, trails]}
   - {skill: Taxation, category: Domain knowledge, ssk_id: null, aliases: [tax, taxation, vat, income tax]}
   - {skill: Risk management, category: Domain knowledge, ssk_id: null,
      aliases: [risk management, risk assessment, risk assessments, risk analysis]}
@@ -172,7 +176,10 @@ skills:
      patterns: ['\breporting\b(?!\s+(?:to|line|directly))']}
   - {skill: Office administration, category: Domain knowledge, ssk_id: null,
      aliases: [administrative, office management, office administration, clerical],
-     patterns: ['(?<!business\s)(?<!hr\s)(?<!public\s)\badministration\b']}
+     patterns: ['(?<!business\s)(?<!hr\s)(?<!public\s)\badministration\b'],
+     # "Administrative dashboard/access/panel" etc. is a software feature or an access-control term, not
+     # someone doing office administration.
+     exclude_after: [dashboard, panel, portal, access, console, module, modules, interface]}
   - {skill: Business analysis, category: Domain knowledge, ssk_id: null,
      aliases: [business analysis, requirements gathering, requirement gathering, requirements analysis, process mapping]}
   - {skill: Data analysis, category: Domain knowledge, ssk_id: null,

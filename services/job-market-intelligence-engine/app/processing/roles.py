@@ -112,16 +112,22 @@ class RoleTaxonomy:
         for part in parts:
             role = next((role for role in self.roles if role.matches(part, sectors)), None)
             if role:
-                return RoleMatch(role.name, mapped=True, seniority=self.seniority_of(part))
+                return RoleMatch(role.name, mapped=True, seniority=self._seniority_of_any(parts))
         # Unmapped: the first part that names a job ("Senior Executive / Assistant Manager – Audit" → the second).
         named = next((part for part in parts if not is_vague(base_role(clean_title(part)))), parts[0])
-        return RoleMatch(clean_title(named), mapped=False, seniority=self.seniority_of(named))
+        return RoleMatch(clean_title(named), mapped=False, seniority=self._seniority_of_any(parts))
 
     def seniority_of(self, title: str) -> str:
         for level, patterns in self.seniority:
             if any(pattern.search(title) for pattern in patterns):
                 return level
         return self.default_seniority
+
+    def _seniority_of_any(self, parts: list[str]) -> str:
+        """The seniority stated in any part of a multi-title ad ("Talent Acquisition Specialist | Senior
+        Executive - Talent Acquisition"): the first part that states one, not only the part that named the
+        role, so a title that names the job in one segment and its level in another keeps both."""
+        return next((s for p in parts if (s := self.seniority_of(p)) != self.default_seniority), self.default_seniority)
 
 
 def title_parts(title: str) -> list[str]:

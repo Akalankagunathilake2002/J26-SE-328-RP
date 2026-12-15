@@ -87,6 +87,11 @@ JOB_SECTION = re.compile(
 )
 SHORT_HEADING = re.compile(r"^[^:\n]{2,40}:$")  # any other heading, e.g. "Technical Advantage:"
 WORD = re.compile(r"[A-Za-z]{2,}")
+# A legal suffix an OCR'd flyer often drops: the stored company name is "XERO Lanka Pvt Ltd", but the flyer
+# itself just says "Xero Lanka", so stripping only the full stored name misses it and "Xero" (the company's
+# own name) can then be read as a skill (the "Accounting software" alias "xero").
+COMPANY_SUFFIX = re.compile(r"[,.\s]*\(?(?:pvt\.?|private)?\)?[,.\s]*(?:ltd\.?|limited|llc|inc\.?|plc)\.?\s*$",
+                            re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -124,11 +129,19 @@ class SkillLexicon:
         for item in data["skills"]:
             alternatives = [alias_pattern(alias) for alias in item.get("aliases") or ()]
             alternatives += item.get("patterns") or []
+            pattern = "|".join(f"(?:{a})" for a in alternatives)
+            exclude_after = item.get("exclude_after") or ()
+            if exclude_after:
+                # A match right before one of these words is a different term, not this skill ("audit
+                # logging" is a security term, not the Auditing skill): a lookahead right after the whole
+                # alternation, so it applies no matter which alias or pattern matched.
+                guard = r"(?![\s-]+(?:" + "|".join(re.escape(w) for w in exclude_after) + r")\b)"
+                pattern = f"(?:{pattern}){guard}"
             skills.append(
                 Skill(
                     name=item["skill"],
                     category=item["category"],
-                    pattern=re.compile("|".join(f"(?:{a})" for a in alternatives), re.IGNORECASE),
+                    pattern=re.compile(pattern, re.IGNORECASE),
                     sectors=frozenset(item.get("sectors") or ()),
                     ssk_id=item.get("ssk_id"),
                     aliases=tuple(item.get("aliases") or ()),
@@ -224,6 +237,12 @@ def skill_text(ad: JobAd) -> str:
     text = URL.sub(" ", text)
     if ad.company:
         text = re.sub(re.escape(ad.company), " ", text, flags=re.IGNORECASE)
+        core = COMPANY_SUFFIX.sub("", ad.company).strip()
+        # Only the shortened name, not a single short word: "CMS (Pvt) Ltd" → "CMS" is exactly the kind of
+        # short, generic string that collides with a real skill acronym ("CMS" the content-management
+        # skill); "XERO Lanka Pvt Ltd" → "Xero Lanka" is distinctive enough to strip safely.
+        if core and " " in core and core.lower() != ad.company.lower():
+            text = re.sub(re.escape(core), " ", text, flags=re.IGNORECASE)
     kept: list[str] = []
     skipping = False
     for line in text.splitlines():

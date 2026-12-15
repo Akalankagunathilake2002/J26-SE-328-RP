@@ -143,10 +143,23 @@ def test_titles_map_to_roles(title, sector, role):
         ("Head of HR", "Manager / Head"),
         ("Management Trainee", "Trainee / Intern"),
         ("HR Executive", "Executive / Officer"),
+        ("HR Interns Wanted", "Trainee / Intern"),  # plural "Interns": \b blocked it before the fix
+        ("Graduate Software Engineer", "Trainee / Intern"),
+        ("Go-To-Market (GTM) Internships", "Trainee / Intern"),
     ],
 )
 def test_seniority(title, level):
     assert TAXONOMY.classify(title, ["HR", "Management"]).seniority == level
+
+
+def test_multi_title_ads_keep_seniority_stated_in_another_segment():
+    # The module's own former docstring example: the role is named in the first segment, the level only
+    # in the second. Before the fix, only the matched segment's own words were checked, so this silently
+    # fell back to the default seniority (MID_LEVEL) even though the ad states Senior.
+    match = TAXONOMY.classify("Talent Acquisition Specialist | Senior Executive - Talent Acquisition", ["HR"])
+    assert (match.role, match.seniority) == ("Recruitment / Talent Acquisition", "Senior / Lead")
+    match = TAXONOMY.classify("HR Executive / HR Assistant", ["HR"])
+    assert match.seniority == "Assistant / Junior"
 
 
 def test_unmapped_titles_keep_a_cleaned_title():
@@ -195,6 +208,34 @@ def test_urls_and_company_name_are_not_read_as_skills():
     item = ad("1", "HR Executive", text, company="Sage Holdings")
     found = skill_text(item)
     assert "php" not in found and "Sage" not in found
+
+
+def test_company_name_without_its_legal_suffix_is_still_stripped():
+    # The stored name is "XERO Lanka Pvt Ltd", but the flyer itself just says "Xero Lanka" (no "Pvt Ltd"),
+    # so stripping only the exact stored name misses it, and "Xero" (the company's own name) is then read
+    # as the "Accounting software" skill's alias.
+    text = "Xero Lanka\nWe are hiring!\nRequirements:\nGood communication skills"
+    item = ad("1", "Full Stack Web Developer", text, company="XERO Lanka Pvt Ltd", sectors=["IT"])
+    assert "Xero" not in skill_text(item)
+
+
+def test_a_short_single_word_company_core_is_not_stripped():
+    # "CMS (Pvt) Ltd" minus its suffix is just "CMS" — too short and generic to strip blindly: a real ad
+    # could legitimately need the "Content management systems (CMS)" skill, which must not be eaten too.
+    text = "Requirements:\nExperience with CMS platforms such as WordPress"
+    item = ad("1", "Content Editor", text, company="CMS (Pvt) Ltd", sectors=["IT"])
+    assert "CMS" in skill_text(item)
+
+
+def test_audit_logging_is_not_read_as_the_auditing_skill():
+    assert "Auditing" not in skills_in("Implement audit logging and dependency scanning", ["IT"])
+    assert "Auditing" not in skills_in("Maintain audit trails for every transaction", ["IT"])
+    assert "Auditing" in skills_in("Support the annual external audit process", ["Management"])
+
+
+def test_administrative_dashboard_is_not_read_as_office_administration():
+    assert "Office administration" not in skills_in("Build a secure administrative dashboard", ["IT"])
+    assert "Office administration" in skills_in("Handle day-to-day administrative tasks", ["HR"])
 
 
 def test_about_us_benefits_and_how_to_apply_are_skipped():

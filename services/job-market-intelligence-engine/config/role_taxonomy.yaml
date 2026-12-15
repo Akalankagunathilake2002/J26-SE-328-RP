@@ -209,7 +209,11 @@ roles:
 # Seniority, read from the same title. The first match wins.
 seniority:
   - level: Trainee / Intern
-    patterns: ['trainee', '\bintern(ship)?\b']
+    # "\bintern(ship)?\b" missed the plural ("Interns", "Internships"): \b needs a non-word character after
+    # the match, so "s" right after "intern" blocked it. "graduate" is added here (a graduate programme is
+    # entry-level, like a trainee's) to match how roles.py already treats the word elsewhere (SENIORITY_PREFIX,
+    # VAGUE_WORDS); it wasn't in this list at all before, so "Graduate Software Engineer" fell to the default.
+    patterns: ['trainee', '\bintern(s|ship|ships)?\b', '\bgraduate\b']
   - level: Assistant / Junior
     patterns: ['assistant', 'junior', '\bjr\b', 'associate']
   - level: Senior / Lead
