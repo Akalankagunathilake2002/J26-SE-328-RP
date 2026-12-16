@@ -176,10 +176,12 @@ skills:
      patterns: ['\breporting\b(?!\s+(?:to|line|directly))']}
   - {skill: Office administration, category: Domain knowledge, ssk_id: null,
      aliases: [administrative, office management, office administration, clerical],
-     patterns: ['(?<!business\s)(?<!hr\s)(?<!public\s)\badministration\b'],
-     # "Administrative dashboard/access/panel" etc. is a software feature or an access-control term, not
-     # someone doing office administration.
-     exclude_after: [dashboard, panel, portal, access, console, module, modules, interface]}
+     # "System/network/database/server/windows/linux administration" is IT administration (its own skills,
+     # System administration and Networking), not office administration.
+     patterns: ['(?<!business\s)(?<!hr\s)(?<!public\s)(?<!system\s)(?<!systems\s)(?<!network\s)(?<!database\s)(?<!server\s)(?<!windows\s)(?<!linux\s)(?<!unix\s)(?<!it\s)\badministration\b'],
+     # "Administrative dashboard/access/panel" etc. is a software feature or an access-control term, and
+     # "administration workflow(s)" is a software feature too, not someone doing office administration.
+     exclude_after: [dashboard, panel, portal, access, console, module, modules, interface, workflow, workflows]}
   - {skill: Business analysis, category: Domain knowledge, ssk_id: null,
      aliases: [business analysis, requirements gathering, requirement gathering, requirements analysis, process mapping]}
   - {skill: Data analysis, category: Domain knowledge, ssk_id: null,

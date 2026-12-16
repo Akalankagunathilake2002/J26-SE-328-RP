@@ -162,6 +162,25 @@ def test_multi_title_ads_keep_seniority_stated_in_another_segment():
     assert match.seniority == "Assistant / Junior"
 
 
+def test_multi_title_ads_do_not_borrow_seniority_from_an_unrelated_job():
+    # "Senior Software Engineer" is a different job from "Marketing Executive": its "Senior" must not leak
+    # onto the marketing role just because they're in the same ad title.
+    match = TAXONOMY.classify("Marketing Executive | Senior Software Engineer", ["Management", "IT"])
+    assert match.role == "Marketing / Digital Marketing Executive"
+    assert match.seniority == "Executive / Officer"
+    # Same for an unrelated HR management title next to a Graphic Designer vacancy.
+    match = TAXONOMY.classify("Graphic Designer | Assistant HR Manager", ["IT", "HR"])
+    assert match.role == "Graphic Designer"
+    assert match.seniority == "Executive / Officer"
+
+
+def test_plural_vague_words_are_still_vague():
+    # "Trainees" (plural) must count as a level word, not a distinct job, the same as "Trainee" does,
+    # or a multi-title ad naming the job elsewhere loses the level stated here.
+    match = TAXONOMY.classify("Trainees / Interns – Digital, Software & Project Management", ["IT"])
+    assert match.seniority == "Trainee / Intern"
+
+
 def test_unmapped_titles_keep_a_cleaned_title():
     assert TAXONOMY.classify("URGENT - BARISTA (Female)", ["Management"]) == RoleMatch(
         "Barista", mapped=False, seniority="Executive / Officer"
@@ -236,6 +255,24 @@ def test_audit_logging_is_not_read_as_the_auditing_skill():
 def test_administrative_dashboard_is_not_read_as_office_administration():
     assert "Office administration" not in skills_in("Build a secure administrative dashboard", ["IT"])
     assert "Office administration" in skills_in("Handle day-to-day administrative tasks", ["HR"])
+
+
+def test_system_and_network_administration_are_not_read_as_office_administration():
+    found = skills_in("Experience in System Administration and Active Directory", ["IT"])
+    assert "Office administration" not in found
+    assert "System administration" in found
+    found = skills_in("Strong background in Network Administration and routing", ["IT"])
+    assert "Office administration" not in found
+    assert "Networking" in found
+    assert "Office administration" not in skills_in(
+        "Database Administration and performance tuning", ["IT"])
+    assert "Office administration" not in skills_in(
+        "Design administration workflows for the internal admin panel", ["IT"])
+    # Genuine office/business administration duties must still count.
+    assert "Office administration" in skills_in(
+        "Perform other HR, accounts and administrative and operational tasks as required", ["HR"])
+    assert "Office administration" in skills_in(
+        "General office administration and record keeping", ["HR"])
 
 
 def test_about_us_benefits_and_how_to_apply_are_skipped():

@@ -112,10 +112,12 @@ class RoleTaxonomy:
         for part in parts:
             role = next((role for role in self.roles if role.matches(part, sectors)), None)
             if role:
-                return RoleMatch(role.name, mapped=True, seniority=self._seniority_of_any(parts))
+                related = self._related_parts(parts, role, sectors)
+                return RoleMatch(role.name, mapped=True, seniority=self._seniority_of_any(related))
         # Unmapped: the first part that names a job ("Senior Executive / Assistant Manager – Audit" → the second).
         named = next((part for part in parts if not is_vague(base_role(clean_title(part)))), parts[0])
-        return RoleMatch(clean_title(named), mapped=False, seniority=self._seniority_of_any(parts))
+        related = [p for p in parts if p == named or is_vague(base_role(clean_title(p)))]
+        return RoleMatch(clean_title(named), mapped=False, seniority=self._seniority_of_any(related))
 
     def seniority_of(self, title: str) -> str:
         for level, patterns in self.seniority:
@@ -123,10 +125,18 @@ class RoleTaxonomy:
                 return level
         return self.default_seniority
 
+    def _related_parts(self, parts: list[str], role: Role, sectors: list[str]) -> list[str]:
+        """The parts of a multi-title ad that describe the same job as ``role``, so a level stated in one
+        of them is safe to use ("Talent Acquisition Specialist | Senior Executive - Talent Acquisition":
+        the second part also names the same role). A part that names a different, specific job (an
+        unrelated "Senior Software Engineer" next to a "Marketing Executive") is excluded, so its level is
+        never borrowed; a part with no job name of its own, only a level word, is always included, since
+        it can only be qualifying the job already named, not introducing a different one."""
+        return [p for p in parts if role.matches(p, sectors) or is_vague(base_role(clean_title(p)))]
+
     def _seniority_of_any(self, parts: list[str]) -> str:
-        """The seniority stated in any part of a multi-title ad ("Talent Acquisition Specialist | Senior
-        Executive - Talent Acquisition"): the first part that states one, not only the part that named the
-        role, so a title that names the job in one segment and its level in another keeps both."""
+        """The seniority stated in any of these parts: the first that states one, not only the part that
+        named the role, so a title that names the job in one segment and its level in another keeps both."""
         return next((s for p in parts if (s := self.seniority_of(p)) != self.default_seniority), self.default_seniority)
 
 
@@ -165,9 +175,14 @@ def base_role(name: str) -> str:
 
 def is_vague(name: str) -> bool:
     """True for a role that only names a level, not a job ("Executive", "Assistant Manager"): such names are
-    never proposed to SSKS."""
+    never proposed to SSKS. A plain plural ("Trainees", "Officers") is vague too, on the same grounds as its
+    singular, even where it isn't spelled out in VAGUE_WORDS."""
     words = re.findall(r"[a-z]+", name.lower())
-    return not words or all(word in VAGUE_WORDS for word in words)
+    return not words or all(_is_vague_word(word) for word in words)
+
+
+def _is_vague_word(word: str) -> bool:
+    return word in VAGUE_WORDS or (len(word) > 4 and word.endswith("s") and word[:-1] in VAGUE_WORDS)
 
 
 def _compile(patterns: list[str]) -> tuple[re.Pattern[str], ...]:
