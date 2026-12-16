@@ -376,8 +376,8 @@ class CandidateEntityAnalysisService:
                         analysis=CandidateAnalysisOut.model_validate(failed_row),
                     )
                 )
-            except BaseException:
-                # Ensure cancelled/interrupted requests do not leave permanent PENDING locks.
+            except asyncio.CancelledError:
+                # Ensure cancelled requests do not leave permanent PENDING locks, then re-raise.
                 await session.rollback()
                 try:
                     await self.analysis_repo.mark_failed(

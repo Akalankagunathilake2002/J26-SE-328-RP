@@ -107,7 +107,7 @@ class GeminiCandidateAnalysisProvider:
         client_factory=None,
     ):
         self._api_key = (api_key or "").strip()
-        self._model_id = (model_id or "").strip() or "gemini-2.5-flash"
+        self._model_id = (model_id or "").strip() or "gemini-3.5-flash-lite"
         self._client_factory = client_factory
         self._client: Any = None
 

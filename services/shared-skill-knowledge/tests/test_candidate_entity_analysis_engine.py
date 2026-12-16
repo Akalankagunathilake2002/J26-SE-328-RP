@@ -206,6 +206,44 @@ def _make_service(session, provider, *, embedding_model=None, settings: Settings
 
 
 @pytest.mark.anyio
+async def test_gemini_model_default_env_override_and_sdk_forwarding(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    default_settings = Settings(_env_file=None)
+    assert default_settings.gemini_model == "gemini-3.5-flash-lite"
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-custom-override")
+    overridden_settings = Settings(_env_file=None)
+    assert overridden_settings.gemini_model == "gemini-custom-override"
+
+    captured_calls = []
+
+    def _fake_generate_content(**kwargs):
+        captured_calls.append(kwargs)
+        return SimpleNamespace(
+            text=json.dumps(
+                {
+                    "outcome": "NEEDS_REVIEW",
+                    "suggested_canonical_id": None,
+                    "confidence_score": 0.5,
+                    "explanation": "Model forwarding check.",
+                    "supporting_evidence": [],
+                    "suggested_domains": [],
+                    "uncertainty_notes": None,
+                }
+            )
+        )
+
+    provider = GeminiCandidateAnalysisProvider(
+        api_key="dummy-test-key",
+        model_id=overridden_settings.gemini_model,
+        client_factory=lambda _k: SimpleNamespace(models=SimpleNamespace(generate_content=_fake_generate_content)),
+    )
+    await provider.classify_candidate(system_prompt="sys", user_prompt="usr", timeout_seconds=5.0)
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["model"] == "gemini-custom-override"
+
+
+@pytest.mark.anyio
 async def test_gemini_provider_valid_malformed_timeout_quota_transient_and_missing_key():
     # Missing API key
     no_key = GeminiCandidateAnalysisProvider(api_key="", model_id="gemini-2.5-flash")

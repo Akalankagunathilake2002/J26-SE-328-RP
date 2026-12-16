@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     embedding_inference_timeout_seconds: float = Field(default=30.0, ge=1.0)
     embedding_job_stale_seconds: int = Field(default=600, ge=30)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = Field(default=20.0, ge=1.0)
     gemini_max_retries: int = Field(default=2, ge=0, le=5)
     candidate_analysis_max_batch_size: int = Field(default=5, ge=1, le=5)
