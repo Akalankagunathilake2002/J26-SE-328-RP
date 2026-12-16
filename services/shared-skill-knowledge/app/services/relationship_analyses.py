@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from typing import Any
 import uuid
 
@@ -212,6 +213,7 @@ class CandidateRelationshipAnalysisService:
 
         session = self.analysis_repo.session
         prompt_version = self.settings.relationship_analysis_prompt_version
+        batch_started = time.monotonic()
 
         results: list[CandidateRelationshipBatchAnalyzeItem] = []
         completed_count = 0
@@ -410,6 +412,16 @@ class CandidateRelationshipAnalysisService:
                     )
                 )
 
+        logger.info(
+            "Relationship analyze-batch finished: total=%d completed=%d reused=%d failed=%d skipped=%d model=%s elapsed_ms=%d",
+            len(unique_ids),
+            completed_count,
+            reused_count,
+            failed_count,
+            skipped_count,
+            runtime_cfg.model_id,
+            int((time.monotonic() - batch_started) * 1000),
+        )
         return CandidateRelationshipBatchAnalyzeResponse(
             total_requested=len(unique_ids),
             completed_count=completed_count,

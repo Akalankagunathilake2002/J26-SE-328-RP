@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from typing import Any
 import uuid
 
@@ -192,6 +193,7 @@ class CandidateEntityAnalysisService:
         session = self.analysis_repo.session
         prompt_version = self.settings.candidate_analysis_prompt_version
         active_domains = await self.context_retriever.get_active_domains_summary()
+        batch_started = time.monotonic()
 
         results: list[CandidateBatchAnalyzeItem] = []
         completed_count = 0
@@ -419,6 +421,16 @@ class CandidateEntityAnalysisService:
                     await session.rollback()
                 raise
 
+        logger.info(
+            "Entity analyze-batch finished: total=%d completed=%d reused=%d failed=%d skipped=%d model=%s elapsed_ms=%d",
+            len(unique_ids),
+            completed_count,
+            reused_count,
+            failed_count,
+            skipped_count,
+            runtime_cfg.model_id,
+            int((time.monotonic() - batch_started) * 1000),
+        )
         return CandidateBatchAnalyzeResponse(
             total_requested=len(unique_ids),
             completed_count=completed_count,

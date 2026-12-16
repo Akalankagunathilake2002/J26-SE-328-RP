@@ -1,7 +1,9 @@
 import contextlib
+import logging
 from fastapi import FastAPI, APIRouter, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 
 from app.core.exceptions import StructuredHTTPException
 
@@ -91,6 +93,20 @@ def create_app() -> FastAPI:
             status_code=exc.status_code,
             content={"detail": exc.detail, **exc.extra},
             headers=exc.headers,
+        )
+
+    @app.exception_handler(OperationalError)
+    @app.exception_handler(OSError)
+    async def db_connectivity_exception_handler(request: Request, exc: Exception):
+        logging.getLogger("ssks.db").warning(
+            "Database connectivity error on %s %s (%s)",
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database temporarily unavailable. Please retry shortly."},
         )
 
     return app
