@@ -1,11 +1,14 @@
 import {
   SsksApiError,
+  type CandidateAnalysisItem,
+  type CandidateBatchAnalyzeResponse,
   type CandidateEntityApproveNewPayload,
   type CandidateEntityItem,
   type CandidateEntityMapExistingPayload,
   type CandidateEntityRejectPayload,
   type CandidateEntityType,
   type CandidateNormalizationContext,
+  type CandidateRecommendedOutcome,
   type CandidateResolutionOutcome,
   type CandidateReviewAliasItem,
   type CandidateReviewExternalIdItem,
@@ -456,4 +459,123 @@ export function candidateStatusCounts(items: CandidateEntityItem[]): {
     else if (item.review_status === "REJECTED") rejected += 1;
   }
   return { pending, approved, rejected };
+}
+
+export const MAX_AI_BATCH_SIZE = 5;
+
+export type AiAnalysisDisplayStatus =
+  | "Not Analysed"
+  | "Analysis Pending"
+  | "Analysed"
+  | "Analysis Failed";
+
+export function isCandidateEligibleForAnalysis(cand: CandidateEntityItem): boolean {
+  return cand.review_status === "PENDING" && !cand.is_quarantined;
+}
+
+export function formatAiAnalysisStatusLabel(
+  analysis: CandidateAnalysisItem | null | undefined,
+): AiAnalysisDisplayStatus {
+  if (!analysis) return "Not Analysed";
+  if (analysis.analysis_status === "PENDING") return "Analysis Pending";
+  if (analysis.analysis_status === "FAILED") return "Analysis Failed";
+  return "Analysed";
+}
+
+export function formatAiOutcomeLabel(outcome: CandidateRecommendedOutcome | null | undefined): string {
+  switch (outcome) {
+    case "MAP_EXISTING":
+      return "Map to Existing";
+    case "NEW_ENTITY":
+      return "New Entity Proposal";
+    case "REJECT":
+      return "Reject Proposal";
+    case "NEEDS_REVIEW":
+      return "Needs Review";
+    default:
+      return "—";
+  }
+}
+
+export function extractAiSupportingEvidence(analysis: CandidateAnalysisItem | null | undefined): {
+  evidence: string[];
+  suggestedDomains: string[];
+  uncertaintyNotes: string | null;
+  validationDowngraded: boolean;
+} {
+  if (!analysis || !analysis.supporting_evidence) {
+    return { evidence: [], suggestedDomains: [], uncertaintyNotes: null, validationDowngraded: false };
+  }
+  if (Array.isArray(analysis.supporting_evidence)) {
+    return {
+      evidence: analysis.supporting_evidence.map(String),
+      suggestedDomains: [],
+      uncertaintyNotes: null,
+      validationDowngraded: false,
+    };
+  }
+  return {
+    evidence: Array.isArray(analysis.supporting_evidence.evidence)
+      ? analysis.supporting_evidence.evidence.map(String)
+      : [],
+    suggestedDomains: Array.isArray(analysis.supporting_evidence.suggested_domains)
+      ? analysis.supporting_evidence.suggested_domains.map(String)
+      : [],
+    uncertaintyNotes: analysis.supporting_evidence.uncertainty_notes ?? null,
+    validationDowngraded: Boolean(analysis.supporting_evidence.validation_downgraded),
+  };
+}
+
+export function buildBatchAnalysisSummaryMessage(res: CandidateBatchAnalyzeResponse): string {
+  const parts: string[] = [];
+  if (res.completed_count > 0) parts.push(`${res.completed_count} analysed`);
+  if (res.reused_count > 0) parts.push(`${res.reused_count} reused`);
+  if (res.failed_count > 0) parts.push(`${res.failed_count} failed`);
+  if (res.skipped_count > 0) parts.push(`${res.skipped_count} skipped`);
+  const summary = parts.length > 0 ? parts.join(", ") : "0 processed";
+  if (res.quota_exhausted) {
+    return `AI batch stopped early (Gemini quota exhausted): ${summary}. Earlier completed results were preserved.`;
+  }
+  return `AI analysis batch complete: ${summary}.`;
+}
+
+export interface AiPrefillState {
+  mode: "APPROVE_NEW" | "MAP_EXISTING" | "REJECT";
+  suggestedCanonicalId?: string | null;
+  suggestedCanonicalName?: string | null;
+  suggestedDomains?: string[];
+  reviewNote?: string;
+}
+
+export function buildAiPrefillState(analysis: CandidateAnalysisItem): AiPrefillState | null {
+  if (analysis.analysis_status !== "COMPLETED" || !analysis.recommended_outcome) {
+    return null;
+  }
+  const { suggestedDomains } = extractAiSupportingEvidence(analysis);
+  if (analysis.recommended_outcome === "MAP_EXISTING") {
+    const matchedAlt = (analysis.retrieved_candidates || []).find(
+      (c) => c.canonical_id === analysis.suggested_canonical_id,
+    );
+    return {
+      mode: "MAP_EXISTING",
+      suggestedCanonicalId: analysis.suggested_canonical_id,
+      suggestedCanonicalName: matchedAlt?.preferred_name ?? null,
+      suggestedDomains,
+      reviewNote: analysis.explanation ? `AI suggestion note: ${analysis.explanation}` : "",
+    };
+  }
+  if (analysis.recommended_outcome === "NEW_ENTITY") {
+    return {
+      mode: "APPROVE_NEW",
+      suggestedDomains,
+      reviewNote: analysis.explanation ? `AI suggestion note: ${analysis.explanation}` : "",
+    };
+  }
+  if (analysis.recommended_outcome === "REJECT") {
+    return {
+      mode: "REJECT",
+      reviewNote: analysis.explanation || "",
+    };
+  }
+  return null;
 }

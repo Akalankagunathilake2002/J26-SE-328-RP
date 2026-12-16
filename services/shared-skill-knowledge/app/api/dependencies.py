@@ -17,6 +17,7 @@ from app.core.security import (
 )
 from app.db.session import get_session
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
+from app.repositories.candidate_analyses import CandidateAnalysisRepository
 from app.repositories.candidates import CandidateRepository
 from app.repositories.core import DomainRepository, RoleRepository, SkillRepository
 from app.repositories.embeddings import SkillEmbeddingRepository
@@ -31,9 +32,12 @@ from app.repositories.sources import (
     SkillExternalIdRepository,
 )
 from app.services.aliases import AliasService
+from app.services.candidate_analyses import CandidateEntityAnalysisService
+from app.services.candidate_context import CandidateContextRetriever
 from app.services.candidates import CandidateService
 from app.services.core import CoreService
 from app.services.embeddings import EmbeddingService
+from app.services.gemini_provider import CandidateAnalysisProvider, GeminiCandidateAnalysisProvider
 from app.services.normalization import NormalizationService
 from app.services.relationships import (
     CandidateRelationshipService,
@@ -267,4 +271,56 @@ def get_embedding_service(
         embedding_repo=SkillEmbeddingRepository(session),
         skill_repo=SkillRepository(session),
         model=model,
+    )
+
+
+def get_candidate_analysis_provider(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CandidateAnalysisProvider:
+    return GeminiCandidateAnalysisProvider(
+        api_key=settings.gemini_api_key,
+        model_id=settings.gemini_model,
+    )
+
+
+def get_candidate_analysis_service(
+    session: AsyncSession = Depends(get_session),
+    provider: CandidateAnalysisProvider = Depends(get_candidate_analysis_provider),
+    embedding_model=Depends(get_embedding_model),
+    settings: Settings = Depends(get_settings),
+) -> CandidateEntityAnalysisService:
+    skill_repo = SkillRepository(session)
+    role_repo = RoleRepository(session)
+    skill_alias_repo = SkillAliasRepository(session)
+    role_alias_repo = RoleAliasRepository(session)
+    norm_service = NormalizationService(
+        skill_repo=skill_repo,
+        role_repo=role_repo,
+        skill_alias_repo=skill_alias_repo,
+        role_alias_repo=role_alias_repo,
+        taxonomy_cache=get_taxonomy_cache(),
+        fuzzy_min_score=settings.fuzzy_min_score,
+        fuzzy_min_length=settings.fuzzy_min_length,
+        fuzzy_ambiguity_margin=settings.fuzzy_ambiguity_margin,
+        fuzzy_max_suggestions=settings.fuzzy_max_suggestions,
+    )
+    retriever = CandidateContextRetriever(
+        skill_repo=skill_repo,
+        role_repo=role_repo,
+        skill_alias_repo=skill_alias_repo,
+        role_alias_repo=role_alias_repo,
+        normalization_service=norm_service,
+        embedding_repo=SkillEmbeddingRepository(session),
+        domain_repo=DomainRepository(session),
+        embedding_model=embedding_model,
+        settings=settings,
+    )
+    return CandidateEntityAnalysisService(
+        candidate_repo=CandidateRepository(session),
+        analysis_repo=CandidateAnalysisRepository(session),
+        skill_repo=skill_repo,
+        role_repo=role_repo,
+        context_retriever=retriever,
+        provider=provider,
+        settings=settings,
     )

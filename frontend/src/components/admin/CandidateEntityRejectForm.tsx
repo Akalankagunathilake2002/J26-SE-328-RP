@@ -14,16 +14,18 @@ import {
 
 export interface CandidateEntityRejectFormProps {
   candidate: CandidateEntityItem;
+  initialReviewNote?: string;
   onCancel: () => void;
   onSuccess: (updated: CandidateEntityItem) => void;
 }
 
 export function CandidateEntityRejectForm({
   candidate,
+  initialReviewNote = "",
   onCancel,
   onSuccess,
 }: CandidateEntityRejectFormProps) {
-  const [reviewNote, setReviewNote] = useState("");
+  const [reviewNote, setReviewNote] = useState(initialReviewNote);
   const [confirming, setConfirming] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{

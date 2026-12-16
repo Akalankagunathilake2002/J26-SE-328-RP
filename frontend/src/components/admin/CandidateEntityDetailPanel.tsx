@@ -13,7 +13,10 @@ import {
 } from "lucide-react";
 
 import {
+  analyzeCandidateEntitiesBatch,
+  fetchCandidateEntityAnalyses,
   fetchSsksCandidateEntityById,
+  type CandidateAnalysisItem,
   type CandidateEntityItem,
   type DomainItem,
   type KnowledgeSourceItem,
@@ -26,7 +29,10 @@ import {
   formatSsksReviewError,
   formatSubmissionMethodLabel,
   getNormalizationContext,
+  isCandidateEligibleForAnalysis,
+  type AiPrefillState,
 } from "./candidateEntityHelpers";
+import { CandidateEntityAiPanel } from "./CandidateEntityAiPanel";
 import { CandidateEntityApproveNewForm } from "./CandidateEntityApproveNewForm";
 import { CandidateEntityMapExistingForm } from "./CandidateEntityMapExistingForm";
 import { CandidateEntityRejectForm } from "./CandidateEntityRejectForm";
@@ -37,6 +43,8 @@ export interface CandidateEntityDetailPanelProps {
   candidate: CandidateEntityItem | null;
   domains: DomainItem[];
   sources: KnowledgeSourceItem[];
+  latestAnalysis?: CandidateAnalysisItem | null;
+  onAnalysisUpdated?: (analysis: CandidateAnalysisItem) => void;
   onClose: () => void;
   onResolved: (updated: CandidateEntityItem) => void;
 }
@@ -45,6 +53,8 @@ export function CandidateEntityDetailPanel({
   candidate,
   domains,
   sources,
+  latestAnalysis: initialLatestAnalysis = null,
+  onAnalysisUpdated,
   onClose,
   onResolved,
 }: CandidateEntityDetailPanelProps) {
@@ -52,6 +62,14 @@ export function CandidateEntityDetailPanel({
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [actionMode, setActionMode] = useState<ActiveReviewActionMode>("NONE");
+  const [aiPrefill, setAiPrefill] = useState<AiPrefillState | null>(null);
+  const [aiPrefillSeq, setAiPrefillSeq] = useState(0);
+  const [analysisHistory, setAnalysisHistory] = useState<CandidateAnalysisItem[]>(
+    initialLatestAnalysis ? [initialLatestAnalysis] : [],
+  );
+  const [isLoadingAnalyses, setIsLoadingAnalyses] = useState(false);
+  const [isAnalyzingSingle, setIsAnalyzingSingle] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [justResolvedBanner, setJustResolvedBanner] = useState<CandidateEntityItem | null>(null);
 
   useEffect(() => {
@@ -64,9 +82,20 @@ export function CandidateEntityDetailPanel({
       setIsLoadingDetail(true);
       setDetailError(null);
       try {
-        const fetched = await fetchSsksCandidateEntityById(candidate.candidate_entity_id);
+        const [fetched, hist] = await Promise.all([
+          fetchSsksCandidateEntityById(candidate.candidate_entity_id),
+          fetchCandidateEntityAnalyses(candidate.candidate_entity_id, { limit: 20 }).catch(
+            () => null,
+          ),
+        ]);
         if (mounted) {
           setFreshDetail(fetched);
+          if (hist) {
+            setAnalysisHistory(hist.items);
+            if (hist.items[0] && onAnalysisUpdated) {
+              onAnalysisUpdated(hist.items[0]);
+            }
+          }
         }
       } catch (err) {
         if (mounted) {
@@ -75,10 +104,15 @@ export function CandidateEntityDetailPanel({
       } finally {
         if (mounted) {
           setIsLoadingDetail(false);
+          setIsLoadingAnalyses(false);
         }
       }
     };
 
+    setIsLoadingAnalyses(true);
+    setAnalysisError(null);
+    setAiPrefill(null);
+    setActionMode("NONE");
     void loadDetail();
     return () => {
       mounted = false;
@@ -111,7 +145,43 @@ export function CandidateEntityDetailPanel({
     setFreshDetail(updated);
     setJustResolvedBanner(updated);
     setActionMode("NONE");
+    setAiPrefill(null);
     onResolved(updated);
+  };
+
+  const activeLatestAnalysis = analysisHistory[0] ?? initialLatestAnalysis ?? null;
+
+  const handleTriggerSingleAnalysis = async () => {
+    if (isAnalyzingSingle) return;
+    setIsAnalyzingSingle(true);
+    setAnalysisError(null);
+    try {
+      const res = await analyzeCandidateEntitiesBatch([current.candidate_entity_id]);
+      const item = res.results[0];
+      if (item?.analysis) {
+        const created = item.analysis;
+        setAnalysisHistory((prev) => [
+          created,
+          ...prev.filter((existing) => existing.analysis_id !== created.analysis_id),
+        ]);
+        if (onAnalysisUpdated) {
+          onAnalysisUpdated(created);
+        }
+      }
+      if (item && item.status === "FAILED") {
+        setAnalysisError(item.message || "AI analysis failed.");
+      }
+    } catch (err) {
+      setAnalysisError(formatSsksReviewError(err).message);
+    } finally {
+      setIsAnalyzingSingle(false);
+    }
+  };
+
+  const handleUseAiSuggestion = (prefill: AiPrefillState) => {
+    setAiPrefill(prefill);
+    setAiPrefillSeq((n) => n + 1);
+    setActionMode(prefill.mode);
   };
 
   return (
@@ -316,6 +386,19 @@ export function CandidateEntityDetailPanel({
             </section>
           )}
 
+          {/* Section 2.5: Advisory AI Recommendation & History */}
+          <CandidateEntityAiPanel
+            latestAnalysis={activeLatestAnalysis}
+            history={analysisHistory}
+            isLoadingHistory={isLoadingAnalyses}
+            isAnalyzing={isAnalyzingSingle}
+            canAnalyze={isCandidateEligibleForAnalysis(current)}
+            isPendingCandidate={isPending}
+            analysisError={analysisError}
+            onTriggerAnalyze={() => void handleTriggerSingleAnalysis()}
+            onUseSuggestion={handleUseAiSuggestion}
+          />
+
           {/* Section 3: Resolution Information (for already-resolved candidates — read-only, no actions!) */}
           {!isPending && (
             <section
@@ -447,30 +530,45 @@ export function CandidateEntityDetailPanel({
 
               {actionMode === "APPROVE_NEW" && (
                 <CandidateEntityApproveNewForm
-                  key={`approve-${current.candidate_entity_id}`}
+                  key={`approve-${current.candidate_entity_id}-${aiPrefillSeq}`}
                   candidate={current}
                   domains={domains}
                   sources={sources}
-                  onCancel={() => setActionMode("NONE")}
+                  initialDomainIds={aiPrefill?.mode === "APPROVE_NEW" ? aiPrefill.suggestedDomains : undefined}
+                  initialReviewNote={aiPrefill?.mode === "APPROVE_NEW" ? aiPrefill.reviewNote : undefined}
+                  onCancel={() => {
+                    setActionMode("NONE");
+                    setAiPrefill(null);
+                  }}
                   onSuccess={handleActionSuccess}
                 />
               )}
 
               {actionMode === "MAP_EXISTING" && (
                 <CandidateEntityMapExistingForm
-                  key={`map-${current.candidate_entity_id}`}
+                  key={`map-${current.candidate_entity_id}-${aiPrefillSeq}`}
                   candidate={current}
                   domains={domains}
-                  onCancel={() => setActionMode("NONE")}
+                  initialTargetId={aiPrefill?.mode === "MAP_EXISTING" ? aiPrefill.suggestedCanonicalId : undefined}
+                  initialDomainIds={aiPrefill?.mode === "MAP_EXISTING" ? aiPrefill.suggestedDomains : undefined}
+                  initialReviewNote={aiPrefill?.mode === "MAP_EXISTING" ? aiPrefill.reviewNote : undefined}
+                  onCancel={() => {
+                    setActionMode("NONE");
+                    setAiPrefill(null);
+                  }}
                   onSuccess={handleActionSuccess}
                 />
               )}
 
               {actionMode === "REJECT" && (
                 <CandidateEntityRejectForm
-                  key={`reject-${current.candidate_entity_id}`}
+                  key={`reject-${current.candidate_entity_id}-${aiPrefillSeq}`}
                   candidate={current}
-                  onCancel={() => setActionMode("NONE")}
+                  initialReviewNote={aiPrefill?.mode === "REJECT" ? aiPrefill.reviewNote : undefined}
+                  onCancel={() => {
+                    setActionMode("NONE");
+                    setAiPrefill(null);
+                  }}
                   onSuccess={handleActionSuccess}
                 />
               )}

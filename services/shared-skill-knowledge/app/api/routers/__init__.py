@@ -3,6 +3,7 @@ from app.api.routers.skills import router as skills_router
 from app.api.routers.roles import router as roles_router
 from app.api.routers.normalization import router as normalization_router
 from app.api.routers.candidates import router as candidates_router
+from app.api.routers.candidate_analyses import router as candidate_analyses_router
 from app.api.routers.relationships import router as relationships_router
 from app.api.routers.candidate_relationships import router as candidate_relationships_router
 from app.api.routers.skill_domains import router as skill_domains_router
@@ -16,6 +17,7 @@ __all__ = [
     "roles_router",
     "normalization_router",
     "candidates_router",
+    "candidate_analyses_router",
     "relationships_router",
     "candidate_relationships_router",
     "skill_domains_router",

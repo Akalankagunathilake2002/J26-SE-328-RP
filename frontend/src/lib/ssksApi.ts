@@ -139,6 +139,8 @@ export interface CandidateEntityItem {
   review_note: string | null;
   submission_count: number;
   submitted_by: string | null;
+  is_quarantined?: boolean;
+  quarantine_reason?: string | null;
   created_at: string;
   updated_at: string;
   reviewed_at: string | null;
@@ -911,6 +913,126 @@ export async function reviewCandidateEntity(
   });
   if (!res.ok) {
     await handleApiError(res, `Failed to review candidate entity (${res.status})`);
+  }
+  return res.json();
+}
+
+export type CandidateAnalysisStatus = "PENDING" | "COMPLETED" | "FAILED";
+export type CandidateRecommendedOutcome = "MAP_EXISTING" | "NEW_ENTITY" | "REJECT" | "NEEDS_REVIEW";
+export type CandidateBatchItemStatus =
+  | "COMPLETED"
+  | "REUSED_COMPLETED"
+  | "FAILED"
+  | "NOT_FOUND"
+  | "SKIPPED_NON_PENDING"
+  | "SKIPPED_QUARANTINED"
+  | "SKIPPED_IN_PROGRESS"
+  | "SKIPPED_QUOTA_EXHAUSTED";
+
+export interface RetrievedCanonicalAlternative {
+  canonical_id: string;
+  preferred_name: string;
+  skill_type?: string | null;
+  domain_id?: string | null;
+  description?: string | null;
+  score?: number | null;
+  match_source?: string | null;
+}
+
+export interface CandidateAnalysisItem {
+  analysis_id: string;
+  candidate_entity_id: string;
+  entity_type: CandidateEntityType;
+  content_hash: string;
+  prompt_version: string;
+  model_id: string;
+  analysis_status: CandidateAnalysisStatus;
+  recommended_outcome: CandidateRecommendedOutcome | null;
+  suggested_canonical_id: string | null;
+  confidence_score: number | null;
+  explanation: string | null;
+  supporting_evidence:
+    | string[]
+    | {
+        evidence?: string[];
+        suggested_domains?: string[];
+        uncertainty_notes?: string | null;
+        validation_downgraded?: boolean;
+      }
+    | null;
+  retrieved_candidates: RetrievedCanonicalAlternative[] | null;
+  analyzed_at: string;
+  completed_at: string | null;
+}
+
+export interface CandidateAnalysisHistoryResponse {
+  candidate_entity_id: string;
+  total: number;
+  items: CandidateAnalysisItem[];
+}
+
+export interface CandidateBatchAnalyzeItem {
+  candidate_entity_id: string;
+  status: CandidateBatchItemStatus;
+  message: string | null;
+  analysis: CandidateAnalysisItem | null;
+}
+
+export interface CandidateBatchAnalyzeResponse {
+  total_requested: number;
+  completed_count: number;
+  reused_count: number;
+  failed_count: number;
+  skipped_count: number;
+  quota_exhausted: boolean;
+  results: CandidateBatchAnalyzeItem[];
+}
+
+export async function analyzeCandidateEntitiesBatch(
+  candidateEntityIds: string[],
+): Promise<CandidateBatchAnalyzeResponse> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/candidates/entities/analyze-batch"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ candidate_entity_ids: candidateEntityIds }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to analyze candidate entities (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchCandidateEntityAnalyses(
+  candidateEntityId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<CandidateAnalysisHistoryResponse> {
+  const cleanId = encodeURIComponent(candidateEntityId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit !== undefined) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/candidates/entities/${cleanId}/analyses${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch candidate analysis history (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchLatestCandidateEntityAnalysis(
+  candidateEntityId: string,
+): Promise<CandidateAnalysisItem | null> {
+  const cleanId = encodeURIComponent(candidateEntityId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/candidates/entities/${cleanId}/analyses/latest`), {
+    cache: "no-store",
+  });
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch latest candidate analysis (${res.status})`);
   }
   return res.json();
 }
