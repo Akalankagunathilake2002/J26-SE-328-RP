@@ -13,6 +13,7 @@ from app.api.routers import (
     domains_router,
     embeddings_router,
     normalization_router,
+    relationship_analyses_router,
     relationships_router,
     roles_router,
     skill_domains_router,
@@ -74,6 +75,7 @@ def create_app() -> FastAPI:
     ssks_router.include_router(candidates_router)
     ssks_router.include_router(candidate_analyses_router)
     ssks_router.include_router(relationships_router)
+    ssks_router.include_router(relationship_analyses_router)
     ssks_router.include_router(candidate_relationships_router)
     ssks_router.include_router(skill_domains_router)
     ssks_router.include_router(aliases_router)

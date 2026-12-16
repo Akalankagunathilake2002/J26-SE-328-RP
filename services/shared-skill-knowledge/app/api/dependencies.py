@@ -18,6 +18,7 @@ from app.core.security import (
 from app.db.session import get_session
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
 from app.repositories.candidate_analyses import CandidateAnalysisRepository
+from app.repositories.relationship_analyses import CandidateRelationshipAnalysisRepository
 from app.repositories.candidates import CandidateRepository
 from app.repositories.core import DomainRepository, RoleRepository, SkillRepository
 from app.repositories.embeddings import SkillEmbeddingRepository
@@ -46,6 +47,8 @@ from app.services.relationships import (
 )
 from app.services.sources import SourceService
 from app.services.system_settings import SsksSettingsService
+from app.services.relationship_context import RelationshipContextRetriever
+from app.services.relationship_analyses import CandidateRelationshipAnalysisService
 
 _bearer = HTTPBearer(auto_error=False)
 _internal_service_key_primary = APIKeyHeader(name="X-Internal-Service-Key", auto_error=False)
@@ -353,3 +356,19 @@ def get_ssks_settings_service(
     settings: Settings = Depends(get_settings),
 ) -> SsksSettingsService:
     return SsksSettingsService(session=session, env_settings=settings)
+
+
+def get_relationship_analysis_service(
+    session: AsyncSession = Depends(get_session),
+    provider: CandidateAnalysisProvider = Depends(get_candidate_analysis_provider),
+    settings: Settings = Depends(get_settings),
+) -> CandidateRelationshipAnalysisService:
+    return CandidateRelationshipAnalysisService(
+        candidate_repo=CandidateRelationshipRepository(session),
+        analysis_repo=CandidateRelationshipAnalysisRepository(session),
+        skill_repo=SkillRepository(session),
+        context_retriever=RelationshipContextRetriever(session),
+        provider=provider,
+        settings=settings,
+        settings_service=SsksSettingsService(session=session, env_settings=settings),
+    )

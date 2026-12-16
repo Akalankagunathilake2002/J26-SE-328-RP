@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     candidate_analysis_max_batch_size: int = Field(default=5, ge=1, le=5)
     candidate_analysis_top_k_context: int = Field(default=5, ge=1, le=15)
     candidate_analysis_prompt_version: str = "v1"
+    relationship_analysis_prompt_version: str = "v1"
 
 
 @lru_cache

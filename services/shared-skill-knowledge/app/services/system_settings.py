@@ -264,6 +264,18 @@ class EntityAnalysisRuntimeConfig:
     max_retries: int
 
 
+@dataclass(frozen=True)
+class RelationshipAnalysisRuntimeConfig:
+    """Authoritative runtime configuration for the candidate relationship analysis pipeline."""
+
+    max_batch_size: int
+    max_input_characters: int
+    top_k_context: int
+    model_id: str
+    timeout_seconds: float
+    max_retries: int
+
+
 class SsksSettingsService:
     """Manages persistent SSKS AI provider and candidate analysis settings."""
 
@@ -435,6 +447,48 @@ class SsksSettingsService:
             max_batch_size=max(1, min(20, int(values["ENTITY_ANALYSIS_MAX_BATCH_SIZE"]))),
             max_input_characters=max(200, min(10000, int(values["ENTITY_ANALYSIS_MAX_INPUT_CHARACTERS"]))),
             top_k_context=max(1, min(15, int(values["ENTITY_ANALYSIS_TOP_K_CONTEXT"]))),
+            model_id=str(values["AI_PROVIDER_MODEL"]),
+            timeout_seconds=float(max(5, min(120, int(values["AI_PROVIDER_TIMEOUT_SECONDS"])))),
+            max_retries=max(0, min(5, int(values["AI_PROVIDER_MAX_RETRIES"]))),
+        )
+
+    async def load_relationship_analysis_runtime_config(self) -> RelationshipAnalysisRuntimeConfig:
+        """Load current relationship analysis and AI provider settings with env fallbacks."""
+        values: dict[str, Any] = {
+            "AI_PROVIDER_MODEL": (self.env_settings.gemini_model or "").strip() or "gemini-3.5-flash-lite",
+            "AI_PROVIDER_TIMEOUT_SECONDS": int(round(self.env_settings.gemini_timeout_seconds)),
+            "AI_PROVIDER_MAX_RETRIES": int(self.env_settings.gemini_max_retries),
+            "RELATIONSHIP_ANALYSIS_MAX_BATCH_SIZE": 5,
+            "RELATIONSHIP_ANALYSIS_MAX_INPUT_CHARACTERS": 2000,
+            "RELATIONSHIP_ANALYSIS_TOP_K_CONTEXT": 5,
+        }
+        try:
+            rows = await self.repo.list_all()
+        except (ProgrammingError, OperationalError):
+            rows = []
+
+        for row in rows:
+            definition = _DEFINITION_BY_KEY.get(row.setting_key)
+            if definition is None or row.setting_key not in values:
+                continue
+            try:
+                parsed_val, _ = parse_and_validate_ssks_setting_value(
+                    setting_key=row.setting_key,
+                    raw_value=row.value_text,
+                    value_type=definition.value_type,
+                    min_value=definition.min_value,
+                    max_value=definition.max_value,
+                )
+                values[row.setting_key] = parsed_val
+            except InvalidSsksSettingValueError:
+                continue
+
+        return RelationshipAnalysisRuntimeConfig(
+            max_batch_size=max(1, min(20, int(values["RELATIONSHIP_ANALYSIS_MAX_BATCH_SIZE"]))),
+            max_input_characters=max(
+                200, min(10000, int(values["RELATIONSHIP_ANALYSIS_MAX_INPUT_CHARACTERS"]))
+            ),
+            top_k_context=max(1, min(15, int(values["RELATIONSHIP_ANALYSIS_TOP_K_CONTEXT"]))),
             model_id=str(values["AI_PROVIDER_MODEL"]),
             timeout_seconds=float(max(5, min(120, int(values["AI_PROVIDER_TIMEOUT_SECONDS"])))),
             max_retries=max(0, min(5, int(values["AI_PROVIDER_MAX_RETRIES"]))),

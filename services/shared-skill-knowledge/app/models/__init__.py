@@ -4,6 +4,7 @@ from app.models.aliases import SkillAlias, RoleAlias
 from app.models.relationships import SkillDomain, SkillRelationship, CandidateSkillRelationship
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.candidate_analyses import CandidateEntityAnalysis
+from app.models.relationship_analyses import CandidateRelationshipAnalysis
 from app.models.embeddings import SkillEmbedding, SkillEmbeddingJob, SkillEmbeddingStatus
 from app.models.system_settings import SystemSetting
 

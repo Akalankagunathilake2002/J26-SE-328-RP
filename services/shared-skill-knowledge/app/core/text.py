@@ -153,3 +153,23 @@ def compute_candidate_analysis_content_hash(
     }
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return compute_text_hash(serialized)
+
+
+def compute_candidate_relationship_analysis_content_hash(
+    *,
+    source_skill_id: str,
+    target_skill_id: str,
+    proposed_relationship_type: str,
+    evidence_description: str | None = None,
+    review_note: str | None = None,
+) -> str:
+    """Compute deterministic SHA-256 hash of candidate relationship fields that affect AI analysis."""
+    payload = {
+        "source_skill_id": source_skill_id.strip(),
+        "target_skill_id": target_skill_id.strip(),
+        "proposed_relationship_type": proposed_relationship_type.strip().upper(),
+        "evidence_description": (evidence_description or "").strip() or None,
+        "review_note": (review_note or "").strip() or None,
+    }
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return compute_text_hash(serialized)
