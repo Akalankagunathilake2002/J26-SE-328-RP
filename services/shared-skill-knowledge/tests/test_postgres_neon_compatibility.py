@@ -100,6 +100,24 @@ def test_orm_models_match_neon_v2_schema_contract():
         ColumnContract("completed_at", "timestamptz", None, True),
         ColumnContract("updated_at", "timestamptz", None, False),
     ]
+    expected_schema["candidate_entity_analyses"] = [
+        ColumnContract("analysis_id", "uuid", None, False),
+        ColumnContract("candidate_entity_id", "uuid", None, False),
+        ColumnContract("entity_type", "varchar", 20, False),
+        ColumnContract("content_hash", "bpchar", 64, False),
+        ColumnContract("prompt_version", "varchar", 50, False),
+        ColumnContract("model_id", "varchar", 100, False),
+        ColumnContract("analysis_status", "varchar", 20, False),
+        ColumnContract("recommended_outcome", "varchar", 30, True),
+        ColumnContract("suggested_canonical_id", "varchar", 50, True),
+        ColumnContract("confidence_score", "float8", None, True),
+        ColumnContract("explanation", "text", None, True),
+        ColumnContract("supporting_evidence", "jsonb", None, True),
+        ColumnContract("retrieved_candidates", "jsonb", None, True),
+        ColumnContract("error_message", "text", None, True),
+        ColumnContract("analyzed_at", "timestamptz", None, False),
+        ColumnContract("completed_at", "timestamptz", None, True),
+    ]
 
     expected_pks = {
         **TABLE_PRIMARY_KEYS,
@@ -107,6 +125,7 @@ def test_orm_models_match_neon_v2_schema_contract():
         "skill_merge_mappings": ("mapping_id",),
         "skill_embedding_status": ("skill_id", "embedding_model"),
         "skill_embedding_jobs": ("job_id",),
+        "candidate_entity_analyses": ("analysis_id",),
     }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 import unicodedata
 
@@ -128,3 +129,27 @@ def compute_text_hash(text: str) -> str:
 def compute_skill_embedding_hash(preferred_name: str, description: str | None) -> str:
     """Compute SHA-256 hex digest directly from canonical skill name and description."""
     return compute_text_hash(construct_embedding_text(preferred_name, description))
+
+
+def compute_candidate_analysis_content_hash(
+    *,
+    entity_type: str,
+    submitted_name: str,
+    description: str | None = None,
+    proposed_skill_type: str | None = None,
+    proposed_skill_nature: str | None = None,
+    proposed_domain_ids: list[str] | None = None,
+    submission_context: str | None = None,
+) -> str:
+    """Compute deterministic SHA-256 hash of candidate fields that affect AI analysis."""
+    payload = {
+        "entity_type": entity_type.strip().upper(),
+        "submitted_name": normalize_name(submitted_name),
+        "description": (description or "").strip() or None,
+        "proposed_skill_type": proposed_skill_type,
+        "proposed_skill_nature": proposed_skill_nature,
+        "proposed_domain_ids": sorted(set(proposed_domain_ids or [])),
+        "submission_context": (submission_context or "").strip() or None,
+    }
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return compute_text_hash(serialized)
