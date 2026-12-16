@@ -1,0 +1,3 @@
+# Optional dependencies required only for local skill embedding generation
+# (Admin embedding generation jobs and scripts/migration/generate_skill_embeddings.py).
+sentence-transformers>=3.0.0

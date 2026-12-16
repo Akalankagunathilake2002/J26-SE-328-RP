@@ -24,7 +24,9 @@ from app.schemas.embeddings import (
 from app.services.embedding_generation import (
     EmbeddingBatchRunner,
     EmbeddingModelProtocol,
+    MISSING_EMBEDDING_DEPENDENCY_DETAIL,
     has_active_inprocess_task,
+    is_embedding_generation_available,
     register_background_task,
 )
 
@@ -201,6 +203,11 @@ class EmbeddingService:
         triggered_by: uuid.UUID | None,
         target_skill_id: str | None = None,
     ) -> SkillEmbeddingJobOut:
+        if runner._model is None and not is_embedding_generation_available():
+            raise HTTPException(
+                status_code=503,
+                detail=MISSING_EMBEDDING_DEPENDENCY_DETAIL,
+            )
         settings = get_settings()
         now = datetime.now(timezone.utc)
         job = SkillEmbeddingJob(

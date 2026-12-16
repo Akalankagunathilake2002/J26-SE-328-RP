@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import importlib
+import importlib.util
 import logging
 import math
 import os
@@ -48,6 +49,22 @@ class EmbeddingModelProtocol(Protocol):
 
 class NonRetryableEmbeddingError(ValueError):
     """Raised when an embedding output or skill text fails permanent validation."""
+
+
+class MissingEmbeddingDependencyError(RuntimeError):
+    """Raised when optional sentence-transformers dependency is not installed."""
+
+
+MISSING_EMBEDDING_DEPENDENCY_DETAIL = (
+    "Optional embedding generation dependency 'sentence-transformers' is not installed. "
+    "Install requirements-embeddings.txt (pip install -r requirements-embeddings.txt) "
+    "to enable skill embedding generation."
+)
+
+
+def is_embedding_generation_available() -> bool:
+    """Return True if sentence_transformers can be imported in the current environment."""
+    return importlib.util.find_spec("sentence_transformers") is not None
 
 
 @dataclass(frozen=True)
@@ -111,7 +128,10 @@ def load_sentence_transformer(
         if cached is not None:
             return cached
 
-        st_module = importlib.import_module("sentence_transformers")
+        try:
+            st_module = importlib.import_module("sentence_transformers")
+        except ModuleNotFoundError as exc:
+            raise MissingEmbeddingDependencyError(MISSING_EMBEDDING_DEPENDENCY_DETAIL) from exc
         try:
             model = st_module.SentenceTransformer(model_id, revision=model_revision, local_files_only=True)
         except Exception:
