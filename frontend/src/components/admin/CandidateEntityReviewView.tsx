@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowRight, Eye, RotateCcw } from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, RotateCcw, Sparkles } from "lucide-react";
 
 import {
+  analyzeCandidateEntitiesBatch,
+  fetchLatestCandidateEntityAnalysis,
   fetchSsksCandidateEntitiesPage,
   fetchSsksDomains,
   fetchSsksSources,
+  type CandidateAnalysisItem,
   type CandidateEntityItem,
   type CandidateEntityType,
   type CandidateResolutionOutcome,
@@ -30,11 +33,16 @@ import {
   type DataTableColumn,
 } from "@/components/admin/ui";
 import {
+  MAX_AI_BATCH_SIZE,
+  buildBatchAnalysisSummaryMessage,
+  formatAiAnalysisStatusLabel,
+  formatAiOutcomeLabel,
   formatResolutionOutcomeLabel,
   formatReviewStatusLabel,
   formatShortDate,
   formatSsksReviewError,
   getNormalizationContext,
+  isCandidateEligibleForAnalysis,
 } from "./candidateEntityHelpers";
 import { CandidateEntityDetailPanel } from "./CandidateEntityDetailPanel";
 
@@ -102,10 +110,16 @@ export function CandidateEntityReviewView({
       : null,
   );
   const [notification, setNotification] = useState<{
-    type: "success" | "error";
+    type: "success" | "error" | "warning";
     message: string;
   } | null>(null);
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntityItem | null>(null);
+  const [selectedForAnalysis, setSelectedForAnalysis] = useState<string[]>([]);
+  const [analysesByCandidateId, setAnalysesByCandidateId] = useState<
+    Record<string, CandidateAnalysisItem | null>
+  >({});
+  const [isAnalyzingBatch, setIsAnalyzingBatch] = useState(false);
+  const [analyzingSingleId, setAnalyzingSingleId] = useState<string | null>(null);
 
   const skipInitialFetchRef = useRef<boolean>(hasSeedData && !initialError);
   const requestSeqRef = useRef(0);
@@ -290,8 +304,92 @@ export function CandidateEntityReviewView({
           ? `Mapped "${updated.submitted_name}" to existing canonical ${updated.canonical_id} (${updated.canonical_preferred_name || updated.resolved_name}).`
           : `Rejected candidate "${updated.submitted_name}".`;
 
+    setSelectedForAnalysis((prev) => prev.filter((id) => id !== updated.candidate_entity_id));
     setNotification({ type: "success", message: label });
     void loadCandidates();
+  };
+
+  // Lazy-load latest AI analysis status for visible candidates so the queue shows advisory indicators.
+  useEffect(() => {
+    if (candidates.length === 0) return;
+    let active = true;
+    const missingIds = candidates
+      .map((c) => c.candidate_entity_id)
+      .filter((id) => !(id in analysesByCandidateId));
+    if (missingIds.length === 0) return;
+
+    const loadVisibleAnalyses = async () => {
+      const entries = await Promise.all(
+        missingIds.map(async (id) => {
+          try {
+            const latest = await fetchLatestCandidateEntityAnalysis(id);
+            return [id, latest] as const;
+          } catch {
+            return [id, null] as const;
+          }
+        }),
+      );
+      if (!active) return;
+      setAnalysesByCandidateId((prev) => {
+        const next = { ...prev };
+        for (const [id, latest] of entries) {
+          next[id] = latest;
+        }
+        return next;
+      });
+    };
+
+    void loadVisibleAnalyses();
+    return () => {
+      active = false;
+    };
+  }, [candidates, analysesByCandidateId]);
+
+  const toggleCandidateForAnalysis = (candidateId: string) => {
+    setSelectedForAnalysis((prev) => {
+      if (prev.includes(candidateId)) {
+        return prev.filter((id) => id !== candidateId);
+      }
+      if (prev.length >= MAX_AI_BATCH_SIZE) {
+        return prev;
+      }
+      return [...prev, candidateId];
+    });
+  };
+
+  const runAiAnalysis = async (candidateIds: string[], opts?: { isSingle?: boolean }) => {
+    const isSingle = Boolean(opts?.isSingle);
+    if (candidateIds.length === 0 || isAnalyzingBatch) return;
+    setIsAnalyzingBatch(true);
+    if (isSingle) setAnalyzingSingleId(candidateIds[0]);
+    try {
+      const res = await analyzeCandidateEntitiesBatch(candidateIds.slice(0, MAX_AI_BATCH_SIZE));
+      setAnalysesByCandidateId((prev) => {
+        const next = { ...prev };
+        for (const item of res.results) {
+          if (item.analysis) {
+            next[item.candidate_entity_id] = item.analysis;
+          }
+        }
+        return next;
+      });
+      if (!isSingle) {
+        setSelectedForAnalysis([]);
+      }
+      setNotification({
+        type: res.quota_exhausted || res.failed_count > 0 ? "warning" : "success",
+        message: buildBatchAnalysisSummaryMessage(res),
+      });
+    } catch (caught) {
+      const formatted = formatSsksReviewError(caught);
+      setNotification({
+        type: "error",
+        message: `${formatted.title}: ${formatted.message}`,
+      });
+    } finally {
+      setIsAnalyzingBatch(false);
+      setAnalyzingSingleId(null);
+    }
   };
 
   const isUnfilteredPending =
@@ -316,6 +414,37 @@ export function CandidateEntityReviewView({
   );
 
   const columns: DataTableColumn<CandidateEntityItem>[] = [
+    {
+      key: "select_ai",
+      header: `AI (${selectedForAnalysis.length}/${MAX_AI_BATCH_SIZE})`,
+      cellClassName: "w-14 text-center",
+      render: (cand) => {
+        const eligible = isCandidateEligibleForAnalysis(cand);
+        const checked = selectedForAnalysis.includes(cand.candidate_entity_id);
+        const disabled =
+          !eligible ||
+          isAnalyzingBatch ||
+          (!checked && selectedForAnalysis.length >= MAX_AI_BATCH_SIZE);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={disabled}
+            aria-label={`Select ${cand.submitted_name} for AI analysis`}
+            title={
+              !eligible
+                ? "Only non-quarantined PENDING candidates can be analysed"
+                : !checked && selectedForAnalysis.length >= MAX_AI_BATCH_SIZE
+                  ? `Maximum ${MAX_AI_BATCH_SIZE} candidates per batch`
+                  : "Select for AI analysis"
+            }
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => toggleCandidateForAnalysis(cand.candidate_entity_id)}
+            className="size-4 rounded border-[#d8d3c8] text-[#5b3df5] focus:ring-[#5b3df5] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          />
+        );
+      },
+    },
     {
       key: "submitted_name",
       header: "Proposed Entity",
@@ -416,24 +545,77 @@ export function CandidateEntityReviewView({
       ),
     },
     {
+      key: "ai_analysis",
+      header: "AI Advisory",
+      cellClassName: "max-w-[175px]",
+      render: (cand) => {
+        const latest = analysesByCandidateId[cand.candidate_entity_id];
+        const statusLabel = formatAiAnalysisStatusLabel(latest);
+        const tone =
+          statusLabel === "Analysed"
+            ? "success"
+            : statusLabel === "Analysis Failed"
+              ? "danger"
+              : statusLabel === "Analysis Pending"
+                ? "warning"
+                : "neutral";
+        return (
+          <div className="space-y-1">
+            <StatusBadge tone={tone} label={statusLabel} />
+            {latest?.analysis_status === "COMPLETED" && latest.recommended_outcome && (
+              <p className="text-[11px] font-medium text-[#4527d4]">
+                {formatAiOutcomeLabel(latest.recommended_outcome)}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: "actions",
       header: "Action",
       align: "right",
       cellClassName: "whitespace-nowrap",
-      render: (cand) => (
-        <Button
-          type="button"
-          variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
-          size="sm"
-          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedCandidate(cand);
-          }}
-        >
-          {cand.review_status === "PENDING" ? "Review" : "Inspect"}
-        </Button>
-      ),
+      render: (cand) => {
+        const eligible = isCandidateEligibleForAnalysis(cand);
+        const isSingleRunning = analyzingSingleId === cand.candidate_entity_id;
+        return (
+          <div className="inline-flex items-center gap-1.5">
+            {eligible && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isAnalyzingBatch}
+                leftIcon={
+                  <Sparkles
+                    className={`size-3.5 ${isSingleRunning ? "animate-pulse text-[#5b3df5]" : ""}`}
+                    aria-hidden="true"
+                  />
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runAiAnalysis([cand.candidate_entity_id], { isSingle: true });
+                }}
+              >
+                {isSingleRunning ? "Analysing..." : "Analyse"}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
+              size="sm"
+              leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedCandidate(cand);
+              }}
+            >
+              {cand.review_status === "PENDING" ? "Review" : "Inspect"}
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -462,6 +644,18 @@ export function CandidateEntityReviewView({
             </Link>
             <Button
               type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => void runAiAnalysis(selectedForAnalysis)}
+              disabled={selectedForAnalysis.length === 0 || isAnalyzingBatch}
+              leftIcon={<Sparkles className="size-3.5" aria-hidden="true" />}
+            >
+              {isAnalyzingBatch
+                ? "Analysing..."
+                : `Analyse Pending Candidates (${selectedForAnalysis.length}/${MAX_AI_BATCH_SIZE})`}
+            </Button>
+            <Button
+              type="button"
               variant="secondary"
               size="sm"
               onClick={() => void loadCandidates()}
@@ -484,7 +678,9 @@ export function CandidateEntityReviewView({
           className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
             notification.type === "success"
               ? "border-[#cce4d8] bg-[#f4fbf7] text-[#1f6246]"
-              : "border-[#f3c5ca] bg-[#fff5f6] text-[#8f2631]"
+              : notification.type === "warning"
+                ? "border-[#f2d29b] bg-[#fffbf0] text-[#7b5812]"
+                : "border-[#f3c5ca] bg-[#fff5f6] text-[#8f2631]"
           }`}
         >
           <span>{notification.message}</span>
@@ -654,6 +850,15 @@ export function CandidateEntityReviewView({
         candidate={selectedCandidate}
         domains={domains}
         sources={sources}
+        latestAnalysis={
+          selectedCandidate ? analysesByCandidateId[selectedCandidate.candidate_entity_id] ?? null : null
+        }
+        onAnalysisUpdated={(analysis) =>
+          setAnalysesByCandidateId((prev) => ({
+            ...prev,
+            [analysis.candidate_entity_id]: analysis,
+          }))
+        }
         onClose={() => setSelectedCandidate(null)}
         onResolved={handleResolved}
       />

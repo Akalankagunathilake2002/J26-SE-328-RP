@@ -12,7 +12,9 @@ import {
 } from "lucide-react";
 
 import {
+  fetchSsksRoleById,
   fetchSsksRoles,
+  fetchSsksSkillById,
   fetchSsksSkills,
   reviewCandidateEntity,
   type CandidateEntityItem,
@@ -32,6 +34,9 @@ import {
 export interface CandidateEntityMapExistingFormProps {
   candidate: CandidateEntityItem;
   domains: DomainItem[];
+  initialTargetId?: string | null;
+  initialDomainIds?: string[];
+  initialReviewNote?: string;
   onCancel: () => void;
   onSuccess: (updated: CandidateEntityItem) => void;
 }
@@ -39,10 +44,15 @@ export interface CandidateEntityMapExistingFormProps {
 export function CandidateEntityMapExistingForm({
   candidate,
   domains,
+  initialTargetId = null,
+  initialDomainIds,
+  initialReviewNote = "",
   onCancel,
   onSuccess,
 }: CandidateEntityMapExistingFormProps) {
   const activeDomains = domains.filter((d) => d.status === "ACTIVE");
+  const activeDomainSet = new Set(activeDomains.map((d) => d.domain_id));
+  const initialValidDomains = (initialDomainIds || []).filter((id) => activeDomainSet.has(id));
 
   const [searchQuery, setSearchQuery] = useState(candidate.submitted_name);
   const [searchResults, setSearchResults] = useState<CanonicalSearchTarget[]>([]);
@@ -60,8 +70,10 @@ export function CandidateEntityMapExistingForm({
   const [aliasVerificationStatus, setAliasVerificationStatus] = useState<"VERIFIED" | "UNVERIFIED">(
     "VERIFIED",
   );
-  const [selectedDomains, setSelectedDomains] = useState<string[]>([]);
-  const [reviewNote, setReviewNote] = useState("");
+  const [selectedDomains, setSelectedDomains] = useState<string[]>(
+    candidate.entity_type === "ROLE" ? initialValidDomains.slice(0, 1) : initialValidDomains,
+  );
+  const [reviewNote, setReviewNote] = useState(initialReviewNote);
   const [confirming, setConfirming] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{
@@ -69,6 +81,33 @@ export function CandidateEntityMapExistingForm({
     message: string;
     requiresRelogin?: boolean;
   } | null>(null);
+
+  // Pre-select suggested canonical target when opened via "Use AI Suggestion".
+  useEffect(() => {
+    if (!initialTargetId) return;
+    let mounted = true;
+    const loadSuggested = async () => {
+      try {
+        if (candidate.entity_type === "SKILL") {
+          const skill = await fetchSsksSkillById(initialTargetId);
+          if (mounted && skill.status === "ACTIVE") {
+            setSelectedTarget({ kind: "SKILL", item: skill });
+          }
+        } else {
+          const role = await fetchSsksRoleById(initialTargetId);
+          if (mounted && role.status === "ACTIVE") {
+            setSelectedTarget({ kind: "ROLE", item: role });
+          }
+        }
+      } catch {
+        // Admin can still search manually if the suggested target fails to load.
+      }
+    };
+    void loadSuggested();
+    return () => {
+      mounted = false;
+    };
+  }, [initialTargetId, candidate.entity_type]);
 
   const runCanonicalSearch = useCallback(
     async (queryText: string) => {

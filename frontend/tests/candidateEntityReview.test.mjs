@@ -73,6 +73,7 @@ function compileAndLoadModules() {
     "components/admin/CandidateEntityApproveNewForm.tsx",
     "components/admin/CandidateEntityMapExistingForm.tsx",
     "components/admin/CandidateEntityRejectForm.tsx",
+    "components/admin/CandidateEntityAiPanel.tsx",
     "components/admin/CandidateEntityDetailPanel.tsx",
     "components/admin/CandidateEntityReviewView.tsx",
   ];

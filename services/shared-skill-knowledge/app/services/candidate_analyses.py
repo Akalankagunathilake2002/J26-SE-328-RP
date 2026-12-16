@@ -376,6 +376,19 @@ class CandidateEntityAnalysisService:
                         analysis=CandidateAnalysisOut.model_validate(failed_row),
                     )
                 )
+            except BaseException:
+                # Ensure cancelled/interrupted requests do not leave permanent PENDING locks.
+                await session.rollback()
+                try:
+                    await self.analysis_repo.mark_failed(
+                        pending_analysis_id,
+                        error_message="Analysis request was interrupted",
+                        retrieved_candidates=retrieved_candidates,
+                    )
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                raise
 
         return CandidateBatchAnalyzeResponse(
             total_requested=len(unique_ids),

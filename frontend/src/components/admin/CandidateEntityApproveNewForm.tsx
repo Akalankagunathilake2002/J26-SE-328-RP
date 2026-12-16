@@ -33,6 +33,8 @@ export interface CandidateEntityApproveNewFormProps {
   candidate: CandidateEntityItem;
   domains: DomainItem[];
   sources: KnowledgeSourceItem[];
+  initialDomainIds?: string[];
+  initialReviewNote?: string;
   onCancel: () => void;
   onSuccess: (updated: CandidateEntityItem) => void;
 }
@@ -41,12 +43,18 @@ export function CandidateEntityApproveNewForm({
   candidate,
   domains,
   sources,
+  initialDomainIds,
+  initialReviewNote = "",
   onCancel,
   onSuccess,
 }: CandidateEntityApproveNewFormProps) {
   const activeDomains = domains.filter((d) => d.status === "ACTIVE");
   const activeDomainSet = new Set(activeDomains.map((d) => d.domain_id));
-  const initialProposedDomains = (candidate.proposed_domain_ids || []).filter((id) =>
+  const mergedProposed = [
+    ...(candidate.proposed_domain_ids || []),
+    ...(initialDomainIds || []),
+  ];
+  const initialProposedDomains = Array.from(new Set(mergedProposed)).filter((id) =>
     activeDomainSet.has(id),
   );
   const initialDomainsForType =
@@ -62,7 +70,7 @@ export function CandidateEntityApproveNewForm({
   const [addSubmittedAsAlias, setAddSubmittedAsAlias] = useState(false);
   const [aliases, setAliases] = useState<CandidateReviewAliasItem[]>([]);
   const [externalIds, setExternalIds] = useState<CandidateReviewExternalIdItem[]>([]);
-  const [reviewNote, setReviewNote] = useState("");
+  const [reviewNote, setReviewNote] = useState(initialReviewNote);
   const [confirming, setConfirming] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{
