@@ -176,6 +176,7 @@ services:
       DB_SCHEMA: readiness
       READINESS_ENGINE_PORT: ${READINESS_ENGINE_PORT:-8010}
       SSKS_BASE_URL: http://shared-skill-knowledge:8005
+      SSKS_INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       AUTH_URL: http://auth-service:8006/auth
 
   evidence-based-skill-profile:
