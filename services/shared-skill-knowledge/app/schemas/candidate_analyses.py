@@ -86,3 +86,36 @@ class CandidateAnalysisHistoryOut(BaseModel):
     candidate_entity_id: uuid.UUID
     total: int
     items: list[CandidateAnalysisOut]
+
+
+BatchItemStatus = Literal[
+    "COMPLETED",
+    "REUSED_COMPLETED",
+    "FAILED",
+    "NOT_FOUND",
+    "SKIPPED_NON_PENDING",
+    "SKIPPED_QUARANTINED",
+    "SKIPPED_IN_PROGRESS",
+    "SKIPPED_QUOTA_EXHAUSTED",
+]
+
+
+class CandidateBatchAnalyzeRequest(BaseModel):
+    candidate_entity_ids: list[uuid.UUID] = Field(min_length=1, max_length=5)
+
+
+class CandidateBatchAnalyzeItem(BaseModel):
+    candidate_entity_id: uuid.UUID
+    status: BatchItemStatus
+    message: str | None = None
+    analysis: CandidateAnalysisOut | None = None
+
+
+class CandidateBatchAnalyzeResponse(BaseModel):
+    total_requested: int
+    completed_count: int
+    reused_count: int
+    failed_count: int
+    skipped_count: int
+    quota_exhausted: bool
+    results: list[CandidateBatchAnalyzeItem]

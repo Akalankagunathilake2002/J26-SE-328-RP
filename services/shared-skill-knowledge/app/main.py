@@ -7,6 +7,7 @@ from app.core.exceptions import StructuredHTTPException
 
 from app.api.routers import (
     aliases_router,
+    candidate_analyses_router,
     candidate_relationships_router,
     candidates_router,
     domains_router,
@@ -68,6 +69,7 @@ def create_app() -> FastAPI:
     ssks_router.include_router(roles_router)
     ssks_router.include_router(normalization_router)
     ssks_router.include_router(candidates_router)
+    ssks_router.include_router(candidate_analyses_router)
     ssks_router.include_router(relationships_router)
     ssks_router.include_router(candidate_relationships_router)
     ssks_router.include_router(skill_domains_router)
