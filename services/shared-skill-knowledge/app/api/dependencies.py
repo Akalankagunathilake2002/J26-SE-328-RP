@@ -275,13 +275,33 @@ def get_embedding_service(
     )
 
 
+_cached_gemini_provider: GeminiCandidateAnalysisProvider | None = None
+_cached_gemini_api_key: str = ""
+
+
+def dispose_candidate_analysis_provider() -> None:
+    """Close and clear the cached Gemini provider instance during app shutdown."""
+    global _cached_gemini_provider, _cached_gemini_api_key
+    if _cached_gemini_provider is not None:
+        _cached_gemini_provider.close()
+        _cached_gemini_provider = None
+        _cached_gemini_api_key = ""
+
+
 def get_candidate_analysis_provider(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> CandidateAnalysisProvider:
-    return GeminiCandidateAnalysisProvider(
-        api_key=settings.gemini_api_key,
-        model_id=settings.gemini_model,
-    )
+    global _cached_gemini_provider, _cached_gemini_api_key
+    api_key = (settings.gemini_api_key or "").strip()
+    if _cached_gemini_provider is None or _cached_gemini_api_key != api_key:
+        if _cached_gemini_provider is not None:
+            _cached_gemini_provider.close()
+        _cached_gemini_provider = GeminiCandidateAnalysisProvider(
+            api_key=api_key,
+            model_id=settings.gemini_model,
+        )
+        _cached_gemini_api_key = api_key
+    return _cached_gemini_provider
 
 
 def get_candidate_analysis_service(
@@ -324,6 +344,7 @@ def get_candidate_analysis_service(
         context_retriever=retriever,
         provider=provider,
         settings=settings,
+        settings_service=SsksSettingsService(session=session, env_settings=settings),
     )
 
 

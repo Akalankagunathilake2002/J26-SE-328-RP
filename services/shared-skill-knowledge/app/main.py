@@ -20,6 +20,7 @@ from app.api.routers import (
     sources_router,
     system_settings_router,
 )
+from app.api.dependencies import dispose_candidate_analysis_provider
 from app.config.settings import get_settings
 from app.db.session import dispose_engine, get_sessionmaker
 from app.services.embedding_generation import EmbeddingBatchRunner
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI):
         # Do not block API startup if DB is unavailable or migration 010 is pending.
         pass
     yield
+    dispose_candidate_analysis_provider()
     await dispose_engine()
 
 

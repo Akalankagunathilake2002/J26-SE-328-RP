@@ -9,6 +9,7 @@ import {
   fetchLatestCandidateEntityAnalysis,
   fetchSsksCandidateEntitiesPage,
   fetchSsksDomains,
+  fetchSsksSettings,
   fetchSsksSources,
   type CandidateAnalysisItem,
   type CandidateEntityItem,
@@ -35,6 +36,7 @@ import {
 import {
   MAX_AI_BATCH_SIZE,
   buildBatchAnalysisSummaryMessage,
+  extractEntityAnalysisMaxBatchSize,
   formatAiAnalysisStatusLabel,
   formatAiOutcomeLabel,
   formatResolutionOutcomeLabel,
@@ -115,6 +117,7 @@ export function CandidateEntityReviewView({
   } | null>(null);
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntityItem | null>(null);
   const [selectedForAnalysis, setSelectedForAnalysis] = useState<string[]>([]);
+  const [maxBatchSize, setMaxBatchSize] = useState<number>(MAX_AI_BATCH_SIZE);
   const [analysesByCandidateId, setAnalysesByCandidateId] = useState<
     Record<string, CandidateAnalysisItem | null>
   >({});
@@ -156,6 +159,14 @@ export function CandidateEntityReviewView({
         })
         .catch(() => {});
     }
+    fetchSsksSettings()
+      .then((res) => {
+        if (!active) return;
+        const nextLimit = extractEntityAnalysisMaxBatchSize(res);
+        setMaxBatchSize(nextLimit);
+        setSelectedForAnalysis((prev) => (prev.length > nextLimit ? prev.slice(0, nextLimit) : prev));
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -350,7 +361,7 @@ export function CandidateEntityReviewView({
       if (prev.includes(candidateId)) {
         return prev.filter((id) => id !== candidateId);
       }
-      if (prev.length >= MAX_AI_BATCH_SIZE) {
+      if (prev.length >= maxBatchSize) {
         return prev;
       }
       return [...prev, candidateId];
@@ -363,7 +374,7 @@ export function CandidateEntityReviewView({
     setIsAnalyzingBatch(true);
     if (isSingle) setAnalyzingSingleId(candidateIds[0]);
     try {
-      const res = await analyzeCandidateEntitiesBatch(candidateIds.slice(0, MAX_AI_BATCH_SIZE));
+      const res = await analyzeCandidateEntitiesBatch(candidateIds.slice(0, maxBatchSize));
       setAnalysesByCandidateId((prev) => {
         const next = { ...prev };
         for (const item of res.results) {
@@ -381,6 +392,19 @@ export function CandidateEntityReviewView({
         message: buildBatchAnalysisSummaryMessage(res),
       });
     } catch (caught) {
+      // Refresh the configured batch limit if the setting changed after page load.
+      const status = (caught as { status?: number } | null)?.status;
+      if (status === 422) {
+        fetchSsksSettings()
+          .then((settingsRes) => {
+            const nextLimit = extractEntityAnalysisMaxBatchSize(settingsRes);
+            setMaxBatchSize(nextLimit);
+            setSelectedForAnalysis((prev) =>
+              prev.length > nextLimit ? prev.slice(0, nextLimit) : prev,
+            );
+          })
+          .catch(() => {});
+      }
       const formatted = formatSsksReviewError(caught);
       setNotification({
         type: "error",
@@ -416,7 +440,7 @@ export function CandidateEntityReviewView({
   const columns: DataTableColumn<CandidateEntityItem>[] = [
     {
       key: "select_ai",
-      header: `AI (${selectedForAnalysis.length}/${MAX_AI_BATCH_SIZE})`,
+      header: `AI (${selectedForAnalysis.length}/${maxBatchSize})`,
       cellClassName: "w-14 text-center",
       render: (cand) => {
         const eligible = isCandidateEligibleForAnalysis(cand);
@@ -424,7 +448,7 @@ export function CandidateEntityReviewView({
         const disabled =
           !eligible ||
           isAnalyzingBatch ||
-          (!checked && selectedForAnalysis.length >= MAX_AI_BATCH_SIZE);
+          (!checked && selectedForAnalysis.length >= maxBatchSize);
         return (
           <input
             type="checkbox"
@@ -434,8 +458,8 @@ export function CandidateEntityReviewView({
             title={
               !eligible
                 ? "Only non-quarantined PENDING candidates can be analysed"
-                : !checked && selectedForAnalysis.length >= MAX_AI_BATCH_SIZE
-                  ? `Maximum ${MAX_AI_BATCH_SIZE} candidates per batch`
+                : !checked && selectedForAnalysis.length >= maxBatchSize
+                  ? `Maximum ${maxBatchSize} candidates per batch`
                   : "Select for AI analysis"
             }
             onClick={(e) => e.stopPropagation()}
@@ -652,7 +676,7 @@ export function CandidateEntityReviewView({
             >
               {isAnalyzingBatch
                 ? "Analysing..."
-                : `Analyse Pending Candidates (${selectedForAnalysis.length}/${MAX_AI_BATCH_SIZE})`}
+                : `Analyse Pending Candidates (${selectedForAnalysis.length}/${maxBatchSize})`}
             </Button>
             <Button
               type="button"

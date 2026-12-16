@@ -56,6 +56,7 @@ module.exports = function Link(props) {
     "lib/readinessAdminApi.ts",
     "lib/ssksApi.ts",
     "components/admin/navigation.ts",
+    "components/admin/candidateEntityHelpers.ts",
     ...uiFiles,
     "components/admin/readiness/ReadinessSettingsView.tsx",
     "components/admin/SsksSystemSettingsSection.tsx",
@@ -90,6 +91,9 @@ module.exports = function Link(props) {
 
   return {
     navigation: require(path.join(tmpBuildDir, "components/admin/navigation.js")),
+    candidateEntityHelpers: require(
+      path.join(tmpBuildDir, "components/admin/candidateEntityHelpers.js"),
+    ),
     SystemSettingsView: require(path.join(tmpBuildDir, "components/admin/SystemSettingsView.js")),
     SsksSystemSettingsSection: require(
       path.join(tmpBuildDir, "components/admin/SsksSystemSettingsSection.js"),
@@ -238,4 +242,27 @@ test("legacy /admin/readiness/settings page remains a compatible alias", () => {
   );
   assert.match(legacyPage, /ReadinessSettingsView/);
   assert.match(legacyPage, /requireAdmin\(["']\/admin\/readiness\/settings["']\)/);
+});
+
+test("extractEntityAnalysisMaxBatchSize reads dynamic limit with safe bounds", () => {
+  const { extractEntityAnalysisMaxBatchSize, MAX_AI_BATCH_SIZE } = mods.candidateEntityHelpers;
+  assert.equal(extractEntityAnalysisMaxBatchSize(null), MAX_AI_BATCH_SIZE);
+  assert.equal(
+    extractEntityAnalysisMaxBatchSize({
+      settings: [{ setting_key: "ENTITY_ANALYSIS_MAX_BATCH_SIZE", value: 12 }],
+    }),
+    12,
+  );
+  assert.equal(
+    extractEntityAnalysisMaxBatchSize({
+      settings: [{ setting_key: "ENTITY_ANALYSIS_MAX_BATCH_SIZE", value: 99 }],
+    }),
+    20,
+  );
+  assert.equal(
+    extractEntityAnalysisMaxBatchSize({
+      settings: [{ setting_key: "ENTITY_ANALYSIS_MAX_BATCH_SIZE", value: 0 }],
+    }),
+    MAX_AI_BATCH_SIZE,
+  );
 });

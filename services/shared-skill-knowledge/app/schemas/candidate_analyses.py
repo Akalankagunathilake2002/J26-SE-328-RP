@@ -101,7 +101,7 @@ BatchItemStatus = Literal[
 
 
 class CandidateBatchAnalyzeRequest(BaseModel):
-    candidate_entity_ids: list[uuid.UUID] = Field(min_length=1, max_length=5)
+    candidate_entity_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
 
 
 class CandidateBatchAnalyzeItem(BaseModel):

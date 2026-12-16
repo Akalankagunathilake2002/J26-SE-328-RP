@@ -127,15 +127,32 @@ class GeminiCandidateAnalysisProvider:
                 self._client = genai_mod.Client(api_key=self._api_key)
         return self._client, types_mod
 
-    def _invoke_sync(self, *, system_prompt: str, user_prompt: str) -> str:
+    def close(self) -> None:
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+            self._client = None
+
+    def _invoke_sync(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model_id: str | None = None,
+    ) -> str:
         client, types_mod = self._get_client()
+        active_model = (model_id or "").strip() or self._model_id
         config = types_mod.GenerateContentConfig(
             temperature=0.1,
             response_mime_type="application/json",
             system_instruction=system_prompt,
         )
         response = client.models.generate_content(
-            model=self._model_id,
+            model=active_model,
             contents=user_prompt,
             config=config,
         )
@@ -150,6 +167,7 @@ class GeminiCandidateAnalysisProvider:
         system_prompt: str,
         user_prompt: str,
         timeout_seconds: float,
+        model_id: str | None = None,
     ) -> dict[str, Any]:
         try:
             raw_text = await asyncio.wait_for(
@@ -157,6 +175,7 @@ class GeminiCandidateAnalysisProvider:
                     self._invoke_sync,
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
+                    model_id=model_id,
                 ),
                 timeout=timeout_seconds,
             )
