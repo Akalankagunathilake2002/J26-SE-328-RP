@@ -18,6 +18,7 @@ import {
   type SkillEmbeddingStatusListParams,
   type SkillItem,
   type SkillRelationshipItem,
+  type SsksSystemSettingsListResponse,
 } from "@/lib/ssksApi";
 
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL ?? "http://localhost:8080").replace(/\/$/, "");
@@ -373,4 +374,8 @@ export async function fetchServerSsksEmbeddingStatusesPage(
     totalCount,
     hasNextPage: rows.length > pageSize,
   };
+}
+
+export async function fetchServerSsksSettings(): Promise<SsksSystemSettingsListResponse | null> {
+  return ssksServerGet<SsksSystemSettingsListResponse>("/ssks/settings");
 }

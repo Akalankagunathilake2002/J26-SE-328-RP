@@ -45,6 +45,7 @@ from app.services.relationships import (
     RelationshipService,
 )
 from app.services.sources import SourceService
+from app.services.system_settings import SsksSettingsService
 
 _bearer = HTTPBearer(auto_error=False)
 _internal_service_key_primary = APIKeyHeader(name="X-Internal-Service-Key", auto_error=False)
@@ -324,3 +325,10 @@ def get_candidate_analysis_service(
         provider=provider,
         settings=settings,
     )
+
+
+def get_ssks_settings_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> SsksSettingsService:
+    return SsksSettingsService(session=session, env_settings=settings)

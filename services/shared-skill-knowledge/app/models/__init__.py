@@ -5,6 +5,7 @@ from app.models.relationships import SkillDomain, SkillRelationship, CandidateSk
 from app.models.candidates import CandidateEntity, CandidateEntitySubmission
 from app.models.candidate_analyses import CandidateEntityAnalysis
 from app.models.embeddings import SkillEmbedding, SkillEmbeddingJob, SkillEmbeddingStatus
+from app.models.system_settings import SystemSetting
 
 __all__ = [
     "Skill",
@@ -26,4 +27,5 @@ __all__ = [
     "SkillEmbedding",
     "SkillEmbeddingJob",
     "SkillEmbeddingStatus",
+    "SystemSetting",
 ]

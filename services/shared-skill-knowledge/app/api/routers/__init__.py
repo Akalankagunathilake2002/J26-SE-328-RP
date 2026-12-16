@@ -10,6 +10,7 @@ from app.api.routers.skill_domains import router as skill_domains_router
 from app.api.routers.aliases import router as aliases_router
 from app.api.routers.sources import router as sources_router
 from app.api.routers.embeddings import router as embeddings_router
+from app.api.routers.system_settings import router as system_settings_router
 
 __all__ = [
     "domains_router",
@@ -24,4 +25,5 @@ __all__ = [
     "aliases_router",
     "sources_router",
     "embeddings_router",
+    "system_settings_router",
 ]

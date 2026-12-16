@@ -684,6 +684,7 @@ export async function fetchSsksCandidateRelationshipsPage(
   };
 }
 
+
 // Fetches full details and evidence for a single candidate relationship.
 export async function fetchSsksCandidateRelationshipById(
   candidateRelationshipId: string,
@@ -807,6 +808,7 @@ export async function fetchSsksCandidateEntitiesPage(
     hasNextPage: rows.length > pageSize,
   };
 }
+
 
 // Fetches full administrator detail and submission provenance for one candidate entity.
 export async function fetchSsksCandidateEntityById(
@@ -1363,6 +1365,7 @@ export async function fetchSsksRelationshipsPage(params?: {
   };
 }
 
+
 // Fetches a single skill relationship by UUID.
 export async function fetchSsksRelationshipById(
   relationshipId: string,
@@ -1703,6 +1706,7 @@ export async function fetchSsksEmbeddingStatusesPage(
   };
 }
 
+
 export async function regenerateSsksSkillEmbedding(
   skillId: string,
 ): Promise<SkillEmbeddingStatusItem> {
@@ -1805,3 +1809,64 @@ export async function fetchSsksEmbeddingFailuresPage(
   };
 }
 
+
+
+export type SsksSettingValueType = "STRING" | "INTEGER" | "DECIMAL" | "BOOLEAN";
+export type SsksSettingCategory =
+  | "AI_PROVIDER"
+  | "ENTITY_ANALYSIS"
+  | "RELATIONSHIP_ANALYSIS";
+
+export interface AiProviderStatus {
+  provider: string;
+  api_key_configured: boolean;
+}
+
+export interface SsksSystemSettingItem {
+  setting_key: string;
+  display_name: string;
+  description: string;
+  category: SsksSettingCategory;
+  value: string | number | boolean;
+  value_type: SsksSettingValueType;
+  min_value: number | null;
+  max_value: number | null;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface SsksSystemSettingsListResponse {
+  settings: SsksSystemSettingItem[];
+  ai_provider_status: AiProviderStatus;
+}
+
+export interface SsksSystemSettingUpdateResponse {
+  setting: SsksSystemSettingItem;
+  ai_provider_status: AiProviderStatus;
+}
+
+export async function fetchSsksSettings(): Promise<SsksSystemSettingsListResponse> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/settings"), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load SSKS settings (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateSsksSetting(
+  settingKey: string,
+  value: string | number | boolean,
+): Promise<SsksSystemSettingUpdateResponse> {
+  const cleanKey = encodeURIComponent(settingKey.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/settings/${cleanKey}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update SSKS setting (${res.status})`);
+  }
+  return res.json();
+}

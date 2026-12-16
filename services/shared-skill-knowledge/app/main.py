@@ -18,6 +18,7 @@ from app.api.routers import (
     skill_domains_router,
     skills_router,
     sources_router,
+    system_settings_router,
 )
 from app.config.settings import get_settings
 from app.db.session import dispose_engine, get_sessionmaker
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     ssks_router.include_router(aliases_router)
     ssks_router.include_router(sources_router)
     ssks_router.include_router(embeddings_router)
+    ssks_router.include_router(system_settings_router)
 
     app.include_router(ssks_router)
 

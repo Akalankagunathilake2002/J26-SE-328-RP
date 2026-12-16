@@ -33,6 +33,7 @@ import {
 export interface ReadinessSettingsViewProps {
   initialSettingsResponse?: EngineSettingsListResponse;
   initialError?: string | null;
+  embedded?: boolean;
 }
 
 interface PendingConfirmation {
@@ -127,6 +128,7 @@ function validateSettingInput(
 export function ReadinessSettingsView({
   initialSettingsResponse,
   initialError = null,
+  embedded = false,
 }: ReadinessSettingsViewProps) {
   const [settingsResponse, setSettingsResponse] = useState<EngineSettingsListResponse | null>(
     initialSettingsResponse ?? null,
@@ -385,21 +387,56 @@ export function ReadinessSettingsView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        eyebrow="Readiness Engine"
-        breadcrumbs={[
-          { label: "Admin", href: "/admin" },
-          { label: "Readiness Engine", href: "/admin/readiness" },
-          { label: "Settings" },
-        ]}
-        title={
-          <>
-            Readiness Engine <em className="text-[#5b3df5]">Settings</em>
-          </>
-        }
-        description="Manage persistent scoring coverage credits and candidate discovery thresholds for the Career Readiness Engine (C03). Updates apply only to future evaluations."
-        actions={
-          <>
+      {!embedded ? (
+        <PageHeader
+          eyebrow="Readiness Engine"
+          breadcrumbs={[
+            { label: "Admin", href: "/admin" },
+            { label: "Readiness Engine", href: "/admin/readiness" },
+            { label: "Settings" },
+          ]}
+          title={
+            <>
+              Readiness Engine <em className="text-[#5b3df5]">Settings</em>
+            </>
+          }
+          description="Manage persistent scoring coverage credits and candidate discovery thresholds for the Career Readiness Engine (C03). Updates apply only to future evaluations."
+          actions={
+            <>
+              {settingsResponse && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ddd2ff] bg-[#f7f5ff] px-3 py-1.5 font-mono text-xs font-semibold text-[#4a2fd0]">
+                  Active Snapshot: {settingsResponse.active_config_version}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void reloadSettings()}
+                disabled={isLoading}
+                leftIcon={
+                  <RotateCcw
+                    className={`size-3.5 ${isLoading ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                }
+              >
+                Refresh
+              </Button>
+            </>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e4dfd5] bg-white px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#17141f]">
+              Career Readiness Engine (C03)
+            </h2>
+            <p className="text-xs text-[#6f687a]">
+              Persistent scoring coverage credits and candidate discovery thresholds.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
             {settingsResponse && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ddd2ff] bg-[#f7f5ff] px-3 py-1.5 font-mono text-xs font-semibold text-[#4a2fd0]">
                 Active Snapshot: {settingsResponse.active_config_version}
@@ -420,9 +457,9 @@ export function ReadinessSettingsView({
             >
               Refresh
             </Button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      )}
 
       <div className="flex items-start gap-3 rounded-2xl border border-[#e4dfd5] bg-white px-5 py-4 text-xs text-[#6f687a]">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
