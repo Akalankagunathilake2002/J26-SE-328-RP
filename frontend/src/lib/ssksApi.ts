@@ -67,6 +67,10 @@ export interface SkillRelationshipItem {
 }
 
 export type CandidateReviewStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type CandidateAssessmentOutcome =
+  | "RELATED_TO"
+  | "NO_RELATION"
+  | "INSUFFICIENT_EVIDENCE";
 export type CandidateEntityType = "SKILL" | "ROLE";
 export type CandidateResolutionOutcome = "NEW_CANONICAL" | "MAPPED_EXISTING" | "REJECTED";
 export type SubmissionMethod = "MANUAL" | "SERVICE" | "LLM_PROPOSAL";
@@ -240,7 +244,8 @@ export interface CandidateRelationshipItem {
   target_skill_id: string;
   proposed_relationship_type: SkillRelationshipType;
   confidence_score: number | null;
-  review_status: CandidateReviewStatus;
+  review_status: CandidateReviewStatus | "ASSESSED";
+  assessment_outcome?: CandidateAssessmentOutcome | null;
   source_id: string | null;
   review_note: string | null;
   evidence_description?: string | null;
@@ -253,7 +258,8 @@ export interface CandidateRelationshipItem {
 }
 
 export interface ReviewCandidatePayload {
-  action: "APPROVE" | "REJECT";
+  action: "APPROVE" | "REJECT" | "ASSESS";
+  assessment_outcome?: CandidateAssessmentOutcome;
   source_skill_id?: string;
   target_skill_id?: string;
   relationship_type?: SkillRelationshipType;
@@ -684,6 +690,7 @@ export async function fetchSsksCandidateRelationshipsPage(
   };
 }
 
+
 // Fetches full details and evidence for a single candidate relationship.
 export async function fetchSsksCandidateRelationshipById(
   candidateRelationshipId: string,
@@ -807,6 +814,7 @@ export async function fetchSsksCandidateEntitiesPage(
     hasNextPage: rows.length > pageSize,
   };
 }
+
 
 // Fetches full administrator detail and submission provenance for one candidate entity.
 export async function fetchSsksCandidateEntityById(
@@ -1363,6 +1371,7 @@ export async function fetchSsksRelationshipsPage(params?: {
   };
 }
 
+
 // Fetches a single skill relationship by UUID.
 export async function fetchSsksRelationshipById(
   relationshipId: string,
@@ -1703,6 +1712,7 @@ export async function fetchSsksEmbeddingStatusesPage(
   };
 }
 
+
 export async function regenerateSsksSkillEmbedding(
   skillId: string,
 ): Promise<SkillEmbeddingStatusItem> {
@@ -1805,3 +1815,173 @@ export async function fetchSsksEmbeddingFailuresPage(
   };
 }
 
+
+
+export type SsksSettingValueType = "STRING" | "INTEGER" | "DECIMAL" | "BOOLEAN";
+export type SsksSettingCategory =
+  | "AI_PROVIDER"
+  | "ENTITY_ANALYSIS"
+  | "RELATIONSHIP_ANALYSIS";
+
+export interface AiProviderStatus {
+  provider: string;
+  api_key_configured: boolean;
+}
+
+export interface SsksSystemSettingItem {
+  setting_key: string;
+  display_name: string;
+  description: string;
+  category: SsksSettingCategory;
+  value: string | number | boolean;
+  value_type: SsksSettingValueType;
+  min_value: number | null;
+  max_value: number | null;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface SsksSystemSettingsListResponse {
+  settings: SsksSystemSettingItem[];
+  ai_provider_status: AiProviderStatus;
+}
+
+export interface SsksSystemSettingUpdateResponse {
+  setting: SsksSystemSettingItem;
+  ai_provider_status: AiProviderStatus;
+}
+
+export async function fetchSsksSettings(): Promise<SsksSystemSettingsListResponse> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/settings"), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to load SSKS settings (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateSsksSetting(
+  settingKey: string,
+  value: string | number | boolean,
+): Promise<SsksSystemSettingUpdateResponse> {
+  const cleanKey = encodeURIComponent(settingKey.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/settings/${cleanKey}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to update SSKS setting (${res.status})`);
+  }
+  return res.json();
+}
+
+export type RelationshipAnalysisStatus = "PENDING" | "COMPLETED" | "FAILED";
+export type RelationshipAssessmentOutcome =
+  | "PROPOSE_RELATIONSHIP"
+  | "NO_RELATION"
+  | "INSUFFICIENT_EVIDENCE"
+  | "NEEDS_REVIEW";
+
+export interface CandidateRelationshipAnalysisItem {
+  analysis_id: string;
+  candidate_relationship_id: string;
+  content_hash: string;
+  prompt_version: string;
+  model_id: string;
+  analysis_status: RelationshipAnalysisStatus;
+  assessment_outcome: RelationshipAssessmentOutcome | null;
+  suggested_relationship_type: SkillRelationshipType | null;
+  confidence_score: number | null;
+  explanation: string | null;
+  supporting_evidence:
+    | string[]
+    | { evidence?: string[]; uncertainty_notes?: string | null; validation_downgraded?: boolean }
+    | null;
+  retrieved_context: Record<string, unknown> | null;
+  analyzed_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface CandidateRelationshipAnalysisHistoryResponse {
+  candidate_relationship_id: string;
+  total: number;
+  items: CandidateRelationshipAnalysisItem[];
+}
+
+export type RelationshipBatchItemStatus =
+  | "COMPLETED"
+  | "REUSED_COMPLETED"
+  | "FAILED"
+  | "NOT_FOUND"
+  | "SKIPPED_NON_PENDING"
+  | "SKIPPED_IN_PROGRESS"
+  | "SKIPPED_QUOTA_EXHAUSTED";
+
+export interface CandidateRelationshipBatchAnalyzeItem {
+  candidate_relationship_id: string;
+  status: RelationshipBatchItemStatus;
+  message: string | null;
+  analysis: CandidateRelationshipAnalysisItem | null;
+}
+
+export interface CandidateRelationshipBatchAnalyzeResponse {
+  total_requested: number;
+  completed_count: number;
+  reused_count: number;
+  failed_count: number;
+  skipped_count: number;
+  quota_exhausted: boolean;
+  results: CandidateRelationshipBatchAnalyzeItem[];
+}
+
+export async function analyzeCandidateRelationshipsBatch(
+  candidateRelationshipIds: string[],
+): Promise<CandidateRelationshipBatchAnalyzeResponse> {
+  const res = await safeFetch(resolveSsksUrl("/ssks/candidates/relationships/analyze-batch"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ candidate_relationship_ids: candidateRelationshipIds }),
+  });
+  if (!res.ok) {
+    await handleApiError(res, `Failed to analyze candidate relationships (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchCandidateRelationshipAnalyses(
+  candidateRelationshipId: string,
+  params?: { limit?: number; offset?: number },
+): Promise<CandidateRelationshipAnalysisHistoryResponse> {
+  const cleanId = encodeURIComponent(candidateRelationshipId.trim());
+  const searchParams = new URLSearchParams();
+  if (params?.limit !== undefined) searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) searchParams.set("offset", String(params.offset));
+  const query = searchParams.toString();
+  const res = await safeFetch(
+    resolveSsksUrl(`/ssks/candidates/relationships/${cleanId}/analyses${query ? `?${query}` : ""}`),
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch relationship analysis history (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchLatestCandidateRelationshipAnalysis(
+  candidateRelationshipId: string,
+): Promise<CandidateRelationshipAnalysisItem | null> {
+  const cleanId = encodeURIComponent(candidateRelationshipId.trim());
+  const res = await safeFetch(resolveSsksUrl(`/ssks/candidates/relationships/${cleanId}/analyses/latest`), {
+    cache: "no-store",
+  });
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    await handleApiError(res, `Failed to fetch latest relationship analysis (${res.status})`);
+  }
+  return res.json();
+}

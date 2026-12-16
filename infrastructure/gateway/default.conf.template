@@ -59,6 +59,8 @@ server {
         }
         set $shared_skill_knowledge http://shared-skill-knowledge:${SHARED_SKILL_KNOWLEDGE_PORT};
         proxy_pass $shared_skill_knowledge;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
     }
 
     # job-market-intelligence-engine: job ads and skill demand (Market Pulse). API docs at /jobs/docs.

@@ -98,10 +98,19 @@ def create_configured_async_engine(
 @lru_cache
 def get_engine() -> AsyncEngine:
     settings = get_settings()
+    kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    if not settings.database_url.strip().lower().startswith("sqlite"):
+        kwargs.update(
+            pool_size=5,
+            max_overflow=10,
+            pool_timeout=30,
+            pool_recycle=300,
+            connect_args={"timeout": 15},
+        )
     return create_configured_async_engine(
         settings.database_url,
         db_schema=settings.db_schema,
-        pool_pre_ping=True,
+        **kwargs,
     )
 
 

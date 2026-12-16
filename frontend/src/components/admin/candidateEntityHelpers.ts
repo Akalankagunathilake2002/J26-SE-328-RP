@@ -462,6 +462,31 @@ export function candidateStatusCounts(items: CandidateEntityItem[]): {
 }
 
 export const MAX_AI_BATCH_SIZE = 5;
+export const MAX_AI_BATCH_CEILING = 20;
+
+export function extractEntityAnalysisMaxBatchSize(
+  settingsResponse: { settings?: Array<{ setting_key: string; value: unknown }> } | null | undefined,
+): number {
+  const match = settingsResponse?.settings?.find(
+    (s) => s.setting_key === "ENTITY_ANALYSIS_MAX_BATCH_SIZE",
+  );
+  if (!match) return MAX_AI_BATCH_SIZE;
+  const parsed = Number(match.value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return MAX_AI_BATCH_SIZE;
+  return Math.min(MAX_AI_BATCH_CEILING, parsed);
+}
+
+export function extractRelationshipAnalysisMaxBatchSize(
+  settingsResponse: { settings?: Array<{ setting_key: string; value: unknown }> } | null | undefined,
+): number {
+  const match = settingsResponse?.settings?.find(
+    (s) => s.setting_key === "RELATIONSHIP_ANALYSIS_MAX_BATCH_SIZE",
+  );
+  if (!match) return MAX_AI_BATCH_SIZE;
+  const parsed = Number(match.value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return MAX_AI_BATCH_SIZE;
+  return Math.min(MAX_AI_BATCH_CEILING, parsed);
+}
 
 export type AiAnalysisDisplayStatus =
   | "Not Analysed"

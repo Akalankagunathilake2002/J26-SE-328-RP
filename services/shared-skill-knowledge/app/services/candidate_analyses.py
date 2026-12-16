@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import time
 from typing import Any
 import uuid
 
@@ -35,6 +37,7 @@ from app.services.gemini_provider import (
     ProviderTimeoutError,
     ProviderTransientError,
 )
+from app.services.system_settings import EntityAnalysisRuntimeConfig, SsksSettingsService
 
 logger = logging.getLogger("ssks.services.candidate_analyses")
 
@@ -52,6 +55,7 @@ class CandidateEntityAnalysisService:
         context_retriever: CandidateContextRetriever,
         provider: CandidateAnalysisProvider,
         settings: Settings | None = None,
+        settings_service: SsksSettingsService | None = None,
     ):
         self.candidate_repo = candidate_repo
         self.analysis_repo = analysis_repo
@@ -60,6 +64,10 @@ class CandidateEntityAnalysisService:
         self.context_retriever = context_retriever
         self.provider = provider
         self.settings = settings or get_settings()
+        self.settings_service = settings_service or SsksSettingsService(
+            session=analysis_repo.session,
+            env_settings=self.settings,
+        )
 
     async def get_analysis_history(
         self,
@@ -136,23 +144,34 @@ class CandidateEntityAnalysisService:
         *,
         system_prompt: str,
         user_prompt: str,
+        timeout_seconds: float | None = None,
+        max_retries: int | None = None,
+        model_id: str | None = None,
     ) -> dict[str, Any]:
-        max_retries = self.settings.gemini_max_retries
-        timeout_seconds = self.settings.gemini_timeout_seconds
+        eff_max_retries = (
+            self.settings.gemini_max_retries if max_retries is None else max_retries
+        )
+        eff_timeout = (
+            self.settings.gemini_timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
+        accepts_model_id = "model_id" in inspect.signature(self.provider.classify_candidate).parameters
         last_exc: CandidateAnalysisProviderError | None = None
 
-        for attempt in range(max_retries + 1):
+        for attempt in range(eff_max_retries + 1):
             try:
-                return await self.provider.classify_candidate(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    timeout_seconds=timeout_seconds,
-                )
+                kwargs: dict[str, Any] = {
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                    "timeout_seconds": eff_timeout,
+                }
+                if accepts_model_id and model_id:
+                    kwargs["model_id"] = model_id
+                return await self.provider.classify_candidate(**kwargs)
             except (ProviderQuotaError, ProviderConfigurationError, ProviderResponseFormatError):
                 raise
             except (ProviderTimeoutError, ProviderTransientError) as exc:
                 last_exc = exc
-                if attempt >= max_retries:
+                if attempt >= eff_max_retries:
                     raise
                 await asyncio.sleep(min(2.0, 0.25 * (2**attempt)))
 
@@ -161,7 +180,10 @@ class CandidateEntityAnalysisService:
 
     async def analyze_batch(self, candidate_entity_ids: list[uuid.UUID]) -> CandidateBatchAnalyzeResponse:
         unique_ids = list(dict.fromkeys(candidate_entity_ids))
-        max_batch = self.settings.candidate_analysis_max_batch_size
+        runtime_cfg: EntityAnalysisRuntimeConfig = (
+            await self.settings_service.load_entity_analysis_runtime_config()
+        )
+        max_batch = runtime_cfg.max_batch_size
         if not unique_ids or len(unique_ids) > max_batch:
             raise HTTPException(
                 status_code=422,
@@ -171,6 +193,7 @@ class CandidateEntityAnalysisService:
         session = self.analysis_repo.session
         prompt_version = self.settings.candidate_analysis_prompt_version
         active_domains = await self.context_retriever.get_active_domains_summary()
+        batch_started = time.monotonic()
 
         results: list[CandidateBatchAnalyzeItem] = []
         completed_count = 0
@@ -256,7 +279,7 @@ class CandidateEntityAnalysisService:
                     entity_type=candidate.entity_type,
                     content_hash=content_hash,
                     prompt_version=prompt_version,
-                    model_id=self.provider.model_id,
+                    model_id=runtime_cfg.model_id,
                 )
                 pending_analysis_id = pending_row.analysis_id
                 await session.commit()
@@ -274,16 +297,23 @@ class CandidateEntityAnalysisService:
 
             retrieved_candidates: list[dict[str, Any]] = []
             try:
-                retrieved_candidates = await self.context_retriever.retrieve_context(candidate)
+                retrieved_candidates = await self.context_retriever.retrieve_context(
+                    candidate,
+                    top_k=runtime_cfg.top_k_context,
+                )
                 system_prompt, user_prompt = build_candidate_analysis_prompts(
                     candidate,
                     retrieved_candidates,
                     active_domains,
                     prompt_version=prompt_version,
+                    max_input_characters=runtime_cfg.max_input_characters,
                 )
                 raw_response = await self._call_provider_with_retries(
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
+                    timeout_seconds=runtime_cfg.timeout_seconds,
+                    max_retries=runtime_cfg.max_retries,
+                    model_id=runtime_cfg.model_id,
                 )
                 parsed = GeminiStructuredOutput.model_validate(raw_response)
                 (
@@ -336,13 +366,14 @@ class CandidateEntityAnalysisService:
                         analysis=CandidateAnalysisOut.model_validate(failed_row),
                     )
                 )
-            except (CandidateAnalysisProviderError, ValidationError) as exc:
+            except (CandidateAnalysisProviderError, ValidationError, ValueError) as exc:
                 await session.rollback()
-                err_msg = (
-                    exc.sanitized_message
-                    if isinstance(exc, CandidateAnalysisProviderError)
-                    else "Provider response failed structured schema validation"
-                )
+                if isinstance(exc, CandidateAnalysisProviderError):
+                    err_msg = exc.sanitized_message
+                elif isinstance(exc, ValidationError):
+                    err_msg = "Provider response failed structured schema validation"
+                else:
+                    err_msg = str(exc)
                 failed_row = await self.analysis_repo.mark_failed(
                     pending_analysis_id,
                     error_message=err_msg,
@@ -390,6 +421,16 @@ class CandidateEntityAnalysisService:
                     await session.rollback()
                 raise
 
+        logger.info(
+            "Entity analyze-batch finished: total=%d completed=%d reused=%d failed=%d skipped=%d model=%s elapsed_ms=%d",
+            len(unique_ids),
+            completed_count,
+            reused_count,
+            failed_count,
+            skipped_count,
+            runtime_cfg.model_id,
+            int((time.monotonic() - batch_started) * 1000),
+        )
         return CandidateBatchAnalyzeResponse(
             total_requested=len(unique_ids),
             completed_count=completed_count,

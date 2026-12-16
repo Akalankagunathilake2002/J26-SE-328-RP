@@ -57,14 +57,31 @@ class GeminiStructuredOutput(BaseModel):
         return trimmed or None
 
 
+def _serialize_user_payload(
+    candidate_payload: dict[str, Any],
+    retrieved_candidates: list[dict[str, Any]],
+    active_domains: list[dict[str, str]],
+) -> str:
+    return json.dumps(
+        {
+            "candidate": candidate_payload,
+            "retrieved_candidates": retrieved_candidates,
+            "active_domains": active_domains,
+        },
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+
+
 def build_candidate_analysis_prompts(
     candidate: CandidateEntity,
     retrieved_candidates: list[dict[str, Any]],
     active_domains: list[dict[str, str]],
     *,
     prompt_version: str,
+    max_input_characters: int = 2000,
 ) -> tuple[str, str]:
-    """Construct compact, versioned system and user prompts for candidate classification."""
+    """Construct compact, versioned system and user prompts bounded by max_input_characters."""
     system_prompt = (
         f"You are an advisory taxonomy analyst for Skillaro SSKS (prompt {prompt_version}). "
         "Analyse ONLY the supplied candidate entity and retrieved canonical candidates. "
@@ -81,7 +98,7 @@ def build_candidate_analysis_prompts(
         "uncertainty_notes (string or null)."
     )
 
-    candidate_payload = {
+    candidate_payload: dict[str, Any] = {
         "entity_type": candidate.entity_type,
         "submitted_name": sanitize_candidate_text(candidate.submitted_name, max_len=150),
         "description": sanitize_candidate_text(candidate.description, max_len=300),
@@ -91,10 +108,38 @@ def build_candidate_analysis_prompts(
         "submission_context": sanitize_candidate_text(candidate.submission_context, max_len=250),
     }
 
-    user_payload = {
-        "candidate": candidate_payload,
-        "retrieved_candidates": retrieved_candidates,
-        "active_domains": active_domains[:25],
-    }
-    user_prompt = json.dumps(user_payload, separators=(",", ":"), ensure_ascii=True)
+    bounded_domains = list(active_domains[:25])
+    bounded_retrieved = [dict(item) for item in retrieved_candidates]
+    user_prompt = _serialize_user_payload(candidate_payload, bounded_retrieved, bounded_domains)
+
+    # Progressively trim auxiliary context if over budget while preserving submitted_name and entity_type.
+    if len(user_prompt) > max_input_characters:
+        bounded_domains = bounded_domains[:10]
+        user_prompt = _serialize_user_payload(candidate_payload, bounded_retrieved, bounded_domains)
+    if len(user_prompt) > max_input_characters:
+        bounded_domains = []
+        user_prompt = _serialize_user_payload(candidate_payload, bounded_retrieved, bounded_domains)
+    if len(user_prompt) > max_input_characters:
+        candidate_payload["submission_context"] = sanitize_candidate_text(
+            candidate.submission_context, max_len=100
+        )
+        candidate_payload["description"] = sanitize_candidate_text(
+            candidate.description, max_len=120
+        )
+        for item in bounded_retrieved:
+            if isinstance(item.get("description"), str) and len(item["description"]) > 80:
+                item["description"] = item["description"][:77].rstrip() + "..."
+        user_prompt = _serialize_user_payload(candidate_payload, bounded_retrieved, bounded_domains)
+    if len(user_prompt) > max_input_characters:
+        candidate_payload["submission_context"] = None
+        candidate_payload["description"] = None
+        while bounded_retrieved and len(user_prompt) > max_input_characters:
+            bounded_retrieved.pop()
+            user_prompt = _serialize_user_payload(candidate_payload, bounded_retrieved, bounded_domains)
+
+    if len(user_prompt) > max_input_characters:
+        raise ValueError(
+            f"Candidate prompt ({len(user_prompt)} chars) exceeds configured ENTITY_ANALYSIS_MAX_INPUT_CHARACTERS ({max_input_characters})"
+        )
+
     return system_prompt, user_prompt

@@ -18,8 +18,12 @@ import {
 
 import {
   SsksApiError,
+  analyzeCandidateRelationshipsBatch,
+  fetchCandidateRelationshipAnalyses,
   fetchSsksCandidateRelationshipById,
   reviewCandidateRelationship,
+  type CandidateAssessmentOutcome,
+  type CandidateRelationshipAnalysisItem,
   type CandidateRelationshipItem,
   type KnowledgeSourceItem,
   type SkillRelationshipType,
@@ -37,6 +41,10 @@ import {
   validateRelationshipApprovalInput,
   validateRelationshipRejectInput,
 } from "./CandidateRefineModal";
+import {
+  CandidateRelationshipAiPanel,
+  extractRelationshipEvidenceList,
+} from "./CandidateRelationshipAiPanel";
 import { formatDateTime } from "./candidateEntityHelpers";
 
 export interface CandidateRelationshipDetailDrawerProps {
@@ -45,7 +53,8 @@ export interface CandidateRelationshipDetailDrawerProps {
   sources?: KnowledgeSourceItem[];
   reviewerId?: string;
   onClose: () => void;
-  onSuccess?: (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => void;
+  onSuccess?: (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT" | "ASSESS") => void;
+  onAnalysisComplete?: (analysis: CandidateRelationshipAnalysisItem) => void;
 }
 
 /** Unified right-side inspection, refinement, and approval/rejection drawer for one candidate relationship. */
@@ -56,6 +65,7 @@ export function CandidateRelationshipDetailDrawer({
   reviewerId = "admin-reviewer",
   onClose,
   onSuccess,
+  onAnalysisComplete,
 }: CandidateRelationshipDetailDrawerProps) {
   if (!candidate) return null;
 
@@ -68,6 +78,7 @@ export function CandidateRelationshipDetailDrawer({
       reviewerId={reviewerId}
       onClose={onClose}
       onSuccess={onSuccess}
+      onAnalysisComplete={onAnalysisComplete}
     />
   );
 }
@@ -78,7 +89,8 @@ interface DrawerContentProps {
   sources: KnowledgeSourceItem[];
   reviewerId: string;
   onClose: () => void;
-  onSuccess?: (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => void;
+  onSuccess?: (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT" | "ASSESS") => void;
+  onAnalysisComplete?: (analysis: CandidateRelationshipAnalysisItem) => void;
 }
 
 function CandidateRelationshipDetailDrawerContent({
@@ -88,6 +100,7 @@ function CandidateRelationshipDetailDrawerContent({
   reviewerId,
   onClose,
   onSuccess,
+  onAnalysisComplete,
 }: DrawerContentProps) {
   const [freshDetail, setFreshDetail] = useState<CandidateRelationshipItem | null>(candidate);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
@@ -111,6 +124,13 @@ function CandidateRelationshipDetailDrawerContent({
   } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
+  const [assessOutcome, setAssessOutcome] = useState<"" | "NO_RELATION" | "INSUFFICIENT_EVIDENCE">(
+    "",
+  );
+  const [analysisHistory, setAnalysisHistory] = useState<CandidateRelationshipAnalysisItem[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   // Track edits so background detail refreshes never clobber unsaved admin changes.
   const hasUnsavedEditsRef = useRef(false);
@@ -159,6 +179,16 @@ function CandidateRelationshipDetailDrawerContent({
     };
 
     void loadDetail();
+    setIsLoadingHistory(true);
+    setAnalysisError(null);
+    fetchCandidateRelationshipAnalyses(candidate.candidate_relationship_id, { limit: 20 })
+      .then((res) => {
+        if (active) setAnalysisHistory(res.items);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingHistory(false);
+      });
     return () => {
       active = false;
     };
@@ -203,6 +233,90 @@ function CandidateRelationshipDetailDrawerContent({
       setUrlError(null);
     }
     setSubmitError(null);
+  };
+
+  const handleTriggerAiAnalysis = async () => {
+    if (!isPending || isAnalyzing) return;
+    setIsAnalyzing(true);
+    setAnalysisError(null);
+    try {
+      const res = await analyzeCandidateRelationshipsBatch([current.candidate_relationship_id]);
+      const item = res.results[0];
+      if (item?.analysis) {
+        setAnalysisHistory((prev) => [
+          item.analysis!,
+          ...prev.filter((h) => h.analysis_id !== item.analysis!.analysis_id),
+        ]);
+        onAnalysisComplete?.(item.analysis);
+      }
+      if (item?.status === "FAILED" || res.quota_exhausted) {
+        setAnalysisError(item?.message || "AI relationship analysis failed.");
+      }
+    } catch (err) {
+      setAnalysisError(
+        err instanceof SsksApiError
+          ? err.detail || err.message
+          : err instanceof Error
+            ? err.message
+            : "Failed to run AI relationship analysis.",
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleUseAiSuggestion = (analysis: CandidateRelationshipAnalysisItem) => {
+    hasUnsavedEditsRef.current = true;
+    const { evidence } = extractRelationshipEvidenceList(analysis);
+    if (
+      analysis.assessment_outcome === "PROPOSE_RELATIONSHIP" &&
+      analysis.suggested_relationship_type
+    ) {
+      setRelationshipType(analysis.suggested_relationship_type);
+      setAssessOutcome("");
+      if (!evidenceDescription.trim() && (analysis.explanation || evidence.length > 0)) {
+        setEvidenceDescription(
+          [analysis.explanation, ...evidence].filter(Boolean).join(" ").slice(0, 500),
+        );
+      }
+    } else if (
+      analysis.assessment_outcome === "NO_RELATION" ||
+      analysis.assessment_outcome === "INSUFFICIENT_EVIDENCE"
+    ) {
+      setAssessOutcome(analysis.assessment_outcome);
+      if (!reviewNote.trim() && analysis.explanation) {
+        setReviewNote(analysis.explanation.slice(0, 500));
+      }
+    }
+    setSubmitError(null);
+  };
+
+  const handleAssessSubmit = async () => {
+    if (isSubmitting || !isPending || !assessOutcome) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const updated = await reviewCandidateRelationship(
+        current.candidate_relationship_id,
+        {
+          action: "ASSESS",
+          assessment_outcome: assessOutcome as CandidateAssessmentOutcome,
+          review_note: reviewNote.trim() || undefined,
+          evidence_description: evidenceDescription.trim() || undefined,
+          evidence_url: evidenceUrl.trim() || undefined,
+        },
+        reviewerId,
+      );
+      setFreshDetail(updated);
+      onSuccess?.(updated, "ASSESS");
+      onClose();
+    } catch (err) {
+      setSubmitError(
+        formatRelationshipReviewError(err, "Failed to record relationship assessment."),
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleApproveAndPublish = async () => {
@@ -481,6 +595,18 @@ function CandidateRelationshipDetailDrawerContent({
               </dl>
             </section>
 
+            {/* Advisory AI Relationship Analysis Panel */}
+            <CandidateRelationshipAiPanel
+              isPending={isPending}
+              latestAnalysis={analysisHistory[0] ?? null}
+              history={analysisHistory}
+              isLoadingHistory={isLoadingHistory}
+              isAnalyzing={isAnalyzing}
+              analysisError={analysisError}
+              onTriggerAnalyze={() => void handleTriggerAiAnalysis()}
+              onUseSuggestion={handleUseAiSuggestion}
+            />
+
             {/* Section 3: Review & Refinement Workbench (PENDING only) */}
             {isPending && (
               <section className="rounded-xl border border-[#dcd3fb] bg-white p-4 space-y-4">
@@ -636,6 +762,38 @@ function CandidateRelationshipDetailDrawerContent({
                   {urlError && <p className="text-[11px] font-medium text-[#b42336]">{urlError}</p>}
                 </div>
 
+                {/* Optional Non-Positive Assessment Outcome (ASSESS) */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="drawer-assess-outcome"
+                    className="flex items-center justify-between text-xs font-semibold text-[#141413]"
+                  >
+                    <span>Non-Relationship Assessment (Optional)</span>
+                    <span className="text-[11px] font-normal text-[#6b6979]">
+                      Marks candidate ASSESSED without canonical edge
+                    </span>
+                  </label>
+                  <select
+                    id="drawer-assess-outcome"
+                    value={assessOutcome}
+                    onChange={(e) => {
+                      hasUnsavedEditsRef.current = true;
+                      setAssessOutcome(
+                        e.target.value as "" | "NO_RELATION" | "INSUFFICIENT_EVIDENCE",
+                      );
+                      setSubmitError(null);
+                    }}
+                    disabled={isSubmitting}
+                    className="w-full rounded-lg border border-[#d8d3c8] bg-white px-3 py-2 text-xs font-medium text-[#141413] focus:border-[#5b3df5] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/15"
+                  >
+                    <option value="">None (use Approve or Reject)</option>
+                    <option value="NO_RELATION">No Relation (NO_RELATION)</option>
+                    <option value="INSUFFICIENT_EVIDENCE">
+                      Insufficient Evidence (INSUFFICIENT_EVIDENCE)
+                    </option>
+                  </select>
+                </div>
+
                 {/* Review Note / Rejection Reason */}
                 <div className="space-y-1">
                   <label
@@ -745,6 +903,18 @@ function CandidateRelationshipDetailDrawerContent({
                 >
                   Reject
                 </Button>
+                {assessOutcome && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={isSubmitting}
+                    disabled={isSubmitting}
+                    onClick={() => void handleAssessSubmit()}
+                  >
+                    Record {assessOutcome === "NO_RELATION" ? "No Relation" : "Insufficient Evidence"}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="primary"

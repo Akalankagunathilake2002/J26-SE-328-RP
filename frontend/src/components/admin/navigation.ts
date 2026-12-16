@@ -185,6 +185,12 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
         icon: "companies",
         badgeKey: "companies",
       },
+      {
+        href: "/admin/settings",
+        label: "System Settings",
+        description: "Readiness Engine, shared AI provider, and SSKS analysis settings",
+        icon: "settings",
+      },
     ],
   },
 ];

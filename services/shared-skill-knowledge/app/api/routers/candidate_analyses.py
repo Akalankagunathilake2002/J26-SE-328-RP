@@ -16,7 +16,7 @@ router = APIRouter(prefix="/candidates/entities", tags=["candidate-analyses"])
 @router.post(
     "/analyze-batch",
     response_model=CandidateBatchAnalyzeResponse,
-    summary="Run sequential advisory AI analysis on up to 5 pending candidate entities (admin only)",
+    summary="Run sequential advisory AI analysis on pending candidate entities (admin only)",
 )
 async def analyze_candidate_entities_batch(
     request: CandidateBatchAnalyzeRequest,

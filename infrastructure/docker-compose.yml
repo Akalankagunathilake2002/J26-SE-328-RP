@@ -38,6 +38,8 @@ services:
       AUTH_URL: http://auth-service:8006/auth
       # Shared credential (>=32 chars) for internal callers (C01/C02) via X-Internal-Service-Key.
       INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
 
   job-market-intelligence-engine:
     build:
@@ -174,6 +176,7 @@ services:
       DB_SCHEMA: readiness
       READINESS_ENGINE_PORT: ${READINESS_ENGINE_PORT:-8010}
       SSKS_BASE_URL: http://shared-skill-knowledge:8005
+      SSKS_INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       AUTH_URL: http://auth-service:8006/auth
 
   evidence-based-skill-profile:

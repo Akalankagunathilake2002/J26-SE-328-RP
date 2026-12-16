@@ -1,7 +1,9 @@
 import contextlib
+import logging
 from fastapi import FastAPI, APIRouter, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 
 from app.core.exceptions import StructuredHTTPException
 
@@ -13,12 +15,15 @@ from app.api.routers import (
     domains_router,
     embeddings_router,
     normalization_router,
+    relationship_analyses_router,
     relationships_router,
     roles_router,
     skill_domains_router,
     skills_router,
     sources_router,
+    system_settings_router,
 )
+from app.api.dependencies import dispose_candidate_analysis_provider
 from app.config.settings import get_settings
 from app.db.session import dispose_engine, get_sessionmaker
 from app.services.embedding_generation import EmbeddingBatchRunner
@@ -35,6 +40,7 @@ async def lifespan(app: FastAPI):
         # Do not block API startup if DB is unavailable or migration 010 is pending.
         pass
     yield
+    dispose_candidate_analysis_provider()
     await dispose_engine()
 
 
@@ -71,11 +77,13 @@ def create_app() -> FastAPI:
     ssks_router.include_router(candidates_router)
     ssks_router.include_router(candidate_analyses_router)
     ssks_router.include_router(relationships_router)
+    ssks_router.include_router(relationship_analyses_router)
     ssks_router.include_router(candidate_relationships_router)
     ssks_router.include_router(skill_domains_router)
     ssks_router.include_router(aliases_router)
     ssks_router.include_router(sources_router)
     ssks_router.include_router(embeddings_router)
+    ssks_router.include_router(system_settings_router)
 
     app.include_router(ssks_router)
 
@@ -85,6 +93,20 @@ def create_app() -> FastAPI:
             status_code=exc.status_code,
             content={"detail": exc.detail, **exc.extra},
             headers=exc.headers,
+        )
+
+    @app.exception_handler(OperationalError)
+    @app.exception_handler(OSError)
+    async def db_connectivity_exception_handler(request: Request, exc: Exception):
+        logging.getLogger("ssks.db").warning(
+            "Database connectivity error on %s %s (%s)",
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database temporarily unavailable. Please retry shortly."},
         )
 
     return app

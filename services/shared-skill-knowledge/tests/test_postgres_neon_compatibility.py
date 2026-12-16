@@ -118,6 +118,36 @@ def test_orm_models_match_neon_v2_schema_contract():
         ColumnContract("analyzed_at", "timestamptz", None, False),
         ColumnContract("completed_at", "timestamptz", None, True),
     ]
+    expected_schema["system_settings"] = [
+        ColumnContract("setting_key", "varchar", 80, False),
+        ColumnContract("display_name", "varchar", 160, False),
+        ColumnContract("description", "text", None, False),
+        ColumnContract("category", "varchar", 40, False),
+        ColumnContract("value_text", "text", None, False),
+        ColumnContract("value_type", "varchar", 20, False),
+        ColumnContract("min_value", "numeric", None, True),
+        ColumnContract("max_value", "numeric", None, True),
+        ColumnContract("updated_at", "timestamptz", None, False),
+        ColumnContract("updated_by", "varchar", 100, True),
+    ]
+    expected_schema["candidate_relationship_analyses"] = [
+        ColumnContract("analysis_id", "uuid", None, False),
+        ColumnContract("candidate_relationship_id", "uuid", None, False),
+        ColumnContract("content_hash", "bpchar", 64, False),
+        ColumnContract("prompt_version", "varchar", 50, False),
+        ColumnContract("model_id", "varchar", 100, False),
+        ColumnContract("analysis_status", "varchar", 20, False),
+        ColumnContract("assessment_outcome", "varchar", 30, True),
+        ColumnContract("suggested_relationship_type", "varchar", 50, True),
+        ColumnContract("confidence_score", "float8", None, True),
+        ColumnContract("explanation", "text", None, True),
+        ColumnContract("supporting_evidence", "jsonb", None, True),
+        ColumnContract("retrieved_context", "jsonb", None, True),
+        ColumnContract("error_message", "text", None, True),
+        ColumnContract("analyzed_at", "timestamptz", None, False),
+        ColumnContract("updated_at", "timestamptz", None, False),
+        ColumnContract("completed_at", "timestamptz", None, True),
+    ]
 
     expected_pks = {
         **TABLE_PRIMARY_KEYS,
@@ -126,6 +156,8 @@ def test_orm_models_match_neon_v2_schema_contract():
         "skill_embedding_status": ("skill_id", "embedding_model"),
         "skill_embedding_jobs": ("job_id",),
         "candidate_entity_analyses": ("analysis_id",),
+        "system_settings": ("setting_key",),
+        "candidate_relationship_analyses": ("analysis_id",),
     }
 
     assert set(expected_schema.keys()) == set(Base.metadata.tables.keys())

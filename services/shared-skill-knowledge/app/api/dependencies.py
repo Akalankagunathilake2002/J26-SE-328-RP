@@ -18,6 +18,7 @@ from app.core.security import (
 from app.db.session import get_session
 from app.repositories.aliases import RoleAliasRepository, SkillAliasRepository
 from app.repositories.candidate_analyses import CandidateAnalysisRepository
+from app.repositories.relationship_analyses import CandidateRelationshipAnalysisRepository
 from app.repositories.candidates import CandidateRepository
 from app.repositories.core import DomainRepository, RoleRepository, SkillRepository
 from app.repositories.embeddings import SkillEmbeddingRepository
@@ -45,6 +46,9 @@ from app.services.relationships import (
     RelationshipService,
 )
 from app.services.sources import SourceService
+from app.services.system_settings import SsksSettingsService
+from app.services.relationship_context import RelationshipContextRetriever
+from app.services.relationship_analyses import CandidateRelationshipAnalysisService
 
 _bearer = HTTPBearer(auto_error=False)
 _internal_service_key_primary = APIKeyHeader(name="X-Internal-Service-Key", auto_error=False)
@@ -274,13 +278,33 @@ def get_embedding_service(
     )
 
 
+_cached_gemini_provider: GeminiCandidateAnalysisProvider | None = None
+_cached_gemini_api_key: str = ""
+
+
+def dispose_candidate_analysis_provider() -> None:
+    """Close and clear the cached Gemini provider instance during app shutdown."""
+    global _cached_gemini_provider, _cached_gemini_api_key
+    if _cached_gemini_provider is not None:
+        _cached_gemini_provider.close()
+        _cached_gemini_provider = None
+        _cached_gemini_api_key = ""
+
+
 def get_candidate_analysis_provider(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> CandidateAnalysisProvider:
-    return GeminiCandidateAnalysisProvider(
-        api_key=settings.gemini_api_key,
-        model_id=settings.gemini_model,
-    )
+    global _cached_gemini_provider, _cached_gemini_api_key
+    api_key = (settings.gemini_api_key or "").strip()
+    if _cached_gemini_provider is None or _cached_gemini_api_key != api_key:
+        if _cached_gemini_provider is not None:
+            _cached_gemini_provider.close()
+        _cached_gemini_provider = GeminiCandidateAnalysisProvider(
+            api_key=api_key,
+            model_id=settings.gemini_model,
+        )
+        _cached_gemini_api_key = api_key
+    return _cached_gemini_provider
 
 
 def get_candidate_analysis_service(
@@ -323,4 +347,28 @@ def get_candidate_analysis_service(
         context_retriever=retriever,
         provider=provider,
         settings=settings,
+        settings_service=SsksSettingsService(session=session, env_settings=settings),
+    )
+
+
+def get_ssks_settings_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> SsksSettingsService:
+    return SsksSettingsService(session=session, env_settings=settings)
+
+
+def get_relationship_analysis_service(
+    session: AsyncSession = Depends(get_session),
+    provider: CandidateAnalysisProvider = Depends(get_candidate_analysis_provider),
+    settings: Settings = Depends(get_settings),
+) -> CandidateRelationshipAnalysisService:
+    return CandidateRelationshipAnalysisService(
+        candidate_repo=CandidateRelationshipRepository(session),
+        analysis_repo=CandidateRelationshipAnalysisRepository(session),
+        skill_repo=SkillRepository(session),
+        context_retriever=RelationshipContextRetriever(session),
+        provider=provider,
+        settings=settings,
+        settings_service=SsksSettingsService(session=session, env_settings=settings),
     )

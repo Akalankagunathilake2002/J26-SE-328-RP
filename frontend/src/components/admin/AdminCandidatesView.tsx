@@ -8,13 +8,18 @@ import {
   CheckCircle2,
   Eye,
   RotateCcw,
+  Sparkles,
 } from "lucide-react";
 
 import {
   SsksApiError,
+  analyzeCandidateRelationshipsBatch,
+  fetchLatestCandidateRelationshipAnalysis,
   fetchSsksCandidateRelationshipsPage,
+  fetchSsksSettings,
   fetchSsksSkillById,
   fetchSsksSources,
+  type CandidateRelationshipAnalysisItem,
   type CandidateRelationshipItem,
   type CandidateReviewStatus,
   type KnowledgeSourceItem,
@@ -40,11 +45,16 @@ import {
   resolveRelationshipTypeTone,
 } from "./CandidateRefineModal";
 import { CandidateRelationshipDetailDrawer } from "./CandidateRelationshipDetailDrawer";
-import { formatShortDate } from "./candidateEntityHelpers";
+import {
+  MAX_AI_BATCH_SIZE,
+  extractRelationshipAnalysisMaxBatchSize,
+  formatShortDate,
+} from "./candidateEntityHelpers";
+import { formatRelationshipAiOutcomeLabel } from "./CandidateRelationshipAiPanel";
 
 export { formatRelationshipType, getRelationshipBadgeColor };
 
-export type RelationshipStatusTab = "PENDING" | "APPROVED" | "REJECTED" | "ALL";
+export type RelationshipStatusTab = "PENDING" | "APPROVED" | "REJECTED" | "ASSESSED" | "ALL";
 
 export interface AdminCandidatesViewProps {
   initialPage?: PaginatedListResult<CandidateRelationshipItem>;
@@ -148,9 +158,16 @@ export function AdminCandidatesView({
     return merged;
   });
 
+  const [selectedForAnalysis, setSelectedForAnalysis] = useState<string[]>([]);
+  const [maxBatchSize, setMaxBatchSize] = useState<number>(MAX_AI_BATCH_SIZE);
+  const [analysesByCandidateId, setAnalysesByCandidateId] = useState<
+    Record<string, CandidateRelationshipAnalysisItem | null>
+  >({});
+  const [isAnalyzingBatch, setIsAnalyzingBatch] = useState(false);
+  const [analyzingSingleId, setAnalyzingSingleId] = useState<string | null>(null);
   const [inspectCandidate, setInspectCandidate] = useState<CandidateRelationshipItem | null>(null);
   const [notification, setNotification] = useState<{
-    type: "success" | "error";
+    type: "success" | "error" | "warning";
     message: string;
   } | null>(null);
 
@@ -164,19 +181,119 @@ export function AdminCandidatesView({
 
   const skillsMap = useMemo(() => new Map(Object.entries(skillNames)), [skillNames]);
 
-  // Lazy-load knowledge sources so the detail drawer can display source attribution.
+  // Lazy-load knowledge sources and configured relationship AI batch limit.
   useEffect(() => {
-    if (initialSources.length > 0) return;
     let active = true;
-    fetchSsksSources({ limit: 100 })
+    if (initialSources.length === 0) {
+      fetchSsksSources({ limit: 100 })
+        .then((res) => {
+          if (active) setSources(res);
+        })
+        .catch(() => {});
+    }
+    fetchSsksSettings()
       .then((res) => {
-        if (active) setSources(res);
+        if (!active) return;
+        const nextLimit = extractRelationshipAnalysisMaxBatchSize(res);
+        setMaxBatchSize(nextLimit);
+        setSelectedForAnalysis((prev) => (prev.length > nextLimit ? prev.slice(0, nextLimit) : prev));
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, [initialSources]);
+
+  // Lazy-load latest AI relationship analysis for visible queue rows.
+  useEffect(() => {
+    const missingIds = candidates
+      .map((c) => c.candidate_relationship_id)
+      .filter((id) => !(id in analysesByCandidateId));
+    if (missingIds.length === 0) return;
+
+    let active = true;
+    Promise.allSettled(
+      missingIds.slice(0, 25).map(async (id) => ({
+        id,
+        analysis: await fetchLatestCandidateRelationshipAnalysis(id),
+      })),
+    ).then((settled) => {
+      if (!active) return;
+      const additions: Record<string, CandidateRelationshipAnalysisItem | null> = {};
+      for (const entry of settled) {
+        if (entry.status === "fulfilled") {
+          additions[entry.value.id] = entry.value.analysis;
+        }
+      }
+      if (Object.keys(additions).length > 0) {
+        setAnalysesByCandidateId((prev) => ({ ...prev, ...additions }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [candidates, analysesByCandidateId]);
+
+  const toggleCandidateForAnalysis = (candidateId: string) => {
+    setSelectedForAnalysis((prev) => {
+      if (prev.includes(candidateId)) return prev.filter((id) => id !== candidateId);
+      if (prev.length >= maxBatchSize) return prev;
+      return [...prev, candidateId];
+    });
+  };
+
+  const runAiAnalysis = async (candidateIds: string[], opts?: { isSingle?: boolean }) => {
+    const isSingle = Boolean(opts?.isSingle);
+    if (candidateIds.length === 0 || isAnalyzingBatch) return;
+    setIsAnalyzingBatch(true);
+    if (isSingle) setAnalyzingSingleId(candidateIds[0]);
+    try {
+      const res = await analyzeCandidateRelationshipsBatch(candidateIds.slice(0, maxBatchSize));
+      setAnalysesByCandidateId((prev) => {
+        const next = { ...prev };
+        for (const item of res.results) {
+          if (item.analysis) {
+            next[item.candidate_relationship_id] = item.analysis;
+          }
+        }
+        return next;
+      });
+      if (!isSingle) setSelectedForAnalysis([]);
+      const summaryParts = [
+        `${res.completed_count} analysed`,
+        ...(res.reused_count > 0 ? [`${res.reused_count} reused`] : []),
+        ...(res.failed_count > 0 ? [`${res.failed_count} failed`] : []),
+        ...(res.skipped_count > 0 ? [`${res.skipped_count} skipped`] : []),
+      ];
+      setNotification({
+        type: res.quota_exhausted || res.failed_count > 0 ? "warning" : "success",
+        message: res.quota_exhausted
+          ? `AI relationship analysis stopped due to Gemini quota (${summaryParts.join(", ")}).`
+          : `AI relationship analysis finished: ${summaryParts.join(", ")}.`,
+      });
+    } catch (caught) {
+      const status = (caught as { status?: number } | null)?.status;
+      if (status === 422) {
+        fetchSsksSettings()
+          .then((settingsRes) => {
+            const nextLimit = extractRelationshipAnalysisMaxBatchSize(settingsRes);
+            setMaxBatchSize(nextLimit);
+            setSelectedForAnalysis((prev) =>
+              prev.length > nextLimit ? prev.slice(0, nextLimit) : prev,
+            );
+          })
+          .catch(() => {});
+      }
+      const formatted = formatRelationshipLoadError(caught);
+      setNotification({
+        type: "error",
+        message: `${formatted.title}: ${formatted.message}`,
+      });
+    } finally {
+      setIsAnalyzingBatch(false);
+      setAnalyzingSingleId(null);
+    }
+  };
 
   // Targeted lookup of preferred names only for canonical skill IDs visible on the current page.
   useEffect(() => {
@@ -221,13 +338,12 @@ export function AdminCandidatesView({
   }, [candidates]);
 
   const fetchQueue = useCallback(async () => {
-    const reviewStatus: CandidateReviewStatus | undefined =
-      statusTab === "ALL" ? undefined : statusTab;
+    const reviewStatus = statusTab === "ALL" ? undefined : statusTab;
 
     return fetchSsksCandidateRelationshipsPage({
       limit: pageSize,
       offset: (page - 1) * pageSize,
-      review_status: reviewStatus,
+      review_status: reviewStatus as CandidateReviewStatus | undefined,
       source_skill_id: sourceSkillFilter || undefined,
       target_skill_id: targetSkillFilter || undefined,
       relationship_type: typeFilter || undefined,
@@ -306,7 +422,10 @@ export function AdminCandidatesView({
     setPage(1);
   };
 
-  const handleDrawerSuccess = (updated: CandidateRelationshipItem, action: "APPROVE" | "REJECT") => {
+  const handleDrawerSuccess = (
+    updated: CandidateRelationshipItem,
+    action: "APPROVE" | "REJECT" | "ASSESS",
+  ) => {
     const srcName = skillNames[updated.source_skill_id] || updated.source_skill_id;
     const tgtName = skillNames[updated.target_skill_id] || updated.target_skill_id;
 
@@ -314,6 +433,11 @@ export function AdminCandidatesView({
       setNotification({
         type: "success",
         message: `Candidate relationship between "${srcName}" and "${tgtName}" was successfully verified, promoted to canonical, and published into active knowledge.`,
+      });
+    } else if (action === "ASSESS") {
+      setNotification({
+        type: "success",
+        message: `Candidate relationship between "${srcName}" and "${tgtName}" was assessed (${updated.assessment_outcome ?? "ASSESSED"}).`,
       });
     } else {
       setNotification({
@@ -354,6 +478,37 @@ export function AdminCandidatesView({
   };
 
   const columns: DataTableColumn<CandidateRelationshipItem>[] = [
+    {
+      key: "select_ai",
+      header: `AI (${selectedForAnalysis.length}/${maxBatchSize})`,
+      cellClassName: "w-14 text-center",
+      render: (cand) => {
+        const eligible = cand.review_status === "PENDING";
+        const checked = selectedForAnalysis.includes(cand.candidate_relationship_id);
+        const disabled =
+          !eligible ||
+          isAnalyzingBatch ||
+          (!checked && selectedForAnalysis.length >= maxBatchSize);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={disabled}
+            aria-label={`Select relationship ${cand.source_skill_id} to ${cand.target_skill_id} for AI analysis`}
+            title={
+              !eligible
+                ? "Only PENDING relationships can be analysed"
+                : !checked && selectedForAnalysis.length >= maxBatchSize
+                  ? `Maximum ${maxBatchSize} relationships per batch`
+                  : "Select for AI analysis"
+            }
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => toggleCandidateForAnalysis(cand.candidate_relationship_id)}
+            className="size-4 rounded border-[#d8d3c8] text-[#5b3df5] focus:ring-[#5b3df5] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          />
+        );
+      },
+    },
     {
       key: "source",
       header: "Source Skill",
@@ -416,23 +571,81 @@ export function AdminCandidatesView({
       ),
     },
     {
+      key: "ai_status",
+      header: "AI Advisory",
+      cellClassName: "whitespace-nowrap",
+      render: (cand) => {
+        const analysis = analysesByCandidateId[cand.candidate_relationship_id];
+        if (!analysis) {
+          return <StatusBadge label="Not Analysed" tone="neutral" />;
+        }
+        if (analysis.analysis_status === "FAILED") {
+          return <StatusBadge label="Analysis Failed" tone="danger" />;
+        }
+        if (analysis.analysis_status === "PENDING") {
+          return <StatusBadge label="Pending" tone="warning" />;
+        }
+        return (
+          <div className="space-y-0.5">
+            <StatusBadge
+              label={formatRelationshipAiOutcomeLabel(analysis.assessment_outcome)}
+              tone={
+                analysis.assessment_outcome === "PROPOSE_RELATIONSHIP"
+                  ? "violet"
+                  : analysis.assessment_outcome === "NO_RELATION"
+                    ? "warning"
+                    : "neutral"
+              }
+            />
+            {analysis.suggested_relationship_type && (
+              <p className="font-mono text-[10px] text-[#4a2fd0]">
+                {analysis.suggested_relationship_type}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: "actions",
       header: "Action",
       align: "right",
       cellClassName: "whitespace-nowrap",
       render: (cand) => (
-        <Button
-          type="button"
-          variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
-          size="sm"
-          leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
-          onClick={(e) => {
-            e.stopPropagation();
-            setInspectCandidate(cand);
-          }}
-        >
-          {cand.review_status === "PENDING" ? "Review" : "Inspect"}
-        </Button>
+        <div className="inline-flex items-center justify-end gap-1.5">
+          {cand.review_status === "PENDING" && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isAnalyzingBatch}
+              loading={analyzingSingleId === cand.candidate_relationship_id}
+              onClick={(e) => {
+                e.stopPropagation();
+                void runAiAnalysis([cand.candidate_relationship_id], { isSingle: true });
+              }}
+              leftIcon={
+                analyzingSingleId === cand.candidate_relationship_id ? undefined : (
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                )
+              }
+            >
+              Analyse
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant={cand.review_status === "PENDING" ? "primary" : "secondary"}
+            size="sm"
+            leftIcon={<Eye className="size-3.5" aria-hidden="true" />}
+            onClick={(e) => {
+              e.stopPropagation();
+              setInspectCandidate(cand);
+            }}
+          >
+            {cand.review_status === "PENDING" ? "Review" : "Inspect"}
+          </Button>
+        </div>
       ),
     },
   ];
@@ -460,6 +673,18 @@ export function AdminCandidatesView({
               <span>Entity Reviews</span>
               <ArrowRight className="size-3.5 text-[#6b6979]" aria-hidden="true" />
             </Link>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => void runAiAnalysis(selectedForAnalysis)}
+              disabled={selectedForAnalysis.length === 0 || isAnalyzingBatch}
+              leftIcon={<Sparkles className="size-3.5" aria-hidden="true" />}
+            >
+              {isAnalyzingBatch
+                ? "Analysing..."
+                : `Analyse Pending Relationships (${selectedForAnalysis.length}/${maxBatchSize})`}
+            </Button>
             <Button
               type="button"
               variant="secondary"
@@ -525,6 +750,7 @@ export function AdminCandidatesView({
             { id: "PENDING", label: "Pending" },
             { id: "APPROVED", label: "Approved" },
             { id: "REJECTED", label: "Rejected" },
+            { id: "ASSESSED", label: "Assessed" },
             { id: "ALL", label: "All Relationships" },
           ] as const
         ).map((tab) => {
@@ -658,6 +884,12 @@ export function AdminCandidatesView({
         reviewerId={reviewerId}
         onClose={() => setInspectCandidate(null)}
         onSuccess={handleDrawerSuccess}
+        onAnalysisComplete={(analysis) => {
+          setAnalysesByCandidateId((prev) => ({
+            ...prev,
+            [analysis.candidate_relationship_id]: analysis,
+          }));
+        }}
       />
     </div>
   );
