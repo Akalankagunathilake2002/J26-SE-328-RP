@@ -22,6 +22,15 @@ from app.models.profiles import (
     UserSkillProfile,
     UserSkillProfileSkill,
 )
+from app.services.presentation import (
+    format_completion_status,
+    format_duration_months,
+    format_duration_years,
+    format_education_explanation,
+    format_experience_explanation,
+    format_experience_type,
+    resolve_qualification_name,
+)
 
 EXPLANATION_TYPES = frozenset(
     {
@@ -364,6 +373,7 @@ def retrieve_grounded_context(
     elif norm_type == "EDUCATION":
         if not analysis.education_results:
             limitations.append("No education requirements were specified for this target.")
+        education_fallbacks: list[str] = []
         for er in analysis.education_results:
             if target_id and str(er.id) != target_id and str(er.education_requirement_id) != target_id:
                 continue
@@ -372,44 +382,82 @@ def retrieve_grounded_context(
             stu_edu = stu_edu_by_id.get(str(er.matched_user_education_id)) if er.matched_user_education_id else None
             if stu_edu:
                 allowed_ids.add(str(stu_edu.id))
+            req_level_raw = edu_req.qualification_level if edu_req else None
+            stu_level_raw = stu_edu.qualification_level if stu_edu else None
+            req_name = resolve_qualification_name(req_level_raw)
+            stu_name = resolve_qualification_name(stu_level_raw)
+            stu_comp_label = format_completion_status(stu_edu.completion_status if stu_edu else None)
+            readable_note = format_education_explanation(
+                assessment_status=er.assessment_status,
+                required_qualification_level=req_level_raw,
+                accepted_fields=list(edu_req.accepted_fields or []) if edu_req else [],
+                completion_requirement=edu_req.completion_requirement if edu_req else "COMPLETED",
+                student_qualification_level=stu_level_raw,
+                student_field_of_study=stu_edu.field_of_study if stu_edu else None,
+                student_completion_status=stu_edu.completion_status if stu_edu else None,
+                qualification_match=er.qualification_match,
+                field_match=er.field_match,
+                completion_match=er.completion_match,
+                outcome_detail=getattr(er, "outcome_detail", None),
+            )
+            education_fallbacks.append(readable_note)
             evidence_items.append(
                 {
                     "source_id": str(er.id),
                     "source_type": "analysis_education_result",
                     "provenance": "DETERMINISTIC_EDUCATION_COMPARISON",
                     "assessment_status": er.assessment_status,
-                    "required_level": edu_req.qualification_level if edu_req else None,
-                    "student_level": stu_edu.qualification_level if stu_edu else None,
-                    "student_completion": stu_edu.completion_status if stu_edu else None,
-                    "notes": sanitize_untrusted_text(er.assessment_notes),
+                    "required_qualification": req_name,
+                    "required_completion": format_completion_status(edu_req.completion_requirement if edu_req else None),
+                    "accepted_fields": list(edu_req.accepted_fields or []) if edu_req else [],
+                    "student_qualification": stu_name if stu_edu else None,
+                    "student_field_of_study": stu_edu.field_of_study if stu_edu else None,
+                    "student_completion": stu_comp_label,
+                    "qualification_match": er.qualification_match,
+                    "field_match": er.field_match,
+                    "completion_match": er.completion_match,
+                    "excerpt": sanitize_untrusted_text(readable_note),
                 }
             )
         if target_id and not evidence_items:
             raise RagTargetNotFoundError(f"Education result '{target_id}' not found in this analysis.")
         fallback_summary = "Education requirements are evaluated separately from technical skill readiness."
         fallback_explanation = (
-            evidence_items[0]["notes"] if evidence_items else "No education requirements specified for this target."
+            " ".join(education_fallbacks)
+            if education_fallbacks
+            else "No education requirements were specified for this target."
         )
         fallback_next_steps = []
 
     elif norm_type == "EXPERIENCE":
         if not analysis.experience_results:
             limitations.append("No experience requirements were specified for this target.")
+        experience_fallbacks: list[str] = []
         for xr in analysis.experience_results:
             if target_id and str(xr.id) != target_id and str(xr.experience_requirement_id) != target_id:
                 continue
             allowed_ids.update({str(xr.id), str(xr.experience_requirement_id)})
             exp_req = exp_req_by_id.get(str(xr.experience_requirement_id))
+            min_years = float(exp_req.minimum_years) if exp_req and exp_req.minimum_years is not None else None
+            readable_note = format_experience_explanation(
+                assessment_status=xr.assessment_status,
+                required_months=xr.required_months,
+                minimum_years=min_years,
+                qualifying_months=xr.qualifying_months,
+                has_evidence=len(list(xr.evidence or [])) > 0,
+                relevant_experience_required=exp_req.relevant_experience_required if exp_req else None,
+            )
+            experience_fallbacks.append(readable_note)
             evidence_items.append(
                 {
                     "source_id": str(xr.id),
                     "source_type": "analysis_experience_result",
                     "provenance": "DETERMINISTIC_EXPERIENCE_COMPARISON",
                     "assessment_status": xr.assessment_status,
-                    "required_months": xr.required_months,
-                    "qualifying_months": xr.qualifying_months,
-                    "minimum_years": float(exp_req.minimum_years) if exp_req and exp_req.minimum_years is not None else None,
-                    "notes": sanitize_untrusted_text(xr.assessment_notes),
+                    "required_duration": format_duration_months(xr.required_months) or format_duration_years(min_years),
+                    "qualifying_duration": format_duration_months(xr.qualifying_months),
+                    "relevant_experience_required": exp_req.relevant_experience_required if exp_req else None,
+                    "excerpt": sanitize_untrusted_text(readable_note),
                 }
             )
             for ev in xr.evidence:
@@ -421,8 +469,8 @@ def retrieve_grounded_context(
                         "source_type": "analysis_experience_evidence",
                         "provenance": "C02_EXPERIENCE_RECORD",
                         "position": sanitize_untrusted_text(stu_exp.position if stu_exp else None, 120),
-                        "experience_type": stu_exp.experience_type if stu_exp else None,
-                        "counted_months": ev.counted_months,
+                        "experience_type": format_experience_type(stu_exp.experience_type if stu_exp else None),
+                        "counted_duration": format_duration_months(ev.counted_months),
                         "is_excluded": ev.is_excluded,
                         "exclusion_reason": sanitize_untrusted_text(ev.exclusion_reason, 200),
                     }
@@ -431,7 +479,9 @@ def retrieve_grounded_context(
             raise RagTargetNotFoundError(f"Experience result '{target_id}' not found in this analysis.")
         fallback_summary = "Experience requirements are evaluated separately from technical skill readiness."
         fallback_explanation = (
-            evidence_items[0]["notes"] if evidence_items else "No experience requirements specified for this target."
+            " ".join(experience_fallbacks)
+            if experience_fallbacks
+            else "No experience requirements were specified for this target."
         )
         fallback_next_steps = []
 

@@ -41,6 +41,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
@@ -249,7 +250,7 @@ test("2. ComparisonPreviewSummary & ComparisonPreviewModal accurately distinguis
   assert.match(roleHtml, /Career Role Analysis/);
   assert.match(roleHtml, /Core Skills Included in Readiness Score \(1\)/);
   assert.match(roleHtml, /Additional Industry Skills \(1 extended — not scored\)/);
-  assert.match(roleHtml, /Computer Science — In progress/);
+  assert.match(roleHtml, /Bachelor&#x27;s degree \(Honours\) \(Computer Science\) — In progress/);
   assert.match(roleHtml, /None recorded/);
 
   const vacTarget = {

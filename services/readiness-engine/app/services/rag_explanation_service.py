@@ -136,7 +136,10 @@ def _build_prompts(context: RetrievedRagContext) -> tuple[str, str]:
         "(set facts_vs_recommendations_separated=true).\n"
         "5. If evidence is limited, list gaps in evidence_limitations.\n"
         "6. For EXTENDED_ROLE, explicitly state 'Additional industry requirement — not included in the primary readiness score.'\n"
-        "7. Return JSON ONLY matching keys: summary, explanation, supporting_evidence "
+        "7. For EDUCATION and EXPERIENCE, write in clear student-friendly language using recognised qualification names "
+        "and readable durations (e.g. '1 year and 3 months') from <EVIDENCE_DATA>. NEVER output raw SLQF_* codes "
+        "or internal database enum names such as PARTIAL_OR_IN_PROGRESS, RELEVANCE_UNCLEAR, or STUDENT_DATA_UNAVAILABLE.\n"
+        "8. Return JSON ONLY matching keys: summary, explanation, supporting_evidence "
         "[{source_id, source_type, provenance, fact}], evidence_limitations, practical_next_steps, "
         "source_references, facts_vs_recommendations_separated."
     )

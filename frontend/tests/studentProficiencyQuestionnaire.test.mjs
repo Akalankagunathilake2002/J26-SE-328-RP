@@ -72,6 +72,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "lib/studentProxy.ts",
     "app/api/profile/proficiency/route.ts",
     "app/api/readiness/student/analyses/route.ts",
@@ -655,13 +656,11 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
   assert.match(cleanFullHtml, /Skill Readiness/);
   assert.match(cleanFullHtml, /Vacancy/);
   assert.match(cleanFullHtml, /Education Assessment/);
-  assert.match(cleanFullHtml, /Your qualification: BACHELOR/);
+  assert.match(cleanFullHtml, /Meets requirement/);
+  assert.match(cleanFullHtml, /Your qualification in Computer Science meets the education requirement/);
   assert.match(cleanFullHtml, /Experience Assessment/);
-  assert.match(cleanFullHtml, /14 mo qualifying/);
-  assert.match(cleanFullHtml, /Junior Backend Engineer/);
-  assert.match(cleanFullHtml, /14 mo counted/);
-  assert.match(cleanFullHtml, /Retail Assistant/);
-  assert.match(cleanFullHtml, /Excluded \(unrelated role\)/);
+  assert.match(cleanFullHtml, /1 year and 2 months of relevant experience meeting the 1 year requested/);
+  assert.match(cleanFullHtml, /Download the report to view individual experience records considered/);
 
   const emptyHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(CareerReadinessResultContent, {
@@ -692,8 +691,8 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
     }),
   );
 
-  assert.match(emptyHtml, /No education requirements specified for this target/);
-  assert.match(emptyHtml, /No experience requirements specified for this target/);
+  assert.match(emptyHtml, /No education requirement was specified for this target/);
+  assert.match(emptyHtml, /No experience requirement was specified for this target/);
 });
 
 test("12. Experience-oriented questionnaire rubric maps every option cleanly and preserves verified evidence", () => {

@@ -23,7 +23,7 @@ function compileModules() {
   tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), "readiness-phase4a-test-"));
   fs.writeFileSync(path.join(tmpBuildDir, "package.json"), JSON.stringify({ type: "commonjs" }));
 
-  for (const relFile of ["lib/readinessApi.ts", "lib/reportGenerator.ts", "lib/readinessSyncProxy.ts"]) {
+  for (const relFile of ["lib/profileApi.ts", "lib/assessmentPresentation.ts", "lib/readinessApi.ts", "lib/reportGenerator.ts", "lib/readinessSyncProxy.ts"]) {
     const absInput = path.join(SRC_DIR, relFile);
     const sourceText = fs.readFileSync(absInput, "utf8");
     const result = ts.transpileModule(sourceText, {
@@ -1404,22 +1404,23 @@ test("20. Fix 4: reportGenerator renders Education, Experience, UNASSESSED count
   assert.equal(html.includes(">1 Missing<"), true);
   // Zero-confidence MATCHED skill Apache Spark appears in Matched/Partial, NOT Missing
   assert.equal(html.includes("Apache Spark"), true);
-  // UNASSESSED count & notice rendered separately from Missing without listing unassessed names in skill lists
-  assert.equal(html.includes("2 assessable · 1 unassessed"), true);
-  assert.equal(html.includes("Unassessed Requirements (1):"), true);
+  // Readiness counts & not-scored notice rendered accurately without listing unassessed names in skill lists
+  assert.equal(html.includes("Requirements reviewed"), true);
+  assert.equal(html.includes("Included in readiness assessment: 2 · Not scored: 1"), true);
+  assert.equal(html.includes("Not scored (1):"), true);
   assert.equal(html.includes("Legacy Proprietary ETL"), false);
-  // Education Assessment rendered cleanly with Student Data Unavailable + Mandatory Unspecified
+  // Education Assessment rendered with recognised qualification name, without raw SLQF_6 or Mandatory: Unspecified
   assert.equal(html.includes("Education Assessment (Informational)"), true);
-  assert.equal(html.includes("SLQF_6"), true);
-  assert.equal(html.includes("Mandatory: Unspecified"), true);
-  assert.equal(html.includes("Student Data Unavailable"), true);
-  // Experience Assessment rendered cleanly with General Experience Accepted + qualifying months + evidence
+  assert.equal(html.includes("Bachelor&#039;s degree (Honours)"), true);
+  assert.equal(html.includes("SLQF_6"), false);
+  assert.equal(html.includes("Mandatory: Unspecified"), false);
+  assert.equal(html.includes("Insufficient information"), true);
+  // Experience Assessment rendered with human-readable durations and evidence
   assert.equal(html.includes("Experience Assessment (Informational)"), true);
-  assert.equal(html.includes("Min 12 mo required"), true);
-  assert.equal(html.includes("9 mo qualifying"), true);
-  assert.equal(html.includes("General Experience Accepted"), true);
+  assert.equal(html.includes("At least 1 year required"), true);
+  assert.equal(html.includes("9 months counted"), true);
+  assert.equal(html.includes("General experience accepted"), true);
   assert.equal(html.includes("Data Analyst Intern"), true);
-  assert.equal(html.includes("9 mo counted"), true);
 });
 
 test("21. downloadCareerReadinessReport routes through authenticated student proxy and rejects missing data", async () => {
@@ -1493,10 +1494,12 @@ test("21. downloadCareerReadinessReport routes through authenticated student pro
     globalThis.URL.createObjectURL = prevCreateObjectURL;
   }
 
-  assert.deepEqual(requestedUrls.sort(), [
-    "/api/readiness/student/analyses/ana-proxy-1",
-    "/api/readiness/student/analyses/ana-proxy-1/report",
-  ]);
+  assert.equal(
+    requestedUrls.every((u) => u.startsWith("/api/readiness/student/analyses/ana-proxy-1")),
+    true,
+  );
+  assert.equal(requestedUrls.includes("/api/readiness/student/analyses/ana-proxy-1"), true);
+  assert.equal(requestedUrls.includes("/api/readiness/student/analyses/ana-proxy-1/report"), true);
   assert.ok(capturedBlob !== null);
   const html = await capturedBlob.text();
   assert.equal(html.includes(">73%<"), true);

@@ -1397,7 +1397,7 @@ export async function fetchDetailedAnalysisResult(
     } else if (matchedCount === assessableRequirements && assessableRequirements > 0 && satisfiedCount === 0 && score !== null) {
       explanation = `All ${assessableRequirements} assessable skills match your profile with zero capability gaps. Your readiness score of ${score}% reflects developing evidence confidence rather than missing skills. Verifying skills with certificates or assessments will increase your score.`;
     } else {
-      explanation = `Evaluated ${totalRequirements} requirement(s) for role '${detail.role_name || "Target Role"}'. ${satisfiedCount} fully satisfied, ${partialCount} partial, ${missingCount} missing${unassessedCount > 0 ? `, and ${unassessedCount} unassessed` : ""}.`;
+      explanation = `Reviewed ${totalRequirements} requirement(s) for '${detail.role_name || "Target Role"}' (${assessableRequirements} included in readiness assessment${unassessedCount > 0 ? `, ${unassessedCount} not scored` : ""}). ${satisfiedCount} fully satisfied, ${partialCount} partial, and ${missingCount} missing.`;
     }
   }
 

@@ -40,6 +40,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/HeroSection.tsx",
@@ -289,7 +290,9 @@ test("CareerReadinessResultContent renders humanized education/experience, non-s
 
   assert.match(html, /Needs depth/);
   assert.match(html, /In progress/);
+  assert.match(html, /Bachelor&#x27;s degree \(Honours\) in Computer Science is still in progress/);
   assert.match(html, /Experience gap identified/);
+  assert.match(html, /Requirements reviewed/);
   assert.doesNotMatch(html, /SLQF_6/);
   assert.doesNotMatch(html, /PARTIAL_OR_IN_PROGRESS/);
   assert.match(html, /Additional Industry Skills — Not Included in Readiness Score \(1\)/);

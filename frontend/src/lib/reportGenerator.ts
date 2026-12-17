@@ -1,4 +1,9 @@
 import {
+  computeReadinessCountBreakdown,
+  presentEducationRequirementForReport,
+  presentExperienceRequirementForReport,
+} from "./assessmentPresentation";
+import {
   readinessApi,
   formatAnalysisDate,
   formatCareerLevel,
@@ -7,6 +12,7 @@ import {
   normalizeUnitScoreToPercentage,
   type AnalysisDetailResponse,
   type AnalysisReportResponse,
+  type RagExplanationResponse,
   type SkillResultDetailItem,
 } from "./readinessApi";
 
@@ -22,10 +28,16 @@ export interface ReportGenerationData {
   interpretation?: string;
   summaryText: string;
   totalRequirements: number;
+  assessableRequirements?: number;
   satisfiedCount: number;
   partialCount: number;
   missingCount: number;
   unassessedCount?: number;
+  ragInsights?: {
+    overall?: RagExplanationResponse | null;
+    education?: RagExplanationResponse | null;
+    experience?: RagExplanationResponse | null;
+  };
   skills: {
     name: string;
     matchedName?: string;
@@ -51,6 +63,9 @@ export interface ReportGenerationData {
     matchedStudentField?: string | null;
     matchedStudentCompletionStatus?: string | null;
     assessmentStatus: string;
+    qualificationMatch?: boolean | null;
+    fieldMatch?: boolean | null;
+    completionMatch?: boolean | null;
     notes?: string;
   }[];
   experienceAssessments?: {
@@ -114,35 +129,6 @@ function normalizeReportStatus(
     return "Met";
   }
   return "Missing";
-}
-
-function formatAssessmentStatusLabel(status?: string | null): string {
-  switch ((status || "").toUpperCase()) {
-    case "MET":
-      return "Met";
-    case "PARTIAL_OR_IN_PROGRESS":
-      return "Partial / In Progress";
-    case "PARTIAL":
-      return "Partial";
-    case "NOT_MET":
-      return "Not Met";
-    case "STUDENT_DATA_UNAVAILABLE":
-      return "Student Data Unavailable";
-    default:
-      return status || "Unavailable";
-  }
-}
-
-function formatMandatoryLabel(isMandatory: boolean | null | undefined): string {
-  if (isMandatory === true) return "Mandatory";
-  if (isMandatory === false) return "Optional";
-  return "Mandatory: Unspecified";
-}
-
-function formatRelevanceLabel(relevantRequired: boolean | null | undefined): string {
-  if (relevantRequired === true) return "Relevant Role Required";
-  if (relevantRequired === false) return "General Experience Accepted";
-  return "Relevance: Unspecified";
 }
 
 // Escapes special HTML characters to prevent layout breakage or script injection.
@@ -217,10 +203,19 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
   const missingSkills = data.skills.filter((s) => s.status === "Missing");
   const unassessedSkills = data.skills.filter((s) => s.status === "Unassessed");
   const resolvedUnassessedCount = data.unassessedCount ?? unassessedSkills.length;
-  const assessableCount = Math.max(0, data.totalRequirements - resolvedUnassessedCount);
+  const countBreakdown = computeReadinessCountBreakdown({
+    totalRequirements: data.totalRequirements,
+    assessableRequirements: data.assessableRequirements,
+    unassessedCount: resolvedUnassessedCount,
+  });
   const educationAssessments = data.educationAssessments || [];
   const experienceAssessments = data.experienceAssessments || [];
   const prioritiesToDisplay = data.priorities || [];
+  const ragEntries = [
+    data.ragInsights?.overall ? { label: "Overall Assessment", item: data.ragInsights.overall } : null,
+    data.ragInsights?.education ? { label: "Education Context", item: data.ragInsights.education } : null,
+    data.ragInsights?.experience ? { label: "Experience Context", item: data.ragInsights.experience } : null,
+  ].filter((entry): entry is { label: string; item: RagExplanationResponse } => Boolean(entry));
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -967,16 +962,16 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
               <div class="box-desc">To develop</div>
             </div>
 
-            <!-- Total Assessed -->
+            <!-- Requirements Reviewed & Scored Breakdown -->
             <div class="summary-box box-assessed">
               <div class="box-top-row">
                 <span class="box-icon">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </span>
-                <span class="box-title">Total Assessed</span>
+                <span class="box-title">Requirements reviewed</span>
               </div>
-              <div class="box-val">${data.totalRequirements} Total</div>
-              <div class="box-desc">${resolvedUnassessedCount > 0 ? `${assessableCount} assessable · ${resolvedUnassessedCount} unassessed` : "Role standards"}</div>
+              <div class="box-val">${countBreakdown.requirementsReviewed}</div>
+              <div class="box-desc">Included in readiness assessment: ${countBreakdown.includedInReadinessAssessment} · Not scored: ${countBreakdown.notScored}</div>
             </div>
           </div>
         </div>
@@ -1026,10 +1021,10 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
           </div>
         </div>
 
-        ${(resolvedUnassessedCount > 0 || unassessedSkills.length > 0) ? `
+        ${countBreakdown.notScored > 0 ? `
           <div class="unassessed-notice">
-            <strong>Unassessed Requirements (${resolvedUnassessedCount}):</strong>
-            Excluded from the skill readiness percentage due to incomplete canonical taxonomy mapping, and not counted as missing skill gaps.
+            <strong>Not scored (${countBreakdown.notScored}):</strong>
+            ${countBreakdown.notScored} of ${countBreakdown.requirementsReviewed} reviewed requirement(s) could not be mapped to a canonical skill and were excluded from the readiness percentage rather than counted as missing skill gaps.
           </div>
         ` : ""}
 
@@ -1044,34 +1039,39 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
                   <span class="skills-count-badge">${educationAssessments.length}</span>
                 </div>
                 ${educationAssessments.map((edu) => {
-                  const normStatus = (edu.assessmentStatus || "").toUpperCase();
-                  const statusClass = normStatus === "MET"
+                  const presented = presentEducationRequirementForReport({
+                    requiredQualificationLevel: edu.requiredQualificationLevel,
+                    acceptedFields: edu.acceptedFields,
+                    completionRequirement: edu.completionRequirement,
+                    isMandatory: edu.isMandatory,
+                    studentQualificationLevel: edu.matchedStudentQualification,
+                    studentFieldOfStudy: edu.matchedStudentField,
+                    studentCompletionStatus: edu.matchedStudentCompletionStatus,
+                    assessmentStatus: edu.assessmentStatus,
+                    qualificationMatch: edu.qualificationMatch,
+                    fieldMatch: edu.fieldMatch,
+                    completionMatch: edu.completionMatch,
+                    notes: edu.notes,
+                  });
+                  const statusClass = presented.outcomeTone === "green"
                     ? "cred-badge-met"
-                    : normStatus === "PARTIAL_OR_IN_PROGRESS"
+                    : presented.outcomeTone === "amber"
                       ? "cred-badge-partial"
-                      : normStatus === "NOT_MET"
+                      : presented.outcomeTone === "red"
                         ? "cred-badge-notmet"
                         : "cred-badge-unavail";
-                  const studentSummary = normStatus === "STUDENT_DATA_UNAVAILABLE"
-                    ? "Student education records unavailable"
-                    : edu.matchedStudentQualification
-                      ? `Candidate: ${escapeHtml(edu.matchedStudentQualification)}${edu.matchedStudentField ? ` in ${escapeHtml(edu.matchedStudentField)}` : ""}${edu.matchedStudentCompletionStatus ? ` (${escapeHtml(edu.matchedStudentCompletionStatus)})` : ""}`
-                      : "";
-                  const acceptedText = edu.acceptedFields && edu.acceptedFields.length > 0
-                    ? `Fields: ${edu.acceptedFields.map((f) => escapeHtml(f)).join(", ")}`
-                    : "";
                   return `
                     <div class="credential-item">
                       <div class="credential-item-top">
-                        <span>${escapeHtml(edu.requiredQualificationLevel || "Education Requirement")}${edu.completionRequirement ? ` (${escapeHtml(edu.completionRequirement)})` : ""}</span>
+                        <span>${escapeHtml(presented.requiredQualificationName)}${presented.requiredCompletionLabel ? ` · ${escapeHtml(presented.requiredCompletionLabel)}` : ""}</span>
                         <span class="credential-badges">
-                          <span class="cred-badge">${escapeHtml(formatMandatoryLabel(edu.isMandatory))}</span>
-                          <span class="cred-badge ${statusClass}">${escapeHtml(formatAssessmentStatusLabel(edu.assessmentStatus))}</span>
+                          ${presented.mandatoryLabel ? `<span class="cred-badge">${escapeHtml(presented.mandatoryLabel)}</span>` : ""}
+                          <span class="cred-badge ${statusClass}">${escapeHtml(presented.outcomeLabel)}</span>
                         </span>
                       </div>
-                      ${acceptedText ? `<div>${acceptedText}</div>` : ""}
-                      ${studentSummary ? `<div>${studentSummary}</div>` : ""}
-                      ${edu.notes ? `<div>${escapeHtml(edu.notes)}</div>` : ""}
+                      ${presented.acceptedFieldsText ? `<div>Accepted fields: ${escapeHtml(presented.acceptedFieldsText)}</div>` : ""}
+                      <div>Your qualification: ${escapeHtml(presented.studentSummary)}</div>
+                      <div>${escapeHtml(presented.explanation)}</div>
                     </div>
                   `;
                 }).join("")}
@@ -1087,39 +1087,29 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
                   <span class="skills-count-badge">${experienceAssessments.length}</span>
                 </div>
                 ${experienceAssessments.map((exp) => {
-                  const normStatus = (exp.assessmentStatus || "").toUpperCase();
-                  const statusClass = normStatus === "MET"
+                  const presented = presentExperienceRequirementForReport(exp);
+                  const statusClass = presented.outcomeTone === "green"
                     ? "cred-badge-met"
-                    : normStatus === "PARTIAL"
+                    : presented.outcomeTone === "amber"
                       ? "cred-badge-partial"
-                      : normStatus === "NOT_MET"
+                      : presented.outcomeTone === "red"
                         ? "cred-badge-notmet"
                         : "cred-badge-unavail";
-                  const reqLabel = exp.requiredMonths !== null && exp.requiredMonths !== undefined
-                    ? `Min ${exp.requiredMonths} mo required`
-                    : exp.minimumYears !== null && exp.minimumYears !== undefined && Number.isFinite(exp.minimumYears)
-                      ? `Min ${exp.minimumYears} yr required`
-                      : "Experience Requirement";
-                  const qualLabel = normStatus === "STUDENT_DATA_UNAVAILABLE" || exp.qualifyingMonths === null || exp.qualifyingMonths === undefined
-                    ? "Student experience data unavailable"
-                    : `${exp.qualifyingMonths} mo qualifying`;
-                  const evList = exp.evidence || [];
                   return `
                     <div class="credential-item">
                       <div class="credential-item-top">
-                        <span>${escapeHtml(reqLabel)} · ${escapeHtml(qualLabel)}</span>
+                        <span>${escapeHtml(presented.minimumDurationLabel)} · ${escapeHtml(presented.recordedDurationLabel)}</span>
                         <span class="credential-badges">
-                          <span class="cred-badge">${escapeHtml(formatRelevanceLabel(exp.relevantExperienceRequired))}</span>
-                          <span class="cred-badge ${statusClass}">${escapeHtml(formatAssessmentStatusLabel(exp.assessmentStatus))}</span>
+                          ${presented.relevanceLabel ? `<span class="cred-badge">${escapeHtml(presented.relevanceLabel)}</span>` : ""}
+                          <span class="cred-badge ${statusClass}">${escapeHtml(presented.outcomeLabel)}</span>
                         </span>
                       </div>
-                      ${exp.notes ? `<div>${escapeHtml(exp.notes)}</div>` : ""}
-                      ${evList.length > 0 ? `
+                      <div>${escapeHtml(presented.explanation)}</div>
+                      ${presented.evidenceItems.length > 0 ? `
                         <div class="evidence-sublist">
-                          ${evList.map((ev) => `
+                          ${presented.evidenceItems.map((ev) => `
                             <div>
-                              ${escapeHtml(ev.position || "Role")} (${escapeHtml(ev.experienceType || "Experience")}):
-                              ${ev.isExcluded ? `Excluded${ev.exclusionReason ? ` — ${escapeHtml(ev.exclusionReason)}` : ""}` : `${ev.countedMonths} mo counted`}
+                              ${escapeHtml(ev.title)} (${escapeHtml(ev.typeLabel)}): ${escapeHtml(ev.durationText)}
                             </div>
                           `).join("")}
                         </div>
@@ -1129,6 +1119,27 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
                 }).join("")}
               </div>
             ` : ""}
+          </div>
+        ` : ""}
+
+        ${ragEntries.length > 0 ? `
+          <div class="credential-card" style="margin-bottom: 7px;">
+            <div class="skills-card-header">
+              <span class="skills-card-title">
+                <span>Contextual Assessment Insights</span>
+              </span>
+              <span class="skills-count-badge">${ragEntries.length}</span>
+            </div>
+            ${ragEntries.map(({ label, item }) => `
+              <div class="credential-item">
+                <div class="credential-item-top">
+                  <span>${escapeHtml(label)}</span>
+                  <span class="cred-badge">${item.is_fallback ? "Deterministic Evidence Summary" : "AI Grounded"}</span>
+                </div>
+                <div style="font-weight: 600; color: #0f172a;">${escapeHtml(item.summary)}</div>
+                <div>${escapeHtml(item.explanation)}</div>
+              </div>
+            `).join("")}
           </div>
         ` : ""}
 
@@ -1409,6 +1420,9 @@ export async function downloadCareerReadinessReport(
               er.student_completion_status ?? eduRep?.matchedStudentCompletionStatus ?? null,
             assessmentStatus:
               er.assessment_status || eduRep?.assessmentStatus || "STUDENT_DATA_UNAVAILABLE",
+            qualificationMatch: er.qualification_match ?? eduRep?.qualificationMatch ?? null,
+            fieldMatch: er.field_match ?? eduRep?.fieldMatch ?? null,
+            completionMatch: er.completion_match ?? eduRep?.completionMatch ?? null,
             notes: er.assessment_notes || eduRep?.explanation || "",
           };
         })
@@ -1421,6 +1435,9 @@ export async function downloadCareerReadinessReport(
           matchedStudentField: ea.matchedStudentField ?? null,
           matchedStudentCompletionStatus: ea.matchedStudentCompletionStatus ?? null,
           assessmentStatus: ea.assessmentStatus,
+          qualificationMatch: ea.qualificationMatch ?? null,
+          fieldMatch: ea.fieldMatch ?? null,
+          completionMatch: ea.completionMatch ?? null,
           notes: ea.explanation,
         }));
 
@@ -1478,6 +1495,31 @@ export async function downloadCareerReadinessReport(
         }));
 
   const generatedDate = formatAnalysisDate(report?.generatedAt || detail?.completed_at || detail?.started_at);
+  const assessableRequirements = Math.max(0, totalRequirements - unassessedCount);
+
+  // Best-effort contextual explanations from the RAG endpoint; never blocks PDF download on failure
+  let ragInsights: ReportGenerationData["ragInsights"];
+  if (!detail || detail.status === "COMPLETED") {
+    const overallType = detail?.profile_type === "VACANCY" ? "VACANCY" : "OVERALL";
+    const [ovrRes, eduRes, expRes] = await Promise.allSettled([
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: overallType }),
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EDUCATION" }),
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EXPERIENCE" }),
+    ]);
+    const validRag = (res: PromiseSettledResult<RagExplanationResponse>): RagExplanationResponse | null =>
+      res.status === "fulfilled" &&
+      res.value &&
+      typeof res.value.summary === "string" &&
+      typeof res.value.explanation === "string"
+        ? res.value
+        : null;
+    const overall = validRag(ovrRes);
+    const education = validRag(eduRes);
+    const experience = validRag(expRes);
+    if (overall || education || experience) {
+      ragInsights = { overall, education, experience };
+    }
+  }
 
   const reportData: ReportGenerationData = {
     analysisId,
@@ -1491,12 +1533,14 @@ export async function downloadCareerReadinessReport(
     interpretation: report?.readinessSummary?.interpretation,
     summaryText:
       report?.readinessSummary?.summaryText ||
-      `Evaluated ${totalRequirements} requirement(s) for role '${roleName}'. ${satisfiedCount} fully satisfied, ${partialCount} partial, and ${missingCount} missing.`,
+      `Reviewed ${totalRequirements} requirement(s) for role '${roleName}' (${assessableRequirements} included in readiness assessment${unassessedCount > 0 ? `, ${unassessedCount} not scored` : ""}). ${satisfiedCount} fully satisfied, ${partialCount} partial, and ${missingCount} missing.`,
     totalRequirements,
+    assessableRequirements,
     satisfiedCount,
     partialCount,
     missingCount,
     unassessedCount,
+    ragInsights,
     skills,
     priorities,
     educationAssessments,

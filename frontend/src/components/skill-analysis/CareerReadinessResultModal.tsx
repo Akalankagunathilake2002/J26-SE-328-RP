@@ -32,10 +32,13 @@ import {
   STUDENT_PRIMARY_BUTTON,
   STUDENT_SECONDARY_BUTTON,
   StudentBadge,
-  humanizeEducationOutcome,
-  humanizeExperienceOutcome,
   humanizeSkillStatus,
 } from "@/components/student/ui";
+import {
+  computeReadinessCountBreakdown,
+  summarizeEducationForModal,
+  summarizeExperienceForModal,
+} from "@/lib/assessmentPresentation";
 import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
 import { readinessApi, type RagExplanationResponse } from "@/lib/readinessApi";
 
@@ -97,28 +100,8 @@ export function CareerReadinessResultModal({
   );
 }
 
-function formatCompletionStatusLabel(status?: string | null): string | null {
-  if (!status) return null;
-  const upper = status.trim().toUpperCase();
-  if (upper === "COMPLETED") return "Completed";
-  if (upper === "IN_PROGRESS" || upper === "ONGOING") return "In progress";
-  if (upper === "INCOMPLETE" || upper === "NOT_COMPLETED") return "Not completed";
-  return status;
-}
-
-function formatStudentQualificationLabel(
-  level?: string | null,
-  field?: string | null,
-  completion?: string | null,
-): string {
-  const safeLevel =
-    level && !/^SLQF[_\s-]*\d+$/i.test(level.trim()) ? level.trim() : null;
-  const parts = [
-    safeLevel,
-    field?.trim() || null,
-    formatCompletionStatusLabel(completion),
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : "No matching student qualification recorded";
+function extractExtendedCount(data: DetailedAnalysisResult): number {
+  return data.extendedRequirements?.length ?? 0;
 }
 
 export function CareerReadinessResultContent({
@@ -246,6 +229,14 @@ export function CareerReadinessResultContent({
   const visiblePriorities = showAllPriorities ? data.prioritySkills : data.prioritySkills.slice(0, 4);
 
   const isVacancy = data.profileType === "VACANCY";
+  const countBreakdown = computeReadinessCountBreakdown({
+    totalRequirements: data.totalRequirements,
+    assessableRequirements: data.assessableRequirements,
+    unassessedCount: data.unassessedCount || unassessedList.length,
+    extendedCount: extractExtendedCount(data),
+  });
+  const educationSummary = summarizeEducationForModal(data.educationResults);
+  const experienceSummary = summarizeExperienceForModal(data.experienceResults);
 
   return (
     <div
@@ -390,10 +381,13 @@ export function CareerReadinessResultContent({
                   </span>
                   <div className="min-w-0">
                     <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
-                      Assessed
+                      Requirements reviewed
                     </span>
                     <span className="text-sm font-semibold text-[#141413]">
-                      {data.totalRequirements} Total
+                      {countBreakdown.requirementsReviewed}
+                    </span>
+                    <span className="block text-[10px] text-[#5f5f5f]">
+                      Included in readiness assessment: {countBreakdown.includedInReadinessAssessment} · Not scored: {countBreakdown.notScored}
                     </span>
                   </div>
                 </div>
@@ -662,158 +656,50 @@ export function CareerReadinessResultContent({
             </div>
           </div>
 
-          {/* Separate Non-Skill Dimensions: Education & Experience */}
+          {/* Separate Non-Skill Dimensions: Education & Experience (Concise Aggregated Summaries) */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {/* Education Assessment */}
-            <div className={`${STUDENT_CARD} p-4`}>
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                  Education Assessment
-                </h4>
-                <span className="text-[11px] font-medium text-[#5f5f5f]">
-                  Evaluated separately
-                </span>
-              </div>
-              {(data.educationResults?.length ?? 0) === 0 ? (
-                <p className="text-xs text-[#5f5f5f]">
-                  No education requirements specified for this target.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-2.5">
-                  {data.educationResults?.map((edu) => {
-                    const humanized = humanizeEducationOutcome(
-                      edu.assessmentStatus,
-                      edu.notes,
-                    );
-                    const reqLevelLabel =
-                      edu.requiredQualificationLevel &&
-                      !/^SLQF[_\s-]*\d+$/i.test(edu.requiredQualificationLevel.trim())
-                        ? edu.requiredQualificationLevel
-                        : "Target Qualification Requirement";
-                    return (
-                      <div
-                        key={edu.id}
-                        className="space-y-1.5 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-3 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[#141413]">
-                            {reqLevelLabel}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <StudentBadge tone="grey">
-                              {edu.isMandatory === true
-                                ? "Mandatory"
-                                : edu.isMandatory === false
-                                  ? "Preferred"
-                                  : "Unspecified"}
-                            </StudentBadge>
-                            <StudentBadge tone={humanized.tone}>
-                              {humanized.label}
-                            </StudentBadge>
-                          </div>
-                        </div>
-                        {(edu.acceptedFields.length > 0 || edu.completionRequirement) && (
-                          <p className="text-[11px] text-[#5f5f5f]">
-                            {edu.acceptedFields.length > 0
-                              ? `Accepted fields: ${edu.acceptedFields.join(", ")}`
-                              : ""}
-                            {edu.acceptedFields.length > 0 && edu.completionRequirement
-                              ? " · "
-                              : ""}
-                            {edu.completionRequirement
-                              ? `Required status: ${formatCompletionStatusLabel(edu.completionRequirement)}`
-                              : ""}
-                          </p>
-                        )}
-                        <p className="text-[11px] font-medium text-[#141413]">
-                          Your qualification:{" "}
-                          {formatStudentQualificationLabel(
-                            edu.studentQualificationLevel,
-                            edu.studentFieldOfStudy,
-                            edu.studentCompletionStatus,
-                          )}
-                        </p>
-                        <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
-                          {humanized.description}
-                        </p>
-                      </div>
-                    );
-                  })}
+            <div className={`${STUDENT_CARD} flex flex-col justify-between p-4`}>
+              <div>
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
+                    Education Assessment
+                  </h4>
+                  <StudentBadge tone={educationSummary.tone}>
+                    {educationSummary.statusLabel}
+                  </StudentBadge>
                 </div>
+                <p className="text-sm leading-relaxed text-[#141413]">
+                  {educationSummary.summarySentence}
+                </p>
+              </div>
+              {educationSummary.requirementCount > 1 && (
+                <p className="mt-2.5 text-[11px] text-[#5f5f5f]">
+                  Summarised across {educationSummary.requirementCount} education criteria for this target. Download the report for requirement-by-requirement details.
+                </p>
               )}
             </div>
 
             {/* Experience Assessment */}
-            <div className={`${STUDENT_CARD} p-4`}>
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                  Experience Assessment
-                </h4>
-                <span className="text-[11px] font-medium text-[#5f5f5f]">
-                  Evaluated separately
-                </span>
-              </div>
-              {(data.experienceResults?.length ?? 0) === 0 ? (
-                <p className="text-xs text-[#5f5f5f]">
-                  No experience requirements specified for this target.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-2.5">
-                  {data.experienceResults?.map((exp) => {
-                    const humanized = humanizeExperienceOutcome(
-                      exp.assessmentStatus,
-                      exp.notes,
-                    );
-                    return (
-                      <div
-                        key={exp.id}
-                        className="space-y-1.5 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-3 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[#141413]">
-                            {exp.requiredMonths !== null
-                              ? `Min ${exp.requiredMonths} mo required`
-                              : exp.minimumYears !== null
-                                ? `Min ${exp.minimumYears} yr required`
-                                : "Experience Requirement"}
-                            {exp.qualifyingMonths !== null
-                              ? ` · ${exp.qualifyingMonths} mo qualifying`
-                              : ""}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <StudentBadge tone="grey">
-                              {exp.relevantExperienceRequired === true
-                                ? "Relevant Role Required"
-                                : exp.relevantExperienceRequired === false
-                                  ? "General Experience"
-                                  : "Relevance Unspecified"}
-                            </StudentBadge>
-                            <StudentBadge tone={humanized.tone}>
-                              {humanized.label}
-                            </StudentBadge>
-                          </div>
-                        </div>
-                        {exp.evidence && exp.evidence.length > 0 && (
-                          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[#5f5f5f]">
-                            {exp.evidence.map((ev) => (
-                              <li key={ev.id}>
-                                <span className="font-medium text-[#141413]">
-                                  {ev.position || ev.experienceType || "Experience record"}
-                                </span>
-                                {ev.isExcluded
-                                  ? ` — Excluded (${ev.exclusionReason || "not counted"})`
-                                  : ` — ${ev.countedMonths} mo counted`}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
-                          {humanized.description}
-                        </p>
-                      </div>
-                    );
-                  })}
+            <div className={`${STUDENT_CARD} flex flex-col justify-between p-4`}>
+              <div>
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
+                    Experience Assessment
+                  </h4>
+                  <StudentBadge tone={experienceSummary.tone}>
+                    {experienceSummary.statusLabel}
+                  </StudentBadge>
                 </div>
+                <p className="text-sm leading-relaxed text-[#141413]">
+                  {experienceSummary.summarySentence}
+                </p>
+              </div>
+              {(experienceSummary.requirementCount > 0 ||
+                (data.experienceResults?.some((e) => (e.evidence?.length ?? 0) > 0) ?? false)) && (
+                <p className="mt-2.5 text-[11px] text-[#5f5f5f]">
+                  Download the report to view individual experience records considered.
+                </p>
               )}
             </div>
           </div>
@@ -862,9 +748,10 @@ export function CareerReadinessResultContent({
           )}
 
           {/* Unassessed Requirements Notice */}
-          {(data.unassessedCount > 0 || unassessedList.length > 0) && (
+          {countBreakdown.notScored > 0 && (
             <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-3 text-xs font-medium text-[#5f5f5f]">
-              {data.unassessedCount || unassessedList.length} requirement(s) marked not assessed due to missing canonical skill mapping and excluded from readiness scoring rather than counted as skill gaps.
+              Not scored ({countBreakdown.notScored}): {countBreakdown.notScored} of{" "}
+              {countBreakdown.requirementsReviewed} reviewed requirement(s) could not be mapped to a canonical skill and were excluded from readiness scoring rather than counted as gaps.
             </div>
           )}
 

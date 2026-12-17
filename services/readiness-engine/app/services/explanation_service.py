@@ -20,6 +20,10 @@ from app.schemas.report import (
     RelationshipExplanationOut,
     SkillExplanationOut,
 )
+from app.services.presentation import (
+    format_education_explanation,
+    format_experience_explanation,
+)
 
 
 def _as_float(value: Any) -> float | None:
@@ -612,8 +616,42 @@ def build_education_assessments(
                 qualificationMatch=er.qualification_match,
                 fieldMatch=er.field_match,
                 completionMatch=er.completion_match,
-                explanation=er.assessment_notes
-                or f"Education requirement evaluated as '{er.assessment_status}'.",
+                explanation=format_education_explanation(
+                    assessment_status=er.assessment_status,
+                    required_qualification_level=(
+                        getattr(req_obj, "qualification_level", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                    accepted_fields=(
+                        list(getattr(req_obj, "accepted_fields", []) or [])
+                        if req_obj is not None
+                        else []
+                    ),
+                    completion_requirement=(
+                        getattr(req_obj, "completion_requirement", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                    student_qualification_level=(
+                        getattr(stu_obj, "qualification_level", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    student_field_of_study=(
+                        getattr(stu_obj, "field_of_study", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    student_completion_status=(
+                        getattr(stu_obj, "completion_status", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    qualification_match=er.qualification_match,
+                    field_match=er.field_match,
+                    completion_match=er.completion_match,
+                ),
             )
         )
     return outputs
@@ -678,8 +716,22 @@ def build_experience_assessments(
                 experienceTypeMatch=xr.experience_type_match,
                 relevanceMatch=xr.relevance_match,
                 assessmentStatus=xr.assessment_status,
-                explanation=xr.assessment_notes
-                or f"Experience requirement evaluated as '{xr.assessment_status}'.",
+                explanation=format_experience_explanation(
+                    assessment_status=xr.assessment_status,
+                    required_months=xr.required_months,
+                    minimum_years=(
+                        _as_float(getattr(req_obj, "minimum_years", None))
+                        if req_obj is not None
+                        else None
+                    ),
+                    qualifying_months=xr.qualifying_months,
+                    has_evidence=len(ev_out) > 0,
+                    relevant_experience_required=(
+                        getattr(req_obj, "relevant_experience_required", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                ),
                 evidence=ev_out,
             )
         )
