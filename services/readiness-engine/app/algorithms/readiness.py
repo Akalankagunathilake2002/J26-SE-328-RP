@@ -285,24 +285,32 @@ def calculate_single_requirement_readiness(
             f"Satisfied at {capability_coverage * confidence_factor:.2f} "
             f"(alignment={proficiency_alignment:.2f}, coverage={capability_coverage:.2f}{conf_note})"
         )
-    else:
-        # Path B: Coverage-based scoring when either industry or student proficiency is NULL
+    elif required_proficiency is None:
+        # Path B1: Coverage-based scoring when industry did not specify a required proficiency
         proficiency_alignment = None
         capability_coverage = coverage_credit
-        reason_parts: list[str] = []
-        if required_proficiency is None:
-            reason_parts.append("industry required proficiency unspecified")
-        if student_proficiency is None:
-            reason_parts.append("student proficiency not assessed")
-        mode_note = " and ".join(reason_parts) or "proficiency unspecified"
         conf_label = (
             "unavailable (0.00 conservative factor)"
             if evidence_confidence is None
             else f"{confidence_factor:.2f}"
         )
         default_explanation = (
-            f"Evaluated in coverage-based mode ({mode_note}): "
+            f"Evaluated in coverage-based mode (industry required proficiency unspecified): "
             f"coverage={capability_coverage:.2f}, confidence={conf_label}"
+        )
+    else:
+        # Path B2: Industry requires proficiency but student proficiency is NOT_ASSESSED/None;
+        # withhold coverage credit so skipping never outperforms a reported proficiency.
+        proficiency_alignment = None
+        capability_coverage = 0.0
+        conf_label = (
+            "unavailable (0.00 conservative factor)"
+            if evidence_confidence is None
+            else f"{confidence_factor:.2f}"
+        )
+        default_explanation = (
+            f"Evaluated with unassessed student proficiency against required proficiency "
+            f"({required_proficiency:.2f}): coverage=0.00, confidence={conf_label}"
         )
 
     readiness_satisfaction = capability_coverage * confidence_factor

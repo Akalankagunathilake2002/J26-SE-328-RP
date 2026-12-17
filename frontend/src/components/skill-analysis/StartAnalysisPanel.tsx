@@ -305,8 +305,11 @@ export function StartAnalysisPanel({
   const handleLoadingComplete = () => {
     setIsLoadingModalOpen(false);
     if (analysisResult) {
-      setIsResultModalOpen(true);
-      onAnalysisSuccess?.(analysisResult.analysisId, analysisResult);
+      if (onAnalysisSuccess) {
+        onAnalysisSuccess(analysisResult.analysisId, analysisResult);
+      } else {
+        setIsResultModalOpen(true);
+      }
     }
   };
 

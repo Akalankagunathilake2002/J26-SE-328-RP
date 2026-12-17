@@ -252,10 +252,11 @@ async def create_analysis(
             detail=str(perm_err),
         ) from perm_err
     except UnassessableAnalysisError as unassessable_err:
+        error_code = unassessable_err.analysis.failure_code or "NO_ASSESSABLE_REQUIREMENTS"
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
-                "error_code": "NO_ASSESSABLE_REQUIREMENTS",
+                "error_code": error_code,
                 "message": str(unassessable_err),
                 "analysis_id": str(unassessable_err.analysis.analysis_id),
                 "status": unassessable_err.analysis.status,

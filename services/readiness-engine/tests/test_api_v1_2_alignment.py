@@ -488,5 +488,5 @@ def test_null_student_proficiency_preserves_none_in_detail_api(monkeypatch):
         assert by_name["Python"]["user_proficiency_score"] is None
         assert by_name["Python"]["proficiency_source"] == "NOT_ASSESSED"
         assert by_name["Python"]["proficiency_alignment"] is None
-        assert by_name["Python"]["result_status"] == "MATCHED"
+        assert by_name["Python"]["result_status"] == "MISSING"
         assert by_name["Docker"]["result_status"] == "MISSING"

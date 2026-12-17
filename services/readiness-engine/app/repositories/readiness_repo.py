@@ -633,28 +633,39 @@ class ReadinessSnapshotRepository:
             )
 
         if latest_only:
-            seen: set[tuple[str, str, str]] = set()
-            deduped: list[SynchronizedCatalogueEntry] = []
-            for entry in entries:
-                key = logical_profile_identity(entry.snapshot)
-                if key not in seen:
-                    seen.add(key)
-                    deduped.append(entry)
-            entries = deduped
             if normalized_status == "PUBLISHED":
+                # Filter PUBLISHED + eligible before deduplicating so a newer ARCHIVED version
+                # does not hide an older eligible PUBLISHED version.
                 entries = [
                     e
                     for e in entries
                     if e.live_profile_status == "PUBLISHED" and e.is_eligible_for_readiness
                 ]
-            elif normalized_status == "UNPUBLISHED":
-                entries = [
-                    e
-                    for e in entries
-                    if not (e.live_profile_status == "PUBLISHED" and e.is_eligible_for_readiness)
-                ]
-            elif normalized_status is not None:
-                entries = [e for e in entries if e.live_profile_status == normalized_status]
+                seen: set[tuple[str, str, str]] = set()
+                deduped: list[SynchronizedCatalogueEntry] = []
+                for entry in entries:
+                    key = logical_profile_identity(entry.snapshot)
+                    if key not in seen:
+                        seen.add(key)
+                        deduped.append(entry)
+                entries = deduped
+            else:
+                seen = set()
+                deduped = []
+                for entry in entries:
+                    key = logical_profile_identity(entry.snapshot)
+                    if key not in seen:
+                        seen.add(key)
+                        deduped.append(entry)
+                entries = deduped
+                if normalized_status == "UNPUBLISHED":
+                    entries = [
+                        e
+                        for e in entries
+                        if not (e.live_profile_status == "PUBLISHED" and e.is_eligible_for_readiness)
+                    ]
+                elif normalized_status is not None:
+                    entries = [e for e in entries if e.live_profile_status == normalized_status]
 
         entries.sort(
             key=lambda e: (

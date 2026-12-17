@@ -29,23 +29,26 @@ export function SkillAnalysisDashboard({
 }: SkillAnalysisDashboardProps) {
   const [historyItems, setHistoryItems] = useState<AnalysisHistoryItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
+  const [completedCount, setCompletedCount] = useState<number | undefined>(undefined);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const [activeResult, setActiveResult] = useState<DetailedAnalysisResult | null>(null);
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
 
-  // Fetch paginated analysis history for the current authenticated user
+  // Fetch bounded analysis history plus authoritative COMPLETED count for overview metrics
   const fetchHistory = useCallback(async () => {
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const response = await readinessApi.listStudentAnalyses({
-        limit: 10,
-        offset: 0,
-      });
-      setHistoryItems(response.items || []);
-      setTotalCount(response.total ?? (response.items?.length || 0));
+      const [allResponse, completedResponse] = await Promise.all([
+        readinessApi.listStudentAnalyses({ limit: 100, offset: 0 }),
+        readinessApi.listStudentAnalyses({ status: "COMPLETED", limit: 1, offset: 0 }),
+      ]);
+      const items = allResponse.items || [];
+      setHistoryItems(items);
+      setTotalCount(allResponse.total ?? items.length);
+      setCompletedCount(completedResponse.total);
     } catch (err) {
       setHistoryError(
         err instanceof Error ? err.message : "Failed to load past analysis history.",
@@ -57,15 +60,16 @@ export function SkillAnalysisDashboard({
 
   useEffect(() => {
     let ignore = false;
-    readinessApi
-      .listStudentAnalyses({
-        limit: 10,
-        offset: 0,
-      })
-      .then((response) => {
+    Promise.all([
+      readinessApi.listStudentAnalyses({ limit: 100, offset: 0 }),
+      readinessApi.listStudentAnalyses({ status: "COMPLETED", limit: 1, offset: 0 }),
+    ])
+      .then(([allResponse, completedResponse]) => {
         if (ignore) return;
-        setHistoryItems(response.items || []);
-        setTotalCount(response.total ?? (response.items?.length || 0));
+        const items = allResponse.items || [];
+        setHistoryItems(items);
+        setTotalCount(allResponse.total ?? items.length);
+        setCompletedCount(completedResponse.total);
         setHistoryLoading(false);
       })
       .catch((err) => {
@@ -83,8 +87,8 @@ export function SkillAnalysisDashboard({
 
   // Derive overview cards metrics dynamically from real history records
   const overviewStats = useMemo(() => {
-    return deriveOverviewStats(historyItems, totalCount);
-  }, [historyItems, totalCount]);
+    return deriveOverviewStats(historyItems, totalCount, completedCount);
+  }, [historyItems, totalCount, completedCount]);
 
   const syncAnalysisIdQueryParam = useCallback((analysisId: string | null) => {
     if (typeof window === "undefined") return;

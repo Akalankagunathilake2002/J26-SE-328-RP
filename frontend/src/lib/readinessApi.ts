@@ -1032,19 +1032,39 @@ export function formatAnalysisDate(dateString?: string | null): string {
 export function deriveOverviewStats(
   items: AnalysisHistoryItem[] = [],
   totalCount = 0,
+  completedTotal?: number,
 ): OverviewMetrics {
-  const scoredCompleted = items.filter(
-    (a) => a.status === "COMPLETED" && extractHistoryReadinessPercentage(a) !== null,
+  const completedItems = items.filter((a) => a.status === "COMPLETED");
+  const failedCount = items.filter((a) => a.status === "FAILED").length;
+  const pendingCount = items.filter(
+    (a) => a.status === "PENDING" || a.status === "PROCESSING",
+  ).length;
+  const authoritativeCompletedCount =
+    typeof completedTotal === "number" && Number.isFinite(completedTotal)
+      ? Math.max(0, completedTotal)
+      : completedItems.length;
+
+  const scoredCompleted = completedItems.filter(
+    (a) => extractHistoryReadinessPercentage(a) !== null,
   );
 
   if (scoredCompleted.length === 0) {
-    const hasFailed = items.some((a) => a.status === "FAILED");
+    const hasFailed = failedCount > 0;
     const totalInitiated = totalCount || items.length;
+    const trendParts: string[] = [];
+    if (failedCount > 0) trendParts.push(`${failedCount} failed`);
+    if (pendingCount > 0) trendParts.push(`${pendingCount} pending`);
+    const breakdown =
+      totalInitiated === 0
+        ? "Start your first analysis"
+        : trendParts.length > 0
+          ? `${totalInitiated} total (${trendParts.join(", ")})`
+          : `${totalInitiated} total initiated`;
     return {
       overallReadiness: null,
       readinessTrend: hasFailed ? "No scored evaluations yet" : "No analyses yet",
-      analysesCompleted: totalInitiated,
-      analysesTrend: totalInitiated === 0 ? "Start your first analysis" : `${totalInitiated} total initiated`,
+      analysesCompleted: authoritativeCompletedCount,
+      analysesTrend: breakdown,
       topMatchingRole: "No roles\nevaluated",
       matchPercentage: null,
       rolesExplored: new Set(items.map((a) => a.industry_profile_id || a.role_id || a.roleId)).size,
@@ -1090,11 +1110,20 @@ export function deriveOverviewStats(
   ).size;
 
   const totalInitiated = totalCount || items.length;
+  const statusNotes: string[] = [];
+  if (failedCount > 0) statusNotes.push(`${failedCount} failed`);
+  if (pendingCount > 0) statusNotes.push(`${pendingCount} pending`);
+  const analysesTrend =
+    totalInitiated > items.length
+      ? `${authoritativeCompletedCount} completed of ${totalInitiated} total`
+      : statusNotes.length > 0
+        ? `${totalInitiated} total (${statusNotes.join(", ")})`
+        : `${authoritativeCompletedCount} completed`;
   return {
     overallReadiness: avgScore,
     readinessTrend,
-    analysesCompleted: totalInitiated,
-    analysesTrend: totalInitiated > items.length ? `Showing ${items.length} of ${totalInitiated}` : `${scoredCompleted.length} completed`,
+    analysesCompleted: authoritativeCompletedCount,
+    analysesTrend,
     topMatchingRole: topRoleDisplay,
     matchPercentage: Math.round(maxScore),
     rolesExplored: distinctRoles,
@@ -1228,10 +1257,14 @@ export async function fetchDetailedAnalysisResult(
     report?.readinessSummary?.assessableRequirements ??
     Math.max(0, totalRequirements - unassessedCount);
 
+  const deficientCount =
+    report?.readinessSummary?.deficientCount ??
+    skills.filter((s) => (s.resultStatus || "").toUpperCase() === "DEFICIENT").length;
+
   const missingCount =
-    report !== null
-      ? (report.readinessSummary?.missingCount ?? 0)
-      : skills.filter((s) => isMissingSkillResult(s)).length;
+    skills.length > 0
+      ? skills.filter((s) => isMissingSkillResult(s)).length
+      : (report?.readinessSummary?.missingCount ?? 0) + deficientCount;
 
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
@@ -1254,8 +1287,6 @@ export async function fetchDetailedAnalysisResult(
           ? s.satisfaction >= 0.999
           : s.resultStatus === "MATCHED" || s.resultStatus === "SATISFIED"),
     ).length;
-
-  const deficientCount = report?.readinessSummary?.deficientCount ?? 0;
 
   const matchedCount = skills.filter((s) => isMatchedSkillResult(s)).length;
 
