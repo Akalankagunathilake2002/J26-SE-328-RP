@@ -757,3 +757,51 @@ test("ReviewView error states format 500/503 cleanly and suppress false empty-st
   assert.match(errorViewHtml, /Try again/);
   assert.doesNotMatch(errorViewHtml, /No pending candidate entities found/);
 });
+
+test("formatSsksReviewError renders actionable conflict guidance for structured 409 responses", () => {
+  const { SsksApiError } = mods.ssksApi;
+  const { formatSsksReviewError } = mods.helpers;
+
+  const retiredAliasConflict = formatSsksReviewError(
+    new SsksApiError("Conflict", {
+      status: 409,
+      detail: "A verified role alias already exists for 'Retired Alias' on role 'Old Role' (RL-000090) [RETIRED]",
+      errorCode: "VERIFIED_ALIAS_EXISTS",
+      payload: {
+        error_code: "VERIFIED_ALIAS_EXISTS",
+        conflicting_field: "aliases",
+        canonical_id: "RL-000090",
+        entity_status: "RETIRED",
+      },
+    }),
+  );
+  assert.equal(retiredAliasConflict.title, "Conflict Detected");
+  assert.equal(retiredAliasConflict.isConflict, true);
+  assert.match(retiredAliasConflict.message, /RL-000090/);
+  assert.match(retiredAliasConflict.guidance || "", /retired entity/i);
+
+  const extConflict = formatSsksReviewError(
+    new SsksApiError("Conflict", {
+      status: 409,
+      detail: "External identifier 'esco:role:1' for source 'SRC-ESCO' is already assigned to role 'Backend' (RL-000001).",
+      errorCode: "EXTERNAL_ID_ALREADY_ASSIGNED",
+      payload: {
+        error_code: "EXTERNAL_ID_ALREADY_ASSIGNED",
+        conflicting_field: "external_ids",
+      },
+    }),
+  );
+  assert.equal(extConflict.isConflict, true);
+  assert.match(extConflict.guidance || "", /external identifier is not already assigned/i);
+
+  const approveWithConflictHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(mods.ApproveForm, {
+      candidate: makeSampleCandidate({ entity_type: "ROLE", submitted_name: "AI Platform Lead" }),
+      domains: SAMPLE_DOMAINS,
+      sources: SAMPLE_SOURCES,
+      onCancel: () => {},
+      onSuccess: () => {},
+    }),
+  );
+  assert.match(approveWithConflictHtml, /Review &amp; Approve New/);
+});

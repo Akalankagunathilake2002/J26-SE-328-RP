@@ -137,10 +137,36 @@ export function formatDateTime(iso: string | null | undefined): string {
 export interface FormattedReviewError {
   title: string;
   message: string;
+  guidance?: string;
+  errorCode?: string;
   requiresRelogin: boolean;
   isForbidden: boolean;
   isConflict: boolean;
   isValidation: boolean;
+}
+
+function buildConflictGuidance(err: SsksApiError): string | undefined {
+  const code = err.errorCode;
+  const payload = err.payload || {};
+  const entityStatus = typeof payload.entity_status === "string" ? payload.entity_status : null;
+  if (code === "CANONICAL_ENTITY_EXISTS") {
+    return "Choose 'Map to Existing Canonical Entity' instead, or provide a distinct canonical preferred name.";
+  }
+  if (code === "VERIFIED_ALIAS_EXISTS" || code === "ALIAS_ALREADY_ASSIGNED") {
+    return entityStatus && entityStatus !== "ACTIVE"
+      ? `The conflicting alias is currently verified on a ${entityStatus.toLowerCase()} entity. Use a different alias, mark it UNVERIFIED, or update that entity's aliases first.`
+      : "Remove or adjust the conflicting alias, or map this candidate to the existing canonical entity.";
+  }
+  if (code === "EXTERNAL_ID_ALREADY_ASSIGNED") {
+    return "Verify the external identifier is not already assigned to another canonical entity, or map this candidate to that entity instead.";
+  }
+  if (code === "CANDIDATE_ALREADY_REVIEWED") {
+    return "Refresh the candidate queue to see the current resolution status.";
+  }
+  if (code === "CANONICAL_ID_CONFLICT") {
+    return "Retry the approval once; if it persists, contact an administrator to inspect catalogue ID allocation.";
+  }
+  return undefined;
 }
 
 export function formatSsksReviewError(err: unknown): FormattedReviewError {
@@ -149,6 +175,7 @@ export function formatSsksReviewError(err: unknown): FormattedReviewError {
       return {
         title: "Authentication Required",
         message: err.detail || "Your administrator session has expired. Please sign in again.",
+        errorCode: err.errorCode,
         requiresRelogin: true,
         isForbidden: false,
         isConflict: false,
@@ -159,6 +186,7 @@ export function formatSsksReviewError(err: unknown): FormattedReviewError {
       return {
         title: "Administrator Permission Required",
         message: err.detail || "Only authorised admin accounts may review or resolve candidate entities.",
+        errorCode: err.errorCode,
         requiresRelogin: false,
         isForbidden: true,
         isConflict: false,
@@ -169,6 +197,8 @@ export function formatSsksReviewError(err: unknown): FormattedReviewError {
       return {
         title: "Conflict Detected",
         message: err.detail || "This candidate or canonical entity conflicts with an existing record.",
+        guidance: buildConflictGuidance(err),
+        errorCode: err.errorCode,
         requiresRelogin: false,
         isForbidden: false,
         isConflict: true,
@@ -179,6 +209,7 @@ export function formatSsksReviewError(err: unknown): FormattedReviewError {
       return {
         title: "Validation Error",
         message: err.detail || "Review payload failed validation. Check the highlighted fields.",
+        errorCode: err.errorCode,
         requiresRelogin: false,
         isForbidden: false,
         isConflict: false,
