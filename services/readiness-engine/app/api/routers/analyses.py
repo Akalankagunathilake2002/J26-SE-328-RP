@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from decimal import Decimal
 from typing import Annotated, Any
@@ -10,6 +11,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Response,
     status,
 )
 from sqlalchemy import select
@@ -42,6 +44,7 @@ from app.services.analysis_service import (
     AnalysisService,
     UnassessableAnalysisError,
 )
+from app.services.pdf_report import generate_career_readiness_pdf
 
 from app.services.rag_explanation_service import RagExplanationService
 from app.services.rag_retrieval import (
@@ -637,6 +640,103 @@ async def get_analysis_report(
         )
 
     return report_response
+
+
+def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
+    """Collect already-persisted AI explanation reports without invoking Gemini."""
+    label_by_prefix = [
+        ("rag:ovr", "Overall Assessment"),
+        ("rag:vac", "Vacancy Assessment"),
+        ("rag:edu", "Education Context"),
+        ("rag:exp", "Experience Context"),
+    ]
+    reports = [
+        r for r in (getattr(analysis, "reports", None) or [])
+        if getattr(r, "report_type", None) == "EXPLANATION"
+        and getattr(r, "status", None) == "GENERATED"
+        and isinstance(getattr(r, "report_payload", None), dict)
+        and str(getattr(r, "report_version", "")).startswith("rag:")
+    ]
+    reports.sort(
+        key=lambda r: getattr(r, "created_at", None).timestamp() if getattr(r, "created_at", None) else 0.0,
+        reverse=True,
+    )
+    sections: list[dict[str, Any]] = []
+    for prefix, label in label_by_prefix:
+        match = next(
+            (r for r in reports if str(getattr(r, "report_version", "")).startswith(prefix)),
+            None,
+        )
+        if match and isinstance(match.report_payload, dict):
+            sections.append({"label": label, **match.report_payload})
+    return sections
+
+
+@router.get(
+    "/{analysis_id}/report/pdf",
+    summary="Download or view genuine Career Readiness PDF report",
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+async def get_analysis_report_pdf(
+    analysis_id: uuid.UUID,
+    session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    disposition: Annotated[str, Query()] = "inline",
+    student_name: Annotated[str | None, Query()] = None,
+) -> Response:
+    norm_disp = disposition.strip().lower()
+    if norm_disp not in ("inline", "attachment"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="disposition must be 'inline' or 'attachment'.",
+        )
+
+    analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID '{analysis_id}' not found",
+        )
+    ensure_analysis_access(analysis.user_id, current_user)
+
+    if analysis.status != "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_build_incomplete_analysis_detail(analysis),
+        )
+
+    detail_out = await get_analysis(analysis_id, session, current_user)
+    loaded_analysis, report_out = await analysis_service.get_or_generate_explanation_report(
+        session, analysis_id
+    )
+    if report_out is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve explanation report for completed analysis",
+        )
+
+    saved_rag = _extract_saved_rag_sections(loaded_analysis or analysis)
+    resolved_student = (student_name or "").strip() or (current_user.full_name or "").strip() or None
+    pdf_bytes = generate_career_readiness_pdf(
+        detail_out,
+        report_out,
+        student_name=resolved_student,
+        saved_rag_insights=saved_rag,
+    )
+
+    safe_role = re.sub(r"[^\w\s-]", "", detail_out.role_name or "Report").strip()
+    safe_role = re.sub(r"\s+", "_", safe_role) or "Target_Role"
+    short_id = str(analysis_id)[:8]
+    filename = f"Skillaro_Career_Readiness_Report_{safe_role}_{short_id}.pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{norm_disp}; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 async def _handle_rag_explanation(

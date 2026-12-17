@@ -152,46 +152,41 @@ function escapeHtml(str?: string | null): string {
 // Derives a short, student-friendly learning suggestion without numeric scores.
 function getPracticalAdvice(priority: {
   name: string;
+  gap?: number;
   explanation?: string;
   requiredProficiency?: string | null;
   userProficiency?: string | null;
 }): string {
   const req = priority.requiredProficiency?.trim();
   const user = priority.userProficiency?.trim();
+  const isRealLevel = (v?: string | null) =>
+    Boolean(v && !["NONE", "UNSPECIFIED", "NOT_ASSESSED", "NULL"].includes(v.trim().toUpperCase()));
 
-  if (req && req.toUpperCase() !== "NONE") {
-    const formattedReq = req.charAt(0).toUpperCase() + req.slice(1).toLowerCase();
-    if (user && user.toUpperCase() !== "NONE") {
-      const formattedUser = user.charAt(0).toUpperCase() + user.slice(1).toLowerCase();
-      return `Advance competency from demonstrated ${formattedUser} knowledge to the target ${formattedReq} level through hands-on project work.`;
+  if (isRealLevel(req)) {
+    const formattedReq = req!.charAt(0).toUpperCase() + req!.slice(1).toLowerCase();
+    if (isRealLevel(user)) {
+      const formattedUser = user!.charAt(0).toUpperCase() + user!.slice(1).toLowerCase();
+      return `Bridge ${priority.name} from ${formattedUser} to ${formattedReq} by completing an applied project and adding verifiable proof.`;
     }
-    return `Develop practical competency and coursework evidence to satisfy the target ${formattedReq} requirement for this role.`;
+    return `Build hands-on project or assessment evidence in ${priority.name} targeting the ${formattedReq} benchmark for this role.`;
   }
 
   if (priority.explanation) {
-    const match = priority.explanation.match(/Required:\s*([A-Za-z]+)(?:,\s*Demonstrated:\s*([A-Za-z]+))?/i);
-    if (match) {
-      const parsedReq = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
-      const parsedUser = match[2] ? match[2].charAt(0).toUpperCase() + match[2].slice(1).toLowerCase() : "";
-      if (parsedUser && parsedUser.toLowerCase() !== "none") {
-        return `Advance competency from demonstrated ${parsedUser} knowledge to the target ${parsedReq} level through hands-on project work.`;
-      }
-      return `Develop practical competency and coursework evidence to satisfy the target ${parsedReq} requirement for this role.`;
-    }
-
     const clean = priority.explanation
+      .replace(/Ranked\s*#\d+\s*learning\s*priority\s*\([^)]*\)\.?/gi, "")
       .replace(/Ranked\s*#\d+\s*learning\s*priority\s*(with\s*score\s*[\d.]+)?\.?/gi, "")
+      .replace(/\s*\(Required:\s*UNSPECIFIED[^)]*\)/gi, "")
       .replace(/Driven\s*by\s*a\s*capability\s*gap\s*of\s*[\d.]+/gi, "")
-      .replace(/and\s*an\s*industry\s*demand\s*weight\s*of\s*[\d.]+/gi, "")
-      .replace(/\s*\([^)]*\)\s*/g, " ")
+      .replace(/\s*and\s*an\s*industry\s*demand\s*weight\s*of\s*[\d.]+\.?/gi, "")
+      .replace(/\bUNSPECIFIED\b/gi, "not specified")
       .trim();
 
-    if (clean.length > 10 && clean.length < 150) {
+    if (clean.length > 15 && clean.length < 210) {
       return clean.charAt(0).toUpperCase() + clean.slice(1);
     }
   }
 
-  return `Focus independent learning, course projects, and practical exercises on ${priority.name} to close this skill gap.`;
+  return `Record applied project work, coursework, or practical exercises demonstrating ${priority.name} to close this readiness gap.`;
 }
 
 // Generates self-contained HTML for a concise, one-page A4 Career Readiness Report.
@@ -312,22 +307,17 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
       padding: 14px 0 20px;
     }
 
-    /* Single-page A4 dimensions without artificial clipping */
+    /* Flowing A4 document sheet without rigid fixed height or page-break lock */
     .report-page {
       width: 210mm;
-      min-height: 268mm;
       background: #ffffff;
       padding: 9mm 11mm;
       border: 1px solid #cbd5e1;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
+      gap: 6px;
       box-sizing: border-box;
-      page-break-after: avoid;
-      break-after: avoid;
-      page-break-inside: avoid;
-      break-inside: avoid;
     }
 
     /* Report header and branding */
@@ -1225,11 +1215,12 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
 }
 
 // Fetches live analysis report details and triggers the print-friendly 1-page report download.
-export async function downloadCareerReadinessReport(
+// Builds HTML preview string from saved analysis details without invoking Gemini.
+export async function buildCareerReadinessReportHtml(
   analysisId: string,
   roleNameHint?: string,
   studentName?: string,
-): Promise<void> {
+): Promise<string> {
   // Concurrently fetch analysis detail and explanation report via authenticated student proxy
   const [detailResult, reportResult] = await Promise.allSettled([
     readinessApi.getStudentAnalysisById(analysisId),
@@ -1522,14 +1513,14 @@ export async function downloadCareerReadinessReport(
   const generatedDate = formatAnalysisDate(report?.generatedAt || detail?.completed_at || detail?.started_at);
   const assessableRequirements = Math.max(0, totalRequirements - unassessedCount);
 
-  // Best-effort contextual explanations from the RAG endpoint; never blocks PDF download on failure
+  // Only load already-saved RAG insights; never trigger Gemini automatically on report view/download
   let ragInsights: ReportGenerationData["ragInsights"];
   if (!detail || detail.status === "COMPLETED") {
     const overallType = detail?.profile_type === "VACANCY" ? "VACANCY" : "OVERALL";
     const [ovrRes, eduRes, expRes] = await Promise.allSettled([
-      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: overallType }),
-      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EDUCATION" }),
-      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EXPERIENCE" }),
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: overallType, saved_only: true }),
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EDUCATION", saved_only: true }),
+      readinessApi.getStudentRagExplanation(analysisId, { explanation_type: "EXPERIENCE", saved_only: true }),
     ]);
     const validRag = (res: PromiseSettledResult<RagExplanationResponse>): RagExplanationResponse | null =>
       res.status === "fulfilled" &&
@@ -1578,20 +1569,143 @@ export async function downloadCareerReadinessReport(
     extendedRequirements,
   };
 
-  const html = generateCareerReadinessReportHtml(reportData);
+  return generateCareerReadinessReportHtml(reportData);
+}
 
-  // Open printable document in a new tab/window for PDF save or print
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+export type ReportPdfDisposition = "inline" | "attachment";
+
+export function buildPdfFallbackFilename(analysisId: string, roleNameHint?: string): string {
+  const sanitizedRole = (roleNameHint || "Target_Role")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "_");
+  return `Skillaro_Career_Readiness_Report_${sanitizedRole || "Target_Role"}_${analysisId.slice(0, 8)}.pdf`;
+}
+
+export function getStudentReportPdfUrl(
+  analysisId: string,
+  disposition: ReportPdfDisposition,
+  studentName?: string,
+): string {
+  const query = new URLSearchParams({ disposition });
+  if (studentName && studentName.trim()) {
+    query.set("student_name", studentName.trim());
+  }
+  return `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/report/pdf?${query.toString()}`;
+}
+
+function extractFilenameFromHeader(headerValue: string | null, fallbackName: string): string {
+  if (!headerValue) return fallbackName;
+  const match = headerValue.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+  if (!match || !match[1]) return fallbackName;
+  return match[1].trim();
+}
+
+export async function fetchCareerReadinessPdfBlob(
+  analysisId: string,
+  disposition: ReportPdfDisposition,
+  roleNameHint?: string,
+  studentName?: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const url = getStudentReportPdfUrl(analysisId, disposition, studentName);
+  const res = await fetch(url, {
+    method: "GET",
+    credentials: "same-origin",
+  });
+
+  if (!res.ok) {
+    let message = `Unable to generate PDF report (HTTP ${res.status}).`;
+    try {
+      const payload = await res.json();
+      if (typeof payload?.detail === "string" && payload.detail.trim()) {
+        message = payload.detail;
+      } else if (typeof payload?.detail?.message === "string" && payload.detail.message.trim()) {
+        message = payload.detail.message;
+      } else if (typeof payload?.message === "string" && payload.message.trim()) {
+        message = payload.message;
+      }
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new Error(message);
+  }
+
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (contentType && !contentType.includes("application/pdf")) {
+    throw new Error("Expected a PDF document from the report service, but received another format.");
+  }
+
+  const rawBlob = await res.blob();
+  const pdfBlob =
+    rawBlob.type === "application/pdf"
+      ? rawBlob
+      : new Blob([rawBlob], { type: "application/pdf" });
+  const fallbackName = buildPdfFallbackFilename(analysisId, roleNameHint);
+  const filename = extractFilenameFromHeader(res.headers.get("content-disposition"), fallbackName);
+
+  return { blob: pdfBlob, filename };
+}
+
+/** Opens the genuine Career Readiness PDF inline in a new browser tab. */
+export async function viewCareerReadinessReport(
+  analysisId: string,
+  roleNameHint?: string,
+  studentName?: string,
+): Promise<void> {
+  const previewTab = typeof window !== "undefined" ? window.open("", "_blank") : null;
+  try {
+    const { blob } = await fetchCareerReadinessPdfBlob(
+      analysisId,
+      "inline",
+      roleNameHint,
+      studentName,
+    );
+    const blobUrl = URL.createObjectURL(blob);
+    if (previewTab && "location" in previewTab && previewTab.location) {
+      previewTab.location.href = blobUrl;
+      previewTab.focus?.();
+    } else if (typeof window !== "undefined") {
+      window.open(blobUrl, "_blank");
+    }
+    if (typeof setTimeout === "function") {
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    }
+  } catch (err) {
+    if (previewTab && typeof previewTab.close === "function") {
+      previewTab.close();
+    }
+    throw err;
+  }
+}
+
+/** Downloads the genuine Career Readiness PDF file directly. */
+export async function downloadCareerReadinessReport(
+  analysisId: string,
+  roleNameHint?: string,
+  studentName?: string,
+): Promise<void> {
+  const { blob, filename } = await fetchCareerReadinessPdfBlob(
+    analysisId,
+    "attachment",
+    roleNameHint,
+    studentName,
+  );
   const blobUrl = URL.createObjectURL(blob);
 
-  const printWindow = window.open(blobUrl, "_blank");
-  if (!printWindow) {
-    const sanitizedRole = roleName.replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
+  if (typeof document !== "undefined" && document.body) {
     const link = document.createElement("a");
     link.href = blobUrl;
-    link.download = `Skillaro_Career_Readiness_Report_${sanitizedRole}_${analysisId.slice(0, 8)}.html`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    if (typeof setTimeout === "function") {
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+    }
+    return;
+  }
+
+  if (typeof window !== "undefined") {
+    window.open(blobUrl, "_blank");
   }
 }

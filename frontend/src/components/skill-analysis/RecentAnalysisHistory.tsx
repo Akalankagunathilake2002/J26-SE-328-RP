@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  ExternalLink,
   Loader2,
   RefreshCw,
   Search,
@@ -31,7 +32,10 @@ import {
   readinessApi,
   type AnalysisHistoryItem,
 } from "@/lib/readinessApi";
-import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
+import {
+  downloadCareerReadinessReport,
+  viewCareerReadinessReport,
+} from "@/lib/reportGenerator";
 
 const PAGE_SIZE = 10;
 
@@ -156,6 +160,21 @@ export function RecentAnalysisHistory({
     }
   };
 
+  const handleViewReport = async (analysisId: string, roleName?: string) => {
+    if (downloadingId) return;
+    setDownloadingId(analysisId);
+    setDownloadError(null);
+    try {
+      await viewCareerReadinessReport(analysisId, roleName, studentName);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "Failed to open PDF report. Please try again.",
+      );
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const handleDownloadReport = async (analysisId: string, roleName?: string) => {
     if (downloadingId) return;
     setDownloadingId(analysisId);
@@ -164,7 +183,7 @@ export function RecentAnalysisHistory({
       await downloadCareerReadinessReport(analysisId, roleName, studentName);
     } catch (err) {
       setDownloadError(
-        err instanceof Error ? err.message : "Failed to generate report. Please try again.",
+        err instanceof Error ? err.message : "Failed to download PDF report. Please try again.",
       );
     } finally {
       setDownloadingId(null);
@@ -429,12 +448,26 @@ export function RecentAnalysisHistory({
                           <button
                             type="button"
                             disabled={!isCompleted || isRowDownloading}
+                            onClick={() => handleViewReport(analysisId, roleName)}
+                            className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
+                            title={
+                              isCompleted
+                                ? "View Career Readiness PDF report in new tab"
+                                : "PDF report is only available for completed analyses"
+                            }
+                          >
+                            <ExternalLink className="size-3" aria-hidden="true" />
+                            <span>View Report</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isCompleted || isRowDownloading}
                             onClick={() => handleDownloadReport(analysisId, roleName)}
                             className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
                             title={
                               isCompleted
-                                ? "Download saved Career Readiness Report"
-                                : "Report download is only available for completed analyses"
+                                ? "Download Career Readiness PDF report"
+                                : "PDF report is only available for completed analyses"
                             }
                           >
                             {isRowDownloading ? (
@@ -445,7 +478,7 @@ export function RecentAnalysisHistory({
                             ) : (
                               <>
                                 <Download className="size-3" aria-hidden="true" />
-                                <span>Report</span>
+                                <span>Download PDF</span>
                               </>
                             )}
                           </button>

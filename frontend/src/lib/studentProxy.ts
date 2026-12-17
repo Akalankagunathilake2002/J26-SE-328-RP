@@ -47,6 +47,8 @@ export async function forwardStudentC02Request(
     const outHeaders = new Headers({ "Cache-Control": "private, no-store" });
     const ct = upstream.headers.get("content-type");
     if (ct) outHeaders.set("Content-Type", ct);
+    const cd = upstream.headers.get("content-disposition");
+    if (cd) outHeaders.set("Content-Disposition", cd);
     const payload = await upstream.arrayBuffer();
     return new Response(payload, { status: upstream.status, headers: outHeaders });
   } catch {
@@ -96,6 +98,8 @@ export async function forwardStudentReadinessRequest(
     const outHeaders = new Headers({ "Cache-Control": "private, no-store" });
     const ct = upstream.headers.get("content-type");
     if (ct) outHeaders.set("Content-Type", ct);
+    const cd = upstream.headers.get("content-disposition");
+    if (cd) outHeaders.set("Content-Disposition", cd);
     const payload = await upstream.arrayBuffer();
     return new Response(payload, { status: upstream.status, headers: outHeaders });
   } catch {

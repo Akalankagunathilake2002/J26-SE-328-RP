@@ -663,7 +663,8 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
   assert.match(cleanFullHtml, /Your qualification in Computer Science meets the education requirement/);
   assert.match(cleanFullHtml, /Experience Assessment/);
   assert.match(cleanFullHtml, /1 year and 2 months of relevant experience meeting the 1 year requested/);
-  assert.match(cleanFullHtml, /Download Report/);
+  assert.match(cleanFullHtml, /View Report/);
+  assert.match(cleanFullHtml, /Download PDF/);
 
   const emptyHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(CareerReadinessResultContent, {

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
   Info,
   Loader2,
   MinusCircle,
@@ -42,7 +43,10 @@ import {
   summarizeEducationForModal,
   summarizeExperienceForModal,
 } from "@/lib/assessmentPresentation";
-import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
+import {
+  downloadCareerReadinessReport,
+  viewCareerReadinessReport,
+} from "@/lib/reportGenerator";
 import {
   ReadinessApiError,
   readinessApi,
@@ -154,6 +158,7 @@ export function CareerReadinessResultContent({
   const [showAllMissing, setShowAllMissing] = useState(false);
   const [showAllPriorities, setShowAllPriorities] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isViewingReport, setIsViewingReport] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const [ragExplanation, setRagExplanation] = useState<RagExplanationResponse | null>(null);
@@ -279,15 +284,30 @@ export function CareerReadinessResultContent({
     return Boolean(hasPartialEvidence || (coreScope.coreMissingCount === 0 && score < 100));
   }, [data, coreScope]);
 
+  const handleViewReport = async () => {
+    if (isViewingReport || isDownloading || !data?.analysisId) return;
+    setIsViewingReport(true);
+    setDownloadError(null);
+    try {
+      await viewCareerReadinessReport(data.analysisId, data.roleName, studentName);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "Failed to open PDF report. Please try again.",
+      );
+    } finally {
+      setIsViewingReport(false);
+    }
+  };
+
   const handleDownload = async () => {
-    if (isDownloading || !data?.analysisId) return;
+    if (isDownloading || isViewingReport || !data?.analysisId) return;
     setIsDownloading(true);
     setDownloadError(null);
     try {
       await downloadCareerReadinessReport(data.analysisId, data.roleName, studentName);
     } catch (err) {
       setDownloadError(
-        err instanceof Error ? err.message : "Failed to generate report. Please try again.",
+        err instanceof Error ? err.message : "Failed to generate PDF report. Please try again.",
       );
     } finally {
       setIsDownloading(false);
@@ -545,7 +565,11 @@ export function CareerReadinessResultContent({
                     }
                     className="cursor-pointer rounded-full border border-[#d8c7ff] bg-[#efe8ff] px-3 py-1 text-[11px] font-semibold text-[#4a2fd0] hover:bg-[#e5d9ff] disabled:opacity-50"
                   >
-                    {ragExplanation ? "Regenerate" : "Generate Explanation"}
+                    {ragExplanation
+                      ? ragExplanation.is_fallback
+                        ? "Retry AI explanation"
+                        : "Regenerate AI explanation"
+                      : "Generate detailed AI explanation"}
                   </button>
                 </div>
               </div>
@@ -553,36 +577,41 @@ export function CareerReadinessResultContent({
               {ragLoading && (
                 <div className="flex items-center gap-2 text-xs font-medium text-[#5f5f5f]">
                   <Loader2 className="size-3.5 animate-spin text-[#5b3df5]" aria-hidden="true" />
-                  <span>Loading snapshot evidence explanation...</span>
+                  <span>Generating grounded explanation from saved snapshot...</span>
                 </div>
               )}
 
               {ragError && !ragLoading && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e4dfd5] bg-[#faf8f4] px-3.5 py-2.5 text-xs">
                   <div className="flex items-start gap-2 text-[#46433c]">
-                    <AlertCircle
-                      className={`mt-0.5 size-4 shrink-0 ${
-                        ragError.canGenerate ? "text-[#5b3df5]" : "text-[#c62828]"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>{ragError.message}</span>
+                    {ragError.canGenerate ? (
+                      <Sparkles className="mt-0.5 size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 size-4 shrink-0 text-[#c62828]" aria-hidden="true" />
+                    )}
+                    <span>
+                      {ragError.canGenerate
+                        ? "Deterministic assessment results are ready below. Generate an optional AI explanation grounded in this snapshot whenever needed."
+                        : ragError.message}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={ragLoading}
-                    onClick={() =>
-                      handleLoadRagExplanation(
-                        ragContextType,
-                        ragError.canGenerate,
-                        ragTargetId,
-                        ragTargetLabel || undefined,
-                      )
-                    }
-                    className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee]"
-                  >
-                    {ragError.canGenerate ? "Generate" : "Retry"}
-                  </button>
+                  {!ragError.canGenerate && (
+                    <button
+                      type="button"
+                      disabled={ragLoading}
+                      onClick={() =>
+                        handleLoadRagExplanation(
+                          ragContextType,
+                          false,
+                          ragTargetId,
+                          ragTargetLabel || undefined,
+                        )
+                      }
+                      className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee]"
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -957,31 +986,57 @@ export function CareerReadinessResultContent({
           )}
         </div>
 
-        {/* 9. Download Report Action */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#e4dfd5] bg-[#faf8f4] px-5 py-3.5 sm:px-6">
-          <button
-            type="button"
-            disabled={isDownloading || data.status !== "COMPLETED"}
-            onClick={handleDownload}
-            className={STUDENT_PRIMARY_BUTTON}
-            title={
-              data.status === "COMPLETED"
-                ? "Download complete Career Readiness Report including extended skills and education/experience details"
-                : "Report download is only available for completed analyses"
-            }
-          >
-            {isDownloading ? (
-              <>
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                <span>Generating Report...</span>
-              </>
-            ) : (
-              <>
-                <Download className="size-4" aria-hidden="true" />
-                <span>Download Report</span>
-              </>
-            )}
-          </button>
+        {/* 9. View & Download PDF Report Actions */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#e4dfd5] bg-[#faf8f4] px-5 py-3.5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={isViewingReport || isDownloading || data.status !== "COMPLETED"}
+              onClick={handleViewReport}
+              className={STUDENT_SECONDARY_BUTTON}
+              title={
+                data.status === "COMPLETED"
+                  ? "Open PDF report inline in a new browser tab"
+                  : "PDF report is only available for completed analyses"
+              }
+            >
+              {isViewingReport ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <span>Opening PDF...</span>
+                </>
+              ) : (
+                <>
+                  <ExternalLink className="size-4" aria-hidden="true" />
+                  <span>View Report</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloading || isViewingReport || data.status !== "COMPLETED"}
+              onClick={handleDownload}
+              className={STUDENT_PRIMARY_BUTTON}
+              title={
+                data.status === "COMPLETED"
+                  ? "Download complete Career Readiness PDF report"
+                  : "PDF report is only available for completed analyses"
+              }
+            >
+              {isDownloading ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <span>Downloading PDF...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="size-4" aria-hidden="true" />
+                  <span>Download PDF</span>
+                </>
+              )}
+            </button>
+          </div>
 
           <button type="button" onClick={onClose} className={STUDENT_SECONDARY_BUTTON}>
             Close

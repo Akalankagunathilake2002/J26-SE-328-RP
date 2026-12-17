@@ -144,41 +144,38 @@ export function ProgressAndMatches({
           </div>
         ) : (
           <div className="flex flex-1 flex-col justify-end">
-            <div
-              className="grid h-36 items-end gap-2.5 px-1 pt-3"
-              style={{
-                gridTemplateColumns: `repeat(${Math.max(progressSeries.points.length, 1)}, minmax(0, 1fr))`,
-              }}
-            >
-              {progressSeries.points.map((pt) => {
-                const pct = Math.max(8, Math.min(100, Math.round(pt.score)));
-                return (
-                  <button
-                    key={pt.key}
-                    type="button"
-                    disabled={!pt.analysisId}
-                    onClick={() => pt.analysisId && onViewDetails?.(pt.analysisId)}
-                    title={`${pt.fullDateLabel}: ${pt.score}%`}
-                    className={`group flex h-full flex-col items-center justify-end gap-1.5 ${
-                      pt.analysisId ? "cursor-pointer" : "cursor-default"
-                    }`}
-                  >
-                    <span className="text-[11px] font-semibold text-[#141413]">
-                      {pt.score}%
-                    </span>
-                    <div
-                      className="w-full max-w-[52px] rounded-t-xl bg-[#17161d] transition-colors group-hover:bg-[#5b3df5]"
-                      style={{ height: `${pct}%` }}
-                    />
-                    <span className="max-w-full truncate text-[10px] font-medium text-[#5f5f5f]">
-                      {pt.label}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="overflow-x-auto pb-1">
+              <div className="flex h-36 w-max min-w-0 items-end justify-start gap-3 px-1 pt-3">
+                {progressSeries.points.map((pt) => {
+                  const pct = Math.max(8, Math.min(100, Math.round(pt.score)));
+                  return (
+                    <button
+                      key={pt.key}
+                      type="button"
+                      disabled={!pt.analysisId}
+                      onClick={() => pt.analysisId && onViewDetails?.(pt.analysisId)}
+                      title={`${pt.fullDateLabel}: ${pt.score}%`}
+                      className={`group flex h-full w-14 shrink-0 flex-col items-center justify-end gap-1.5 ${
+                        pt.analysisId ? "cursor-pointer" : "cursor-default"
+                      }`}
+                    >
+                      <span className="text-[11px] font-semibold text-[#141413]">
+                        {pt.score}%
+                      </span>
+                      <div
+                        className="w-9 rounded-t-xl bg-[#17161d] transition-colors group-hover:bg-[#5b3df5]"
+                        style={{ height: `${pct}%` }}
+                      />
+                      <span className="w-full truncate text-center text-[10px] font-medium text-[#5f5f5f]">
+                        {pt.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             {progressSeries.rawRunCount === 1 && (
-              <p className="mt-2.5 text-center text-[11px] text-[#5f5f5f]">
+              <p className="mt-2.5 text-left text-[11px] text-[#5f5f5f]">
                 1 completed run recorded for this role and level. Run another analysis later to compare progress over time.
               </p>
             )}

@@ -22,6 +22,10 @@ from app.models.profiles import (
     UserSkillProfile,
     UserSkillProfileSkill,
 )
+from app.services.explanation_service import (
+    build_priority_explanation,
+    build_skill_explanation,
+)
 from app.services.presentation import (
     format_completion_status,
     format_duration_months,
@@ -336,14 +340,31 @@ def retrieve_grounded_context(
                         "excerpt": sanitize_untrusted_text(ev.text_excerpt),
                     }
                 )
-        fallback_summary = f"{facts['skill_name']} is classified as {matched_sr.result_status} ({matched_sr.match_type})."
-        fallback_explanation = (
-            f"Target weight is {facts['demand_weight']:.2f}; student match type is {matched_sr.match_type} "
-            f"with status {matched_sr.result_status}."
+        total_assessable_w = sum(
+            float(sr_item.industry_weight or 0.0)
+            for sr_item in analysis.skill_results
+            if sr_item.result_status != "UNASSESSED"
         )
+        skill_expl_out = build_skill_explanation(
+            matched_sr,
+            total_assessable_w,
+            req_override=req,
+            stu_override=stu_sk,
+            profile_type=profile_type,
+            is_extended=str(matched_sr.industry_requirement_id) in extended_req_ids,
+        )
+        fallback_summary = (
+            f"{facts['skill_name']}: {skill_expl_out.resultStatus.replace('_', ' ').title()} "
+            f"(weight {facts['demand_weight']:.2f})."
+        )
+        fallback_explanation = f"{skill_expl_out.explanation} {skill_expl_out.contributionExplanation}"
         fallback_next_steps = (
-            [f"Build practical evidence for {facts['skill_name']} to close the {facts['gap']:.2f} gap."]
-            if matched_sr.result_status in ("MISSING", "PARTIALLY_COVERED") and facts["gap"]
+            [
+                f"Add project or assessment evidence for {facts['skill_name']} to close the {facts['gap']:.2f} capability gap."
+                if matched_sr.result_status in ("MISSING", "DEFICIENT")
+                else f"Strengthen direct verified work in {facts['skill_name']} to turn partial coverage into a full match."
+            ]
+            if matched_sr.result_status in ("MISSING", "PARTIALLY_COVERED", "DEFICIENT") and facts["gap"]
             else []
         )
 
@@ -378,12 +399,35 @@ def retrieve_grounded_context(
                 "gap": float(prio.gap),
             }
         )
-        fallback_summary = f"{prio.skill_name} is ranked priority #{prio.priority_rank}."
-        fallback_explanation = (
-            f"Ranked #{prio.priority_rank} with learning priority {float(prio.learning_priority):.4f} "
-            f"and capability gap {float(prio.gap):.4f}."
+        demand_map = {
+            (req_by_id[str(s.industry_requirement_id)].standard_name if str(s.industry_requirement_id) in req_by_id else prio.skill_name): float(s.industry_weight)
+            for s in analysis.skill_results
+        }
+        ctx_map: dict[str, dict[str, Any]] = {}
+        for s in analysis.skill_results:
+            r_obj = req_by_id.get(str(s.industry_requirement_id))
+            st_obj = stu_skill_by_id.get(str(s.user_skill_profile_skill_id)) if s.user_skill_profile_skill_id else None
+            if r_obj and r_obj.standard_name == prio.skill_name:
+                ctx_map[prio.skill_name] = {
+                    "user_prof": st_obj.proficiency_level if st_obj else None,
+                    "match_type": s.match_type,
+                    "result_status": s.result_status,
+                    "matched_skill_name": st_obj.standard_name if st_obj else None,
+                    "importance": r_obj.importance,
+                    "proficiency_source": st_obj.proficiency_source if st_obj else None,
+                    "evidence_confidence": float(s.evidence_confidence) if s.evidence_confidence is not None else None,
+                }
+        prio_out = build_priority_explanation(
+            prio,
+            demand_map,
+            skill_context_map=ctx_map,
+            profile_type=profile_type,
         )
-        fallback_next_steps = [f"Practice applying {prio.skill_name} in projects aligned to {facts['role_name']}."]
+        fallback_summary = f"{prio.skill_name} is ranked priority #{prio.priority_rank} for {facts['role_name']}."
+        fallback_explanation = prio_out.explanation
+        fallback_next_steps = [
+            f"Build observable, evidence-backed practice in {prio.skill_name} aligned to {facts['role_name']}."
+        ]
 
     elif norm_type == "EDUCATION":
         if not analysis.education_results:
