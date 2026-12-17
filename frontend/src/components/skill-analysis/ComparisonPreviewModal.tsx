@@ -207,7 +207,7 @@ export function ComparisonPreviewModal({
               className="mt-1.5 font-display text-lg font-semibold text-[#141413] sm:text-xl"
             >
               Comparison Preview: {summary.targetTitle}
-              {summary.careerLevelLabel ? ` — ${summary.careerLevelLabel}` : ""}
+              {summary.careerLevelLabel ? ` · ${summary.careerLevelLabel}` : ""}
             </h2>
             {summary.domainLabel && (
               <p className="mt-0.5 text-xs font-medium text-[#5f5f5f]">
@@ -301,7 +301,7 @@ export function ComparisonPreviewModal({
                           : ed.field_of_study || "Academic qualification";
                       return (
                         <li key={i}>
-                          • {titlePart} — {statusLabel}
+                          • {titlePart} · {statusLabel}
                         </li>
                       );
                     })}
@@ -419,7 +419,7 @@ export function ComparisonPreviewModal({
                 className="flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-[#141413]"
               >
                 <span>
-                  Additional Industry Skills ({summary.extendedRequirements.length} extended — not
+                  Additional Industry Skills ({summary.extendedRequirements.length} extended, not
                   scored)
                 </span>
                 {showExtended ? (

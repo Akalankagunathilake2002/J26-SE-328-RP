@@ -769,8 +769,22 @@ async def _handle_rag_explanation(
             regenerate=regenerate,
             saved_only=saved_only,
         )
+        logger.info(
+            "rag_explanation_served analysis_id=%s explanation_type=%s is_fallback=%s saved_only=%s regenerate=%s",
+            analysis_id,
+            explanation_type,
+            rag_resp.is_fallback,
+            saved_only,
+            regenerate,
+        )
         return rag_resp
     except RagExplanationNotFoundError as exp_not_found:
+        logger.info(
+            "rag_explanation_not_found analysis_id=%s explanation_type=%s saved_only=%s",
+            analysis_id,
+            explanation_type,
+            saved_only,
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error_code": "EXPLANATION_NOT_FOUND", "message": str(exp_not_found)},

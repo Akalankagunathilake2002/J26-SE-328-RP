@@ -538,11 +538,11 @@ export function StartAnalysisPanel({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2.15fr)_minmax(280px,1fr)] lg:items-start">
-      {/* Primary Card: Career Role Benchmark Analysis */}
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(280px,0.35fr)_minmax(0,0.65fr)] lg:items-stretch">
+      {/* Primary Card: Career Role Benchmark Analysis (right on desktop, top on mobile) */}
       <section
         aria-labelledby="role-analysis-heading"
-        className="flex flex-col justify-between rounded-[24px] border border-[#e6e2da] bg-white p-5 shadow-[0_24px_52px_-32px_rgba(40,30,10,0.45)] sm:p-7"
+        className="order-1 flex h-full flex-col justify-between rounded-[24px] border border-[#e6e2da] bg-white p-5 shadow-[0_24px_52px_-32px_rgba(40,30,10,0.45)] sm:p-7 lg:order-2"
       >
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -559,7 +559,7 @@ export function StartAnalysisPanel({
             Start Career Role Analysis
           </h2>
           <p className="mt-1.5 max-w-[600px] text-[14.5px] leading-relaxed text-[#5c5a55]">
-            Choose a domain, career role, and level to compare your profile against the role&apos;s core industry requirements—highlighting strengths, skill gaps, qualification and experience alignment, and learning priorities.
+            Choose a domain, career role, and level to compare your profile against the role&apos;s core industry requirements, highlighting strengths, skill gaps, qualification and experience alignment, and learning priorities.
           </p>
 
           {/* Submission feedback banner with safe Retry */}
@@ -615,31 +615,33 @@ export function StartAnalysisPanel({
               </button>
             </div>
           ) : (
-            <div className="mt-5 rounded-2xl border border-[#e6e2da] bg-[#f8f6f2] p-3.5 sm:p-4">
-              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
-                <div className="md:col-span-4">
-                  <label
-                    id="role-domain-label"
-                    htmlFor="role-domain-select"
-                    className="mb-1.5 block text-xs font-bold tracking-[0.02em] text-[#3b3845]"
-                  >
-                    Domain
-                  </label>
-                  <StudentSelect
-                    id="role-domain-select"
-                    labelId="role-domain-label"
-                    value={selectedDomainId}
-                    placeholder="Select domain..."
-                    onChange={handleDomainChange}
-                    icon={<Monitor className="size-4 text-[#5b3df5]" aria-hidden="true" />}
-                    options={availableDomains.map((d) => ({
-                      value: d.domainId,
-                      label: d.domainName,
-                    }))}
-                  />
-                </div>
+            <div className="mt-5 space-y-3.5 rounded-2xl border border-[#e6e2da] bg-[#f8f6f2] p-3.5 sm:p-4">
+              {/* Row 1: Domain selector across full width */}
+              <div className="min-w-0 w-full">
+                <label
+                  id="role-domain-label"
+                  htmlFor="role-domain-select"
+                  className="mb-1.5 block text-xs font-bold tracking-[0.02em] text-[#3b3845]"
+                >
+                  Domain
+                </label>
+                <StudentSelect
+                  id="role-domain-select"
+                  labelId="role-domain-label"
+                  value={selectedDomainId}
+                  placeholder="Select domain..."
+                  onChange={handleDomainChange}
+                  icon={<Monitor className="size-4 text-[#5b3df5]" aria-hidden="true" />}
+                  options={availableDomains.map((d) => ({
+                    value: d.domainId,
+                    label: d.domainName,
+                  }))}
+                />
+              </div>
 
-                <div className="md:col-span-5">
+              {/* Row 2: Career Role (~60%) + Career Level (~40%) */}
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                <div className="min-w-0">
                   <label
                     id="role-canonical-label"
                     htmlFor="role-canonical-select"
@@ -659,7 +661,7 @@ export function StartAnalysisPanel({
                         ? "Select domain first..."
                         : availableRoles.length === 0
                           ? "No roles available"
-                          : "Select role..."
+                          : "Select career role..."
                     }
                     onChange={handleRoleChange}
                     icon={
@@ -677,7 +679,7 @@ export function StartAnalysisPanel({
                   />
                 </div>
 
-                <div className="md:col-span-3">
+                <div className="min-w-0">
                   <label
                     id="role-career-level-label"
                     htmlFor="role-career-level-select"
@@ -794,10 +796,10 @@ export function StartAnalysisPanel({
         </div>
       </section>
 
-      {/* Secondary High-Contrast Card: Vacancy-Specific Analysis CTA */}
+      {/* Secondary High-Contrast Card: Vacancy-Specific Analysis CTA (left on desktop, second on mobile) */}
       <aside
         aria-labelledby="vacancy-cta-heading"
-        className="flex flex-col justify-between rounded-[24px] border border-[#2b2936] bg-[#17161d] p-5 text-white shadow-[0_24px_52px_-28px_rgba(13,11,26,0.65)] sm:p-6"
+        className="order-2 flex h-full flex-col justify-between rounded-[24px] border border-[#2b2936] bg-[#17161d] p-5 text-white shadow-[0_24px_52px_-28px_rgba(13,11,26,0.65)] sm:p-6 lg:order-1"
       >
         <div>
           <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.07] px-3 py-1 text-[11.5px] font-bold text-[#d0ffa4]">
@@ -842,7 +844,7 @@ export function StartAnalysisPanel({
         isOpen={isQuestionnaireOpen}
         targetLabel={
           resolvedProfile
-            ? `${resolvedProfile.role_name} — ${formatCareerLevel(resolvedProfile.career_level)}`
+            ? `${resolvedProfile.role_name} · ${formatCareerLevel(resolvedProfile.career_level)}`
             : "Selected Role"
         }
         targetType="ROLE"

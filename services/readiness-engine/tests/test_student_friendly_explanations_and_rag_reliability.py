@@ -364,3 +364,135 @@ def test_gemini_provider_classification_markdown_fences_and_safe_logging(monkeyp
         )
         assert fb_persist.is_fallback is True
         assert any("PERSISTENCE_FAILED" in rec.message for rec in caplog.records)
+
+
+def test_overall_rag_succeeds_with_unverified_natural_provenance_schema_and_regeneration(monkeypatch, caplog):
+    from app.services.rag_validator import RagValidationError, validate_grounded_llm_output
+
+    caplog.set_level(logging.INFO)
+    SessionMaker = make_sqlite_session_factory()
+    with SessionMaker() as sync_session:
+        _uid, aid, async_session, _app, client = _seed_completed_role_analysis(sync_session, monkeypatch)
+        snapshot = run_coro(load_analysis_snapshot_for_rag(async_session, aid))
+        ctx = retrieve_grounded_context(snapshot, explanation_type="OVERALL")
+
+        # Internal role_id must not be placed in authoritative_facts where an LLM may mistake it for a citable ID
+        assert "role_id" not in ctx.authoritative_facts
+        valid_src = ctx.evidence_items[0]["source_id"]
+
+        # Natural negated provenance wording ("Self-reported (unverified)") must pass without triggering false-positive VERIFIED rejection
+        valid_overall = validate_grounded_llm_output(
+            {
+                "summary": "You demonstrate Python experience and need recorded proof for Docker.",
+                "explanation": "Overall summary grounded cleanly in your saved snapshot.",
+                "supporting_evidence": [
+                    {
+                        "source_id": valid_src,
+                        "source_type": "analysis_skill_result",
+                        "provenance": "Self-reported (not independently verified)",
+                        "fact": "Python is recorded in your profile.",
+                    }
+                ],
+                "evidence_limitations": [],
+                "practical_next_steps": ["Add hands-on Docker coursework."],
+                "source_references": [valid_src],
+                "facts_vs_recommendations_separated": True,
+            },
+            ctx,
+            model_version="gemini-3.5-flash-lite",
+            prompt_version="rag-explain-v1.1",
+        )
+        assert valid_overall.is_fallback is False
+
+        # Affirmative verification claims on a SELF_REPORTED source must still fail strictly
+        with pytest.raises(RagValidationError, match="reclassify self-reported"):
+            validate_grounded_llm_output(
+                {
+                    "summary": "Claimed verified.",
+                    "explanation": "Reclassified incorrectly.",
+                    "supporting_evidence": [
+                        {
+                            "source_id": valid_src,
+                            "source_type": "analysis_skill_result",
+                            "provenance": "Independently verified project",
+                            "fact": "Python is recorded.",
+                        }
+                    ],
+                    "facts_vs_recommendations_separated": True,
+                },
+                ctx,
+                model_version="gemini-3.5-flash-lite",
+                prompt_version="rag-explain-v1.1",
+            )
+
+        # GeminiRestProvider sends bounded maxOutputTokens and responseSchema to prevent OVERALL JSON drift
+        captured_bodies = []
+
+        class _SchemaCaptureClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                captured_bodies.append(kwargs.get("json"))
+                payload_out = {
+                    "summary": f"Overall AI summary #{len(captured_bodies)}.",
+                    "explanation": "Demonstrated Python strength; add Docker practice next.",
+                    "supporting_evidence": [
+                        {
+                            "source_id": valid_src,
+                            "source_type": "analysis_skill_result",
+                            "provenance": "Based on your self-reported experience (unverified)",
+                            "fact": "Python is recorded in your profile.",
+                        }
+                    ],
+                    "evidence_limitations": [],
+                    "practical_next_steps": ["Build a containerized sample app using Docker."],
+                    "source_references": [valid_src],
+                    "facts_vs_recommendations_separated": True,
+                }
+                return httpx.Response(
+                    200,
+                    json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": __import__("json").dumps(payload_out)}]}}]},
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: _SchemaCaptureClient())
+        import app.api.routers.analyses as analyses_router
+
+        monkeypatch.setattr(
+            analyses_router,
+            "rag_explanation_service",
+            RagExplanationService(settings=Settings(gemini_api_key="test-key-xyz", gemini_model="gemini-3.5-flash-lite")),
+        )
+
+        gen_1 = client.request(
+            "POST",
+            f"/analyses/{aid}/rag-explanation",
+            json={"explanation_type": "OVERALL", "regenerate": False},
+        )
+        assert gen_1.status_code == 200
+        assert gen_1.json()["is_fallback"] is False
+        assert "responseSchema" in captured_bodies[0]["generationConfig"]
+        assert captured_bodies[0]["generationConfig"]["maxOutputTokens"] == 2048
+
+        # Saved retrieval serves cached v1 without contacting Gemini again
+        saved_resp = client.request(
+            "GET",
+            f"/analyses/{aid}/rag-explanation?explanation_type=OVERALL&saved_only=true",
+        )
+        assert saved_resp.status_code == 200
+        assert saved_resp.json()["summary"] == "Overall AI summary #1."
+        assert len(captured_bodies) == 1
+
+        # Explicit regenerate=true creates a fresh v2 AI explanation
+        regen_resp = client.request(
+            "POST",
+            f"/analyses/{aid}/rag-explanation",
+            json={"explanation_type": "OVERALL", "regenerate": True},
+        )
+        assert regen_resp.status_code == 200
+        assert regen_resp.json()["summary"] == "Overall AI summary #2."
+        assert len(captured_bodies) == 2
+        assert any("rag_explanation_persisted" in rec.message for rec in caplog.records)
