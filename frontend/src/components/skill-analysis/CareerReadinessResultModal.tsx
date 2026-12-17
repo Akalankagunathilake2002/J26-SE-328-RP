@@ -380,7 +380,7 @@ export function CareerReadinessResultContent({
                 <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="font-medium text-[#141413]">
                   {data.roleName}{" "}
-                  {data.careerLevel ? `— ${formatCareerLevel(data.careerLevel)}` : ""}
+                  {data.careerLevel ? `· ${formatCareerLevel(data.careerLevel)}` : ""}
                 </span>
                 {data.analysisDate && <span>· {formatAnalysisDate(data.analysisDate)}</span>}
               </div>

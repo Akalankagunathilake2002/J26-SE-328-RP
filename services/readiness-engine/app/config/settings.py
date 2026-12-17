@@ -34,7 +34,7 @@ class Settings(BaseSettings):
         default="gemini-3.5-flash-lite",
         validation_alias=AliasChoices("GEMINI_MODEL"),
     )
-    gemini_timeout_seconds: float = 15.0
+    gemini_timeout_seconds: float = 25.0
 
     @field_validator("gemini_api_key", "gemini_model", mode="before")
     @classmethod

@@ -275,9 +275,12 @@ test("1. Removes numbered form labels and uses Home-aligned copy, dark Vacancy C
     assert.match(heroHtml, /aria-current="page"/);
     assert.match(heroHtml, /bg-\[#17161d\] text-white/);
 
-    // Asymmetric desktop grid (~68% Role / ~32% Vacancy) and responsive 12-col inner controls
-    assert.match(staticHtml, /grid-cols-1 gap-5 lg:grid-cols-\[minmax\(0,2\.15fr\)_minmax\(280px,1fr\)\] lg:items-start/);
-    assert.match(loadedText, /grid-cols-1 gap-3\.5 md:grid-cols-12/);
+    // Asymmetric desktop grid (~35% Vacancy LEFT / ~65% Role RIGHT, equal height) & 2-row controls (Row 1 Domain, Row 2 60/40 Role & Level)
+    assert.match(staticHtml, /grid-cols-1 gap-5 lg:grid-cols-\[minmax\(280px,0\.35fr\)_minmax\(0,0\.65fr\)\] lg:items-stretch/);
+    assert.match(staticHtml, /order-1[^>]*lg:order-2/);
+    assert.match(staticHtml, /order-2[^>]*lg:order-1/);
+    assert.doesNotMatch(staticHtml, /—/);
+    assert.match(loadedText, /sm:grid-cols-\[minmax\(0,3fr\)_minmax\(0,2fr\)\]/);
     assert.match(staticHtml, /rounded-full bg-\[#5b3df5\]/);
     assert.match(staticHtml, /Preview &amp; Analyze Readiness/);
   } finally {
@@ -525,6 +528,8 @@ test("3. StudentSelect supports keyboard navigation, Escape, outside-click dismi
     let trigger = collectElements(tree, (n) => n.type === "button")[0];
     assert.equal(trigger.props["aria-haspopup"], "listbox");
     assert.equal(trigger.props["aria-expanded"], false);
+    assert.equal(trigger.props.title, "Select role...");
+    assert.match(JSON.stringify(trigger), /truncate whitespace-nowrap/);
 
     // Open with ArrowDown -> highlights first option -> ArrowDown -> moves to longRoleName -> Enter selects
     trigger.props.onKeyDown({ key: "ArrowDown", preventDefault() {} });
@@ -544,6 +549,23 @@ test("3. StudentSelect supports keyboard navigation, Escape, outside-click dismi
     tree = harness.render();
     assert.equal(selected, "RL-2");
     assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], false);
+
+    // Controlled selected state exposes full label cleanly via title and single-line truncation
+    const selectedMarkup = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(StudentSelect, {
+        id: "role-canonical-select",
+        labelId: "role-canonical-label",
+        value: selected,
+        placeholder: "Select role...",
+        onChange: () => {},
+        options: [
+          { value: "RL-1", label: "Backend Engineer" },
+          { value: "RL-2", label: longRoleName },
+        ],
+      }),
+    );
+    assert.match(selectedMarkup, new RegExp(`title="${longRoleName}"`));
+    assert.match(selectedMarkup, /truncate whitespace-nowrap/);
 
     // Open again via Space, then Escape closes cleanly without changing selection
     collectElements(tree, (n) => n.type === "button")[0].props.onKeyDown({
@@ -621,6 +643,8 @@ test("4. Analysis History page unifies container width, editorial typography, cu
   assert.match(historyHtml, /font-editorial/);
   assert.match(historyHtml, /bg-\[#17161d\] text-\[#d0ffa4\]/);
   assert.match(historyHtml, /aria-haspopup="listbox"/);
+  assert.match(historyHtml, /md:py-2\.5/);
+  assert.match(historyHtml, /flex-nowrap items-center gap-2 whitespace-nowrap/);
   assert.match(historyHtml, />View</);
   assert.match(historyHtml, />Download PDF</);
   assert.doesNotMatch(historyHtml, /View Report/);

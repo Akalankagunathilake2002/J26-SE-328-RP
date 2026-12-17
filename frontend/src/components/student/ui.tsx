@@ -184,7 +184,7 @@ export function StudentSelect({
       : undefined;
 
   return (
-    <div ref={containerRef} className="relative w-full">
+    <div ref={containerRef} className="relative w-full min-w-0">
       <button
         ref={triggerRef}
         type="button"
@@ -196,9 +196,10 @@ export function StudentSelect({
         aria-labelledby={labelId}
         aria-label={!labelId ? ariaLabel : undefined}
         aria-activedescendant={activeDescendant}
+        title={selectedOption ? selectedOption.label : placeholder}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleKeyDown}
-        className={`flex w-full items-center justify-between gap-2.5 rounded-[14px] border text-left transition-all ${
+        className={`flex w-full min-w-0 items-center justify-between gap-2.5 rounded-[14px] border text-left transition-all ${
           compact ? "min-h-[40px] px-3.5 py-2 text-xs font-semibold" : "min-h-[46px] px-3.5 py-2.5 text-sm font-semibold"
         } ${
           isActuallyDisabled
@@ -208,11 +209,11 @@ export function StudentSelect({
               : "cursor-pointer border-[#ddd7cb] bg-white text-[#141413] hover:border-[#b9b1a2] hover:bg-[#fcfbf8] focus-visible:border-[#5b3df5] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/15"
         }`}
       >
-        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
           {icon && <span className="shrink-0">{icon}</span>}
           <span
-            className={`min-w-0 flex-1 break-words leading-snug ${
-              selectedOption ? "text-[#141413]" : "text-[#6b6979] font-medium"
+            className={`block min-w-0 flex-1 truncate whitespace-nowrap leading-normal ${
+              selectedOption ? "text-[#141413]" : "font-medium text-[#6b6979]"
             }`}
           >
             {selectedOption ? selectedOption.label : placeholder}

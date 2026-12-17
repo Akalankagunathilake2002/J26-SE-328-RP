@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,6 +54,17 @@ _ALLOWED_LLM_KEYS = frozenset(
 )
 
 
+_NEGATED_VERIFIED_RE = re.compile(
+    r"\b(?:UNVERIFIED|NON[-\s]?VERIFIED|(?:NOT|NEVER|NO|WITHOUT)\s+(?:BEEN\s+|INDEPENDENTLY\s+)?VERIFIED)\b"
+)
+
+
+def _claims_verified_provenance(provenance_text: str) -> bool:
+    """Detect affirmative claims that evidence was verified while allowing explicit negations."""
+    normalized = _NEGATED_VERIFIED_RE.sub(" ", (provenance_text or "").upper())
+    return bool(re.search(r"\bVERIFIED\b", normalized))
+
+
 def validate_grounded_llm_output(
     raw_payload: dict[str, Any],
     context: RetrievedRagContext,
@@ -99,7 +111,7 @@ def validate_grounded_llm_output(
                 f"Hallucinated source_id '{ev.source_id}' not present in retrieved analysis snapshot."
             )
         expected_prov = provenance_by_source.get(ev.source_id, "")
-        if expected_prov == "SELF_REPORTED" and "VERIFIED" in ev.provenance.upper():
+        if expected_prov == "SELF_REPORTED" and _claims_verified_provenance(ev.provenance):
             raise RagValidationError(
                 f"LLM output attempted to reclassify self-reported source '{ev.source_id}' as verified."
             )

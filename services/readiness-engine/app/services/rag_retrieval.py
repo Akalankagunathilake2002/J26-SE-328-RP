@@ -228,10 +228,8 @@ def retrieve_grounded_context(
 
     readiness_pct = float(analysis.readiness_percentage) if analysis.readiness_percentage is not None else None
     facts: dict[str, Any] = {
-        "analysis_id": str(analysis.analysis_id),
         "profile_type": profile_type,
         "role_name": ind_prof.primary_observed_title if ind_prof else "Target Role",
-        "role_id": ind_prof.role_id if ind_prof else None,
         "career_level": ind_prof.career_level if ind_prof else None,
         "readiness_percentage": readiness_pct,
     }
@@ -283,36 +281,38 @@ def retrieve_grounded_context(
                 "prof_source": stu_sk.proficiency_source if stu_sk else None,
             }
 
-            if len(evidence_items) < 12 and sr.result_status != "UNASSESSED":
+            if sr.result_status != "UNASSESSED":
+                # Allow citing every assessed core requirement across the 25-skill core cap
                 allowed_ids.add(str(sr.id))
                 allowed_ids.add(str(sr.industry_requirement_id))
                 if req and req.skill_id:
                     allowed_ids.add(req.skill_id)
                 if stu_sk:
                     allowed_ids.add(str(stu_sk.id))
-                raw_prov = (
-                    stu_sk.proficiency_source
-                    if stu_sk and stu_sk.proficiency_source
-                    else "DETERMINISTIC_SNAPSHOT"
-                )
-                evidence_items.append(
-                    {
-                        "source_id": str(sr.id),
-                        "source_type": "analysis_skill_result",
-                        "provenance": raw_prov,
-                        "provenance_description": format_student_provenance(
-                            raw_prov,
-                            result_status=sr.result_status,
-                            confidence=float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
-                        ),
-                        "skill_name": skill_name,
-                        "result_status": sr.result_status,
-                        "match_type": sr.match_type,
-                        "demand_weight": float(sr.industry_weight),
-                        "importance": req.importance if req else None,
-                        "evidence_confidence": float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
-                    }
-                )
+                if len(evidence_items) < 25:
+                    raw_prov = (
+                        stu_sk.proficiency_source
+                        if stu_sk and stu_sk.proficiency_source
+                        else "DETERMINISTIC_SNAPSHOT"
+                    )
+                    evidence_items.append(
+                        {
+                            "source_id": str(sr.id),
+                            "source_type": "analysis_skill_result",
+                            "provenance": raw_prov,
+                            "provenance_description": format_student_provenance(
+                                raw_prov,
+                                result_status=sr.result_status,
+                                confidence=float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
+                            ),
+                            "skill_name": skill_name,
+                            "result_status": sr.result_status,
+                            "match_type": sr.match_type,
+                            "demand_weight": float(sr.industry_weight),
+                            "importance": req.importance if req else None,
+                            "evidence_confidence": float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
+                        }
+                    )
 
         if not evidence_items:
             limitations.append("No assessable core skill records were found in this analysis.")
@@ -333,6 +333,79 @@ def retrieve_grounded_context(
             seen_prio_names.add(p_key)
             filtered_priorities.append(p)
 
+        for p in filtered_priorities[:5]:
+            allowed_ids.update({str(p.id), p.skill_id})
+            evidence_items.append(
+                {
+                    "source_id": str(p.id),
+                    "source_type": "analysis_priority_skill",
+                    "provenance": "DETERMINISTIC_SNAPSHOT",
+                    "provenance_description": "Priority rank recorded in your saved snapshot",
+                    "skill_name": p.skill_name,
+                    "priority_rank": p.priority_rank,
+                }
+            )
+
+        # Include compact education and experience snapshot outcomes so OVERALL truly reflects all dimensions
+        overall_edu_notes: list[str] = []
+        for er in list(analysis.education_results or [])[:3]:
+            allowed_ids.update({str(er.id), str(er.education_requirement_id)})
+            edu_req = edu_req_by_id.get(str(er.education_requirement_id))
+            stu_edu = stu_edu_by_id.get(str(er.matched_user_education_id)) if er.matched_user_education_id else None
+            if stu_edu:
+                allowed_ids.add(str(stu_edu.id))
+            readable_edu = format_education_explanation(
+                assessment_status=er.assessment_status,
+                required_qualification_level=edu_req.qualification_level if edu_req else None,
+                accepted_fields=list(edu_req.accepted_fields or []) if edu_req else [],
+                completion_requirement=edu_req.completion_requirement if edu_req else "COMPLETED",
+                student_qualification_level=stu_edu.qualification_level if stu_edu else None,
+                student_field_of_study=stu_edu.field_of_study if stu_edu else None,
+                student_completion_status=stu_edu.completion_status if stu_edu else None,
+                qualification_match=er.qualification_match,
+                field_match=er.field_match,
+                completion_match=er.completion_match,
+                outcome_detail=getattr(er, "outcome_detail", None),
+            )
+            if readable_edu and readable_edu not in overall_edu_notes:
+                overall_edu_notes.append(readable_edu)
+            evidence_items.append(
+                {
+                    "source_id": str(er.id),
+                    "source_type": "analysis_education_result",
+                    "provenance": "DETERMINISTIC_SNAPSHOT",
+                    "provenance_description": "Education comparison from your saved snapshot",
+                    "assessment_status": er.assessment_status,
+                    "excerpt": sanitize_untrusted_text(readable_edu, 220),
+                }
+            )
+
+        overall_exp_notes: list[str] = []
+        for xr in list(analysis.experience_results or [])[:2]:
+            allowed_ids.update({str(xr.id), str(xr.experience_requirement_id)})
+            exp_req = exp_req_by_id.get(str(xr.experience_requirement_id))
+            min_years = float(exp_req.minimum_years) if exp_req and exp_req.minimum_years is not None else None
+            readable_exp = format_experience_explanation(
+                assessment_status=xr.assessment_status,
+                required_months=xr.required_months,
+                minimum_years=min_years,
+                qualifying_months=xr.qualifying_months,
+                has_evidence=len(list(xr.evidence or [])) > 0,
+                relevant_experience_required=exp_req.relevant_experience_required if exp_req else None,
+            )
+            if readable_exp and readable_exp not in overall_exp_notes:
+                overall_exp_notes.append(readable_exp)
+            evidence_items.append(
+                {
+                    "source_id": str(xr.id),
+                    "source_type": "analysis_experience_result",
+                    "provenance": "DETERMINISTIC_SNAPSHOT",
+                    "provenance_description": "Experience comparison from your saved snapshot",
+                    "assessment_status": xr.assessment_status,
+                    "excerpt": sanitize_untrusted_text(readable_exp, 220),
+                }
+            )
+
         top_prio_names = [p.skill_name for p in filtered_priorities[:3]]
         target_label = "this job vacancy" if profile_type == "VACANCY" else f"the {facts['role_name']} role"
 
@@ -342,6 +415,11 @@ def retrieve_grounded_context(
             fallback_summary = (
                 f"Your readiness is {readiness_pct:.0f}% for {facts['role_name']}, showing strengths in "
                 f"{_join_natural_names(matched_names[:2])} with room to grow in {_join_natural_names(top_prio_names[:2])}."
+            )
+        elif top_prio_names and matched_cnt == 0:
+            fallback_summary = (
+                f"Your profile shows {readiness_pct:.0f}% readiness for {facts['role_name']} because evidence for key areas like "
+                f"{_join_natural_names(top_prio_names[:2])} has not yet been recorded."
             )
         elif matched_names:
             fallback_summary = (
@@ -360,11 +438,15 @@ def retrieve_grounded_context(
             expl_parts.append(f"Your profile already {strength_verb} {_join_natural_names(strength_list)}.")
         if top_prio_names:
             expl_parts.append(
-                f"However, your profile does not yet show sufficient evidence of {_join_natural_names(top_prio_names)}, "
-                f"which are important areas in {target_label}."
+                f"At the moment, your profile does not yet show sufficient recorded evidence of {_join_natural_names(top_prio_names)}, "
+                f"which are key focus areas in {target_label}."
             )
         elif missing_cnt == 0 and partial_cnt == 0 and matched_cnt > 0:
             expl_parts.append(f"All scored core requirements for {target_label} are currently covered in your profile.")
+        if overall_edu_notes:
+            expl_parts.append(overall_edu_notes[0])
+        if overall_exp_notes:
+            expl_parts.append(overall_exp_notes[0])
         if unassessed_cnt > 0:
             expl_parts.append(
                 f"{unassessed_cnt} requirement(s) could not be reliably assessed with available information and were excluded from your score."

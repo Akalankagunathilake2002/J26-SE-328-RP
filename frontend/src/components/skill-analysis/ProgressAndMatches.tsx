@@ -112,7 +112,7 @@ export function ProgressAndMatches({
               >
                 {progressSeries.availableTargets.map((opt) => (
                   <option key={opt.targetKey} value={opt.targetKey}>
-                    {opt.roleName} — {opt.careerLevelLabel} ({opt.count})
+                    {opt.roleName} · {opt.careerLevelLabel} ({opt.count})
                   </option>
                 ))}
               </select>

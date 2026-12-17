@@ -320,13 +320,13 @@ export function RecentAnalysisHistory({
                         </div>
                       </div>
                     </td>
-                    <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
+                    <td className="block pt-2.5 md:table-cell md:px-4 md:py-3 md:text-center">
                       <div className="h-3 w-32 rounded-full bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="block pt-2 md:table-cell md:px-4 md:py-4 md:text-center">
+                    <td className="block pt-2 md:table-cell md:px-4 md:py-3 md:text-center">
                       <div className="h-3 w-24 rounded bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="block pt-3 md:table-cell md:px-5 md:py-4 md:text-right">
+                    <td className="block pt-2.5 md:table-cell md:px-5 md:py-3 md:text-right">
                       <div className="h-8 w-32 rounded-xl bg-[#ebe9e3] md:ml-auto" />
                     </td>
                   </tr>
@@ -356,22 +356,22 @@ export function RecentAnalysisHistory({
                   return (
                     <tr
                       key={analysisId}
-                      className="block p-4 transition-colors hover:bg-[#faf8f4] md:table-row md:p-0"
+                      className="block p-3.5 transition-colors hover:bg-[#faf8f4] md:table-row md:p-0"
                     >
-                      <td className="block text-left md:table-cell md:py-4 md:pl-7 md:pr-4">
-                        <div className="flex items-center gap-3">
+                      <td className="block text-left md:table-cell md:py-2.5 md:pl-7 md:pr-4">
+                        <div className="flex items-center gap-2.5">
                           <span
-                            className={`grid size-9 shrink-0 place-items-center rounded-xl border ${
+                            className={`grid size-8 shrink-0 place-items-center rounded-xl border ${
                               item.profile_type === "VACANCY"
                                 ? "border-[#c4d6fc] bg-[#e3ecff]/60 text-[#1e3a8a]"
                                 : "border-[#e6e2da] bg-[#f8f6f2] text-[#17161d]"
                             }`}
                           >
-                            <Briefcase className="size-4" aria-hidden="true" />
+                            <Briefcase className="size-3.5" aria-hidden="true" />
                           </span>
                           <div className="flex min-w-0 flex-col">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="truncate text-[15px] font-semibold text-[#141413]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-[14.5px] font-semibold text-[#141413]">
                                 {roleName}
                               </span>
                               {item.profile_type && (
@@ -382,14 +382,14 @@ export function RecentAnalysisHistory({
                                 </StudentBadge>
                               )}
                             </div>
-                            <span className="mt-0.5 text-xs font-medium text-[#5c5a55]">
+                            <span className="text-[11.5px] font-medium text-[#5c5a55]">
                               {careerLevel}
                             </span>
                           </div>
                         </div>
                       </td>
 
-                      <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
+                      <td className="block pt-2.5 md:table-cell md:px-4 md:py-2.5 md:text-center">
                         {isFailed ? (
                           <div
                             className="inline-flex flex-col items-center"
@@ -408,7 +408,7 @@ export function RecentAnalysisHistory({
                         ) : score === null ? (
                           <span className="text-xs font-medium text-[#5c5a55]">Unavailable</span>
                         ) : (
-                          <div className="flex max-w-[190px] items-center gap-2.5 md:mx-auto md:justify-center">
+                          <div className="flex max-w-[180px] items-center gap-2.5 md:mx-auto md:justify-center">
                             <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#ebe9e3]">
                               <div
                                 className="h-full rounded-full bg-[#5b3df5] transition-all duration-500"
@@ -424,17 +424,17 @@ export function RecentAnalysisHistory({
                         )}
                       </td>
 
-                      <td className="block pt-2 text-xs font-medium text-[#5c5a55] md:table-cell md:whitespace-nowrap md:px-4 md:py-4 md:text-center">
+                      <td className="block pt-1.5 text-xs font-medium text-[#5c5a55] md:table-cell md:whitespace-nowrap md:px-4 md:py-2.5 md:text-center">
                         {formatAnalysisDate(item.started_at || item.createdAt)}
                       </td>
 
-                      <td className="block pt-3 md:table-cell md:whitespace-nowrap md:py-4 md:pl-4 md:pr-7 md:text-right">
-                        <div className="flex flex-wrap items-center gap-2 md:inline-flex md:justify-end">
+                      <td className="block pt-2.5 md:table-cell md:whitespace-nowrap md:py-2.5 md:pl-4 md:pr-7 md:text-right">
+                        <div className="flex flex-nowrap items-center gap-2 whitespace-nowrap md:inline-flex md:justify-end">
                           <button
                             type="button"
                             disabled={isRowLoading || isRowDownloading}
                             onClick={() => handleView(item)}
-                            className={`${STUDENT_PRIMARY_BUTTON} px-3.5 py-1.5 text-xs shadow-none`}
+                            className={`${STUDENT_PRIMARY_BUTTON} shrink-0 whitespace-nowrap px-3.5 py-1.5 text-xs shadow-none`}
                             title="Open saved analysis snapshot"
                           >
                             {isRowLoading ? (
@@ -450,7 +450,7 @@ export function RecentAnalysisHistory({
                             type="button"
                             disabled={!isCompleted || isRowDownloading || isRowLoading}
                             onClick={() => handleDownloadReport(analysisId, roleName)}
-                            className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
+                            className={`${STUDENT_SECONDARY_BUTTON} shrink-0 whitespace-nowrap px-3 py-1.5 text-xs`}
                             title={
                               isCompleted
                                 ? "Download Career Readiness PDF report"
