@@ -42,6 +42,8 @@ function compileModules() {
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
     "lib/assessmentPresentation.ts",
+    "lib/assessmentPresentation.ts",
+    "lib/reportGenerator.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/HeroSection.tsx",
@@ -51,6 +53,7 @@ function compileModules() {
     "components/skill-analysis/ComparisonPreviewModal.tsx",
     "components/skill-analysis/CareerReadinessLoadingModal.tsx",
     "components/skill-analysis/CareerReadinessResultModal.tsx",
+    "components/skill-analysis/RecentAnalysisHistory.tsx",
     "components/skill-analysis/StartAnalysisPanel.tsx",
     "components/skill-analysis/SkillAnalysisDashboard.tsx",
   ];
@@ -84,7 +87,9 @@ function compileModules() {
 
   const cjsRequire = createRequire(pathToFileURL(path.join(tmpBuildDir, "index.js")).href);
   mods = {
+    ui: cjsRequire("./components/student/ui.js"),
     hero: cjsRequire("./components/skill-analysis/HeroSection.js"),
+    history: cjsRequire("./components/skill-analysis/RecentAnalysisHistory.js"),
     startPanel: cjsRequire("./components/skill-analysis/StartAnalysisPanel.js"),
     readinessApi: cjsRequire("./lib/readinessApi.js"),
     profileApi: cjsRequire("./lib/profileApi.js"),
@@ -109,10 +114,12 @@ function createStatefulHarness(Component, initialProps) {
     React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const states = [];
   const effects = [];
+  const refs = [];
 
   const runWithHooks = () => {
     let stateIdx = 0;
     let effectIdx = 0;
+    let refIdx = 0;
     const prev = internals.H;
     internals.H = {
       useState(init) {
@@ -144,7 +151,14 @@ function createStatefulHarness(Component, initialProps) {
         return fn;
       },
       useRef(init) {
-        return { current: init };
+        const idx = refIdx++;
+        if (!(idx in refs)) {
+          refs[idx] = { current: init };
+        }
+        return refs[idx];
+      },
+      useId() {
+        return "student-ui-id";
       },
     };
     try {
@@ -261,9 +275,9 @@ test("1. Removes numbered form labels and uses Home-aligned copy, dark Vacancy C
     assert.match(heroHtml, /aria-current="page"/);
     assert.match(heroHtml, /bg-\[#17161d\] text-white/);
 
-    // Responsive grid layout and primary pill CTA
-    assert.match(staticHtml, /grid-cols-1 gap-5 lg:grid-cols-\[minmax\(0,1\.45fr\)_minmax\(290px,0\.85fr\)\]/);
-    assert.match(loadedText, /grid-cols-1 gap-3\.5 sm:grid-cols-3/);
+    // Asymmetric desktop grid (~68% Role / ~32% Vacancy) and responsive 12-col inner controls
+    assert.match(staticHtml, /grid-cols-1 gap-5 lg:grid-cols-\[minmax\(0,2\.15fr\)_minmax\(280px,1fr\)\] lg:items-start/);
+    assert.match(loadedText, /grid-cols-1 gap-3\.5 md:grid-cols-12/);
     assert.match(staticHtml, /rounded-full bg-\[#5b3df5\]/);
     assert.match(staticHtml, /Preview &amp; Analyze Readiness/);
   } finally {
@@ -399,7 +413,7 @@ test("2. Interactive Domain -> Role -> Career Level cascade clears downstream se
 
     let tree = harness.render();
     const findSelect = (t, id) =>
-      collectElements(t, (n) => n.type === "select" && n.props?.id === id)[0];
+      collectElements(t, (n) => n.props?.id === id)[0];
     const findPrimaryBtn = (t) =>
       collectElements(
         t,
@@ -409,7 +423,7 @@ test("2. Interactive Domain -> Role -> Career Level cascade clears downstream se
       )[0];
 
     // Clearing Domain resets Role & Career Level and disables downstream selects & CTA
-    findSelect(tree, "role-domain-select").props.onChange({ target: { value: "" } });
+    findSelect(tree, "role-domain-select").props.onChange("");
     tree = harness.render();
     assert.equal(findSelect(tree, "role-canonical-select").props.value, "");
     assert.equal(findSelect(tree, "role-canonical-select").props.disabled, true);
@@ -417,41 +431,41 @@ test("2. Interactive Domain -> Role -> Career Level cascade clears downstream se
     assert.equal(findPrimaryBtn(tree).props.disabled, true);
 
     // Selecting Domain IT enables Role (without VACANCY leaking in)
-    findSelect(tree, "role-domain-select").props.onChange({ target: { value: "DOM-IT" } });
+    findSelect(tree, "role-domain-select").props.onChange("DOM-IT");
     tree = harness.render();
     const roleSelect = findSelect(tree, "role-canonical-select");
     assert.equal(roleSelect.props.disabled, false);
     assert.doesNotMatch(JSON.stringify(roleSelect), /Job Ad Leak Check/);
 
     // Selecting Role RL-SWE enables Career Level
-    roleSelect.props.onChange({ target: { value: "RL-SWE" } });
+    roleSelect.props.onChange("RL-SWE");
     tree = harness.render();
     const levelSelect = findSelect(tree, "role-career-level-select");
     assert.equal(levelSelect.props.disabled, false);
 
     // Selecting Career Level SENIOR resolves target & enables Primary CTA
-    levelSelect.props.onChange({ target: { value: "SENIOR" } });
+    levelSelect.props.onChange("SENIOR");
     tree = harness.render();
     assert.equal(findPrimaryBtn(tree).props.disabled, false);
     assert.match(JSON.stringify(tree), /Ready to compare:/);
 
     // Switching Role to RL-DATA clears Career Level and disables CTA until level chosen
-    findSelect(tree, "role-canonical-select").props.onChange({ target: { value: "RL-DATA" } });
+    findSelect(tree, "role-canonical-select").props.onChange("RL-DATA");
     tree = harness.render();
     assert.equal(findSelect(tree, "role-career-level-select").props.value, "");
     assert.equal(findPrimaryBtn(tree).props.disabled, true);
 
     // Switching Domain to DOM-HR clears both Role and Career Level
-    findSelect(tree, "role-domain-select").props.onChange({ target: { value: "DOM-HR" } });
+    findSelect(tree, "role-domain-select").props.onChange("DOM-HR");
     tree = harness.render();
     assert.equal(findSelect(tree, "role-canonical-select").props.value, "");
     assert.equal(findSelect(tree, "role-career-level-select").props.value, "");
     assert.equal(findPrimaryBtn(tree).props.disabled, true);
 
     // Completing HR -> HR Executive -> JUNIOR enables Primary CTA and opens ComparisonPreviewModal
-    findSelect(tree, "role-canonical-select").props.onChange({ target: { value: "RL-HR" } });
+    findSelect(tree, "role-canonical-select").props.onChange("RL-HR");
     tree = harness.render();
-    findSelect(tree, "role-career-level-select").props.onChange({ target: { value: "JUNIOR" } });
+    findSelect(tree, "role-career-level-select").props.onChange("JUNIOR");
     tree = harness.render();
     assert.equal(findPrimaryBtn(tree).props.disabled, false);
 
@@ -474,4 +488,142 @@ test("2. Interactive Domain -> Role -> Career Level cascade clears downstream se
     profileApi.getAuthenticatedSavedProfile = origGetSaved;
     profileApi.getAuthenticatedProficiency = origGetProf;
   }
+});
+
+test("3. StudentSelect supports keyboard navigation, Escape, outside-click dismissal, ARIA attributes, and unclipped long labels", () => {
+  const { StudentSelect } = mods.ui;
+  const listeners = new Map();
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+  };
+
+  try {
+    let selected = "";
+    const longRoleName = "Senior Full-Stack Distributed Systems Architect";
+    const harness = createStatefulHarness(StudentSelect, {
+      id: "role-canonical-select",
+      labelId: "role-canonical-label",
+      value: selected,
+      placeholder: "Select role...",
+      onChange: (val) => {
+        selected = val;
+      },
+      options: [
+        { value: "RL-1", label: "Backend Engineer" },
+        { value: "RL-2", label: longRoleName },
+        { value: "RL-3", label: "Platform Engineer" },
+      ],
+    });
+
+    let tree = harness.render();
+    let trigger = collectElements(tree, (n) => n.type === "button")[0];
+    assert.equal(trigger.props["aria-haspopup"], "listbox");
+    assert.equal(trigger.props["aria-expanded"], false);
+
+    // Open with ArrowDown -> highlights first option -> ArrowDown -> moves to longRoleName -> Enter selects
+    trigger.props.onKeyDown({ key: "ArrowDown", preventDefault() {} });
+    tree = harness.render();
+    trigger = collectElements(tree, (n) => n.type === "button")[0];
+    assert.equal(trigger.props["aria-expanded"], true);
+
+    let listbox = collectElements(tree, (n) => n.props?.role === "listbox")[0];
+    assert.ok(listbox, "Listbox should open");
+    assert.match(listbox.props.className, /w-max min-w-full/);
+    assert.match(JSON.stringify(listbox), new RegExp(longRoleName));
+
+    trigger.props.onKeyDown({ key: "ArrowDown", preventDefault() {} });
+    tree = harness.render();
+    trigger = collectElements(tree, (n) => n.type === "button")[0];
+    trigger.props.onKeyDown({ key: "Enter", preventDefault() {} });
+    tree = harness.render();
+    assert.equal(selected, "RL-2");
+    assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], false);
+
+    // Open again via Space, then Escape closes cleanly without changing selection
+    collectElements(tree, (n) => n.type === "button")[0].props.onKeyDown({
+      key: " ",
+      preventDefault() {},
+    });
+    tree = harness.render();
+    assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], true);
+    collectElements(tree, (n) => n.type === "button")[0].props.onKeyDown({
+      key: "Escape",
+      preventDefault() {},
+    });
+    tree = harness.render();
+    assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], false);
+    assert.equal(selected, "RL-2");
+
+    // Open via click, then verify inside click keeps open while outside click dismisses
+    collectElements(tree, (n) => n.type === "button")[0].props.onClick();
+    tree = harness.render();
+    tree.props.ref.current = { contains: (target) => target === "inside" };
+    harness.runEffects();
+    const outsideHandler = listeners.get("mousedown");
+    assert.ok(typeof outsideHandler === "function");
+    outsideHandler({ target: "inside" });
+    tree = harness.render();
+    assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], true);
+    outsideHandler({ target: "outside" });
+    tree = harness.render();
+    assert.equal(collectElements(tree, (n) => n.type === "button")[0].props["aria-expanded"], false);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("4. Analysis History page unifies container width, editorial typography, custom filters, and simplified actions", () => {
+  const { HeroSection } = mods.hero;
+  const { RecentAnalysisHistory } = mods.history;
+
+  const historyPageSource = fs.readFileSync(
+    path.join(SRC_DIR, "app/skill-analysis/history/page.tsx"),
+    "utf8",
+  );
+  assert.match(historyPageSource, /bg-\[#f4f2ee\]/);
+  assert.match(historyPageSource, /max-w-\[1180px\]/);
+
+  const heroHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(HeroSection, {
+      firstName: "Salma",
+      activeTab: "history",
+      subtitle: "History subtitle.",
+    }),
+  );
+  assert.match(heroHtml, /font-editorial/);
+  assert.match(heroHtml, /Analysis.*<em class="text-\[#5b3df5\]">History<\/em>/);
+  assert.match(heroHtml, /aria-current="page"/);
+
+  const historyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(RecentAnalysisHistory, {
+      items: [
+        {
+          analysis_id: "ana-hist-1",
+          user_id: "u-1",
+          industry_profile_id: "p-1",
+          role_name: "Principal Software Engineer",
+          profile_type: "ROLE",
+          career_level: "SENIOR",
+          status: "COMPLETED",
+          readiness_percentage: 82,
+          created_at: "2026-12-17T10:00:00Z",
+        },
+      ],
+      loading: false,
+    }),
+  );
+  assert.match(historyHtml, /font-editorial/);
+  assert.match(historyHtml, /bg-\[#17161d\] text-\[#d0ffa4\]/);
+  assert.match(historyHtml, /aria-haspopup="listbox"/);
+  assert.match(historyHtml, />View</);
+  assert.match(historyHtml, />Download PDF</);
+  assert.doesNotMatch(historyHtml, /View Report/);
+  assert.doesNotMatch(historyHtml, /<select/);
+  assert.doesNotMatch(historyHtml, /<section[^>]*overflow-hidden/);
 });

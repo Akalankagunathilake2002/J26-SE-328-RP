@@ -35,7 +35,7 @@ import {
 } from "./types";
 import {
   STUDENT_PRIMARY_BUTTON,
-  STUDENT_SELECT,
+  StudentSelect,
 } from "@/components/student/ui";
 import {
   profileApi,
@@ -538,7 +538,7 @@ export function StartAnalysisPanel({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(290px,0.85fr)]">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2.15fr)_minmax(280px,1fr)] lg:items-start">
       {/* Primary Card: Career Role Benchmark Analysis */}
       <section
         aria-labelledby="role-analysis-heading"
@@ -616,37 +616,32 @@ export function StartAnalysisPanel({
             </div>
           ) : (
             <div className="mt-5 rounded-2xl border border-[#e6e2da] bg-[#f8f6f2] p-3.5 sm:p-4">
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                <div>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
+                <div className="md:col-span-4">
                   <label
+                    id="role-domain-label"
                     htmlFor="role-domain-select"
                     className="mb-1.5 block text-xs font-bold tracking-[0.02em] text-[#3b3845]"
                   >
                     Domain
                   </label>
-                  <div className="relative flex items-center">
-                    <Monitor
-                      className="pointer-events-none absolute left-3 size-4 text-[#5b3df5]"
-                      aria-hidden="true"
-                    />
-                    <select
-                      id="role-domain-select"
-                      value={selectedDomainId}
-                      onChange={(e) => handleDomainChange(e.target.value)}
-                      className={`${STUDENT_SELECT} cursor-pointer`}
-                    >
-                      <option value="">Select domain...</option>
-                      {availableDomains.map((d) => (
-                        <option key={d.domainId} value={d.domainId}>
-                          {d.domainName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <StudentSelect
+                    id="role-domain-select"
+                    labelId="role-domain-label"
+                    value={selectedDomainId}
+                    placeholder="Select domain..."
+                    onChange={handleDomainChange}
+                    icon={<Monitor className="size-4 text-[#5b3df5]" aria-hidden="true" />}
+                    options={availableDomains.map((d) => ({
+                      value: d.domainId,
+                      label: d.domainName,
+                    }))}
+                  />
                 </div>
 
-                <div>
+                <div className="md:col-span-5">
                   <label
+                    id="role-canonical-label"
                     htmlFor="role-canonical-select"
                     className={`mb-1.5 block text-xs font-bold tracking-[0.02em] ${
                       !selectedDomainId ? "text-[#7a7685]" : "text-[#3b3845]"
@@ -654,38 +649,37 @@ export function StartAnalysisPanel({
                   >
                     Career Role
                   </label>
-                  <div className="relative flex items-center">
-                    <Briefcase
-                      className={`pointer-events-none absolute left-3 size-4 ${
-                        !selectedDomainId ? "text-[#9c97a6]" : "text-[#0b4a80]"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <select
-                      id="role-canonical-select"
-                      value={selectedCanonicalRoleId}
-                      disabled={!selectedDomainId || availableRoles.length === 0}
-                      onChange={(e) => handleRoleChange(e.target.value)}
-                      className={`${STUDENT_SELECT} cursor-pointer`}
-                    >
-                      <option value="">
-                        {!selectedDomainId
-                          ? "Select domain first..."
-                          : availableRoles.length === 0
-                            ? "No roles available"
-                            : "Select role..."}
-                      </option>
-                      {availableRoles.map((r) => (
-                        <option key={r.roleId} value={r.roleId}>
-                          {r.roleName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <StudentSelect
+                    id="role-canonical-select"
+                    labelId="role-canonical-label"
+                    value={selectedCanonicalRoleId}
+                    disabled={!selectedDomainId || availableRoles.length === 0}
+                    placeholder={
+                      !selectedDomainId
+                        ? "Select domain first..."
+                        : availableRoles.length === 0
+                          ? "No roles available"
+                          : "Select role..."
+                    }
+                    onChange={handleRoleChange}
+                    icon={
+                      <Briefcase
+                        className={`size-4 ${
+                          !selectedDomainId ? "text-[#9c97a6]" : "text-[#0b4a80]"
+                        }`}
+                        aria-hidden="true"
+                      />
+                    }
+                    options={availableRoles.map((r) => ({
+                      value: r.roleId,
+                      label: r.roleName,
+                    }))}
+                  />
                 </div>
 
-                <div>
+                <div className="md:col-span-3">
                   <label
+                    id="role-career-level-label"
                     htmlFor="role-career-level-select"
                     className={`mb-1.5 block text-xs font-bold tracking-[0.02em] ${
                       !selectedCanonicalRoleId ? "text-[#7a7685]" : "text-[#3b3845]"
@@ -693,34 +687,33 @@ export function StartAnalysisPanel({
                   >
                     Career Level
                   </label>
-                  <div className="relative flex items-center">
-                    <Layers
-                      className={`pointer-events-none absolute left-3 size-4 ${
-                        !selectedCanonicalRoleId ? "text-[#9c97a6]" : "text-[#8a5a00]"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <select
-                      id="role-career-level-select"
-                      value={selectedCareerLevel}
-                      disabled={!selectedCanonicalRoleId || availableCareerLevels.length === 0}
-                      onChange={(e) => handleCareerLevelChange(e.target.value)}
-                      className={`${STUDENT_SELECT} cursor-pointer`}
-                    >
-                      <option value="">
-                        {!selectedCanonicalRoleId
-                          ? "Select role first..."
-                          : availableCareerLevels.length === 0
-                            ? "No levels available"
-                            : "Select career level..."}
-                      </option>
-                      {availableCareerLevels.map((lvl) => (
-                        <option key={lvl.careerLevel} value={lvl.careerLevel}>
-                          {lvl.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <StudentSelect
+                    id="role-career-level-select"
+                    labelId="role-career-level-label"
+                    value={selectedCareerLevel}
+                    disabled={!selectedCanonicalRoleId || availableCareerLevels.length === 0}
+                    placeholder={
+                      !selectedCanonicalRoleId
+                        ? "Select role first..."
+                        : availableCareerLevels.length === 0
+                          ? "No levels available"
+                          : "Select career level..."
+                    }
+                    onChange={handleCareerLevelChange}
+                    menuAlign="right"
+                    icon={
+                      <Layers
+                        className={`size-4 ${
+                          !selectedCanonicalRoleId ? "text-[#9c97a6]" : "text-[#8a5a00]"
+                        }`}
+                        aria-hidden="true"
+                      />
+                    }
+                    options={availableCareerLevels.map((lvl) => ({
+                      value: lvl.careerLevel,
+                      label: lvl.label,
+                    }))}
+                  />
                 </div>
               </div>
             </div>

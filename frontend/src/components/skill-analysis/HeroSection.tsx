@@ -28,6 +28,10 @@ export function HeroSection({
         <h1 className="mt-1 font-editorial text-[32px] font-semibold leading-[1.08] tracking-[-0.015em] text-[#141413] sm:text-[38px]">
           {title ? (
             title
+          ) : activeTab === "history" ? (
+            <>
+              Analysis <em className="text-[#5b3df5]">History</em>
+            </>
           ) : (
             <>
               Career Readiness <em className="text-[#5b3df5]">Analysis</em>

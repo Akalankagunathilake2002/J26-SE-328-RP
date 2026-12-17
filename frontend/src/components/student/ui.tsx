@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { BarChart3, Clock } from "lucide-react";
+"use client";
+
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { BarChart3, Check, ChevronDown, Clock } from "lucide-react";
 
 // Shared student-facing visual system aligned with the Skillaro home page and Jobs portal.
 export const STUDENT_CARD =
@@ -16,6 +18,267 @@ export const STUDENT_SECONDARY_BUTTON =
 
 export const STUDENT_SELECT =
   "w-full rounded-[14px] border border-[#ddd7cb] bg-white pl-10 pr-4 py-2.5 text-sm font-semibold text-[#141413] transition-colors focus:border-[#5b3df5] focus:outline-none focus:ring-4 focus:ring-[#5b3df5]/15 disabled:cursor-not-allowed disabled:border-[#e6e2da] disabled:bg-[#f1eee8] disabled:text-[#6b6979]";
+
+export interface StudentSelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export interface StudentSelectProps {
+  id: string;
+  labelId?: string;
+  ariaLabel?: string;
+  value: string;
+  options: StudentSelectOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  icon?: ReactNode;
+  onChange: (value: string) => void;
+  compact?: boolean;
+  menuAlign?: "left" | "right";
+}
+
+/** Accessible custom dropdown aligned with Skillaro warm surfaces, keyboard navigation, and unclipped popovers. */
+export function StudentSelect({
+  id,
+  labelId,
+  ariaLabel,
+  value,
+  options,
+  placeholder = "Select option...",
+  disabled = false,
+  icon,
+  onChange,
+  compact = false,
+  menuAlign = "left",
+}: StudentSelectProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const generatedId = useId();
+  const listboxId = `${id || generatedId}-listbox`;
+
+  const selectedOption = options.find((opt) => opt.value === value && value !== "");
+  const isActuallyDisabled = Boolean(disabled);
+
+  // Close menu when component becomes disabled or clicks occur outside
+  useEffect(() => {
+    if (isActuallyDisabled && isOpen) {
+      setIsOpen(false);
+    }
+  }, [isActuallyDisabled, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    function handleOutsideClick(event: MouseEvent | TouchEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setIsOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("touchstart", handleOutsideClick);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("touchstart", handleOutsideClick);
+    };
+  }, [isOpen]);
+
+  const findEnabledIndex = (start: number, direction: 1 | -1): number => {
+    if (options.length === 0) return -1;
+    let idx = start;
+    for (let step = 0; step < options.length; step++) {
+      if (idx < 0) idx = options.length - 1;
+      if (idx >= options.length) idx = 0;
+      if (!options[idx]?.disabled) return idx;
+      idx += direction;
+    }
+    return -1;
+  };
+
+  const openMenu = () => {
+    if (isActuallyDisabled) return;
+    const selectedIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+    const initialIdx = selectedIdx >= 0 ? selectedIdx : findEnabledIndex(0, 1);
+    setHighlightedIndex(initialIdx);
+    setIsOpen(true);
+  };
+
+  const selectOption = (opt: StudentSelectOption | undefined) => {
+    if (!opt || opt.disabled) return;
+    onChange(opt.value);
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (isActuallyDisabled) return;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!isOpen) {
+        openMenu();
+      } else {
+        const nextIdx = findEnabledIndex(highlightedIndex + 1, 1);
+        if (nextIdx >= 0) setHighlightedIndex(nextIdx);
+      }
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!isOpen) {
+        const selectedIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+        const start = selectedIdx >= 0 ? selectedIdx : options.length - 1;
+        setHighlightedIndex(findEnabledIndex(start, -1));
+        setIsOpen(true);
+      } else {
+        const prevIdx = findEnabledIndex(highlightedIndex - 1, -1);
+        if (prevIdx >= 0) setHighlightedIndex(prevIdx);
+      }
+      return;
+    }
+
+    if (event.key === "Home" && isOpen) {
+      event.preventDefault();
+      const first = findEnabledIndex(0, 1);
+      if (first >= 0) setHighlightedIndex(first);
+      return;
+    }
+
+    if (event.key === "End" && isOpen) {
+      event.preventDefault();
+      const last = findEnabledIndex(options.length - 1, -1);
+      if (last >= 0) setHighlightedIndex(last);
+      return;
+    }
+
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!isOpen) {
+        openMenu();
+      } else if (highlightedIndex >= 0 && options[highlightedIndex]) {
+        selectOption(options[highlightedIndex]);
+      } else {
+        setIsOpen(false);
+      }
+      return;
+    }
+
+    if (event.key === "Escape" && isOpen) {
+      event.preventDefault();
+      setIsOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+
+    if (event.key === "Tab" && isOpen) {
+      setIsOpen(false);
+    }
+  };
+
+  const activeDescendant =
+    isOpen && highlightedIndex >= 0 && options[highlightedIndex]
+      ? `${listboxId}-opt-${highlightedIndex}`
+      : undefined;
+
+  return (
+    <div ref={containerRef} className="relative w-full">
+      <button
+        ref={triggerRef}
+        type="button"
+        id={id}
+        disabled={isActuallyDisabled}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={listboxId}
+        aria-labelledby={labelId}
+        aria-label={!labelId ? ariaLabel : undefined}
+        aria-activedescendant={activeDescendant}
+        onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
+        onKeyDown={handleKeyDown}
+        className={`flex w-full items-center justify-between gap-2.5 rounded-[14px] border text-left transition-all ${
+          compact ? "min-h-[40px] px-3.5 py-2 text-xs font-semibold" : "min-h-[46px] px-3.5 py-2.5 text-sm font-semibold"
+        } ${
+          isActuallyDisabled
+            ? "cursor-not-allowed border-[#e6e2da] bg-[#f1eee8] text-[#7a7685]"
+            : isOpen
+              ? "cursor-pointer border-[#5b3df5] bg-white text-[#141413] ring-4 ring-[#5b3df5]/15"
+              : "cursor-pointer border-[#ddd7cb] bg-white text-[#141413] hover:border-[#b9b1a2] hover:bg-[#fcfbf8] focus-visible:border-[#5b3df5] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/15"
+        }`}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+          {icon && <span className="shrink-0">{icon}</span>}
+          <span
+            className={`min-w-0 flex-1 break-words leading-snug ${
+              selectedOption ? "text-[#141413]" : "text-[#6b6979] font-medium"
+            }`}
+          >
+            {selectedOption ? selectedOption.label : placeholder}
+          </span>
+        </span>
+        <ChevronDown
+          className={`size-4 shrink-0 transition-transform duration-150 ${
+            isActuallyDisabled ? "text-[#9c97a6]" : "text-[#5c5a55]"
+          } ${isOpen ? "rotate-180 text-[#5b3df5]" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {isOpen && (
+        <ul
+          id={listboxId}
+          role="listbox"
+          aria-labelledby={labelId}
+          aria-label={!labelId ? ariaLabel : undefined}
+          className={`absolute top-full z-40 mt-1.5 max-h-72 w-max min-w-full max-w-[min(420px,calc(100vw-2rem))] overflow-y-auto rounded-[16px] border border-[#ddd7cb] bg-white p-1.5 shadow-[0_18px_40px_-14px_rgba(20,20,19,0.22)] ${
+            menuAlign === "right" ? "right-0" : "left-0"
+          }`}
+        >
+          {options.length === 0 ? (
+            <li className="px-3 py-2 text-xs font-medium text-[#5c5a55]">No options available</li>
+          ) : (
+            options.map((opt, idx) => {
+              const isSelected = opt.value === value && value !== "";
+              const isHighlighted = idx === highlightedIndex;
+              return (
+                <li
+                  key={`${opt.value}-${idx}`}
+                  id={`${listboxId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-disabled={opt.disabled || undefined}
+                  onMouseMove={() => {
+                    if (!opt.disabled) setHighlightedIndex(idx);
+                  }}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    selectOption(opt);
+                  }}
+                  className={`flex items-center justify-between gap-2.5 rounded-[11px] px-3 py-2 text-sm leading-snug transition-colors ${
+                    opt.disabled
+                      ? "cursor-not-allowed text-[#9c97a6]"
+                      : isSelected
+                        ? "cursor-pointer bg-[#efe8ff] font-semibold text-[#4a2fd0]"
+                        : isHighlighted
+                          ? "cursor-pointer bg-[#f4f2ee] font-medium text-[#141413]"
+                          : "cursor-pointer font-medium text-[#141413] hover:bg-[#f4f2ee]"
+                  }`}
+                >
+                  <span className="break-words">{opt.label}</span>
+                  {isSelected && (
+                    <Check className="size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
+                  )}
+                </li>
+              );
+            })
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export const STUDENT_MODAL_OVERLAY =
   "fixed inset-0 z-50 flex items-center justify-center bg-[#141413]/55 p-3 sm:p-5 backdrop-blur-[2px]";
