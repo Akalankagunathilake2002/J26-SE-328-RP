@@ -104,6 +104,7 @@ function compileModules() {
   mods = {
     pdfRoute: cjsRequire("./app/api/readiness/student/analyses/[analysisId]/report/pdf/route.js"),
     reportGen: cjsRequire("./lib/reportGenerator.js"),
+    readinessApi: cjsRequire("./lib/readinessApi.js"),
     progress: cjsRequire("./components/skill-analysis/ProgressAndMatches.js"),
     modal: cjsRequire("./components/skill-analysis/CareerReadinessResultModal.js"),
   };
@@ -173,6 +174,41 @@ test("1. Student PDF proxy route enforces auth, validates disposition, and forwa
   );
   const bodyBytes = Buffer.from(await okRes.arrayBuffer());
   assert.equal(bodyBytes.toString("ascii").startsWith("%PDF-1.4"), true);
+
+  // Authenticated inline request forwards inline Content-Disposition
+  globalThis.fetch = async (url, init) => {
+    seenUrl = String(url);
+    seenAuth = init?.headers?.Authorization || "";
+    return new Response(new TextEncoder().encode("%PDF-1.4\n%%EOF\n"), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": 'inline; filename="Skillaro_Report_ana.pdf"',
+      },
+    });
+  };
+  const inlineRes = await GET(
+    new Request("http://localhost/api/readiness/student/analyses/ana-1/report/pdf?disposition=inline"),
+    { params: Promise.resolve({ analysisId: "ana-1" }) },
+  );
+  assert.equal(inlineRes.status, 200);
+  assert.match(seenUrl, /\?disposition=inline&student_name=Salma\+Perera/);
+  assert.equal(inlineRes.headers.get("content-type"), "application/pdf");
+  assert.equal(
+    inlineRes.headers.get("content-disposition"),
+    'inline; filename="Skillaro_Report_ana.pdf"',
+  );
+
+  // Proxy transparently preserves upstream 403/404/500 error statuses rather than masquerading as 200
+  for (const upstreamStatus of [403, 404, 500]) {
+    globalThis.fetch = async () =>
+      Response.json({ detail: `Upstream ${upstreamStatus}` }, { status: upstreamStatus });
+    const errRes = await GET(
+      new Request("http://localhost/api/readiness/student/analyses/ana-1/report/pdf?disposition=inline"),
+      { params: Promise.resolve({ analysisId: "ana-1" }) },
+    );
+    assert.equal(errRes.status, upstreamStatus);
+  }
 });
 
 test("2. View Report opens inline PDF in new tab and cleans up blank preview tab on error; Download PDF rejects non-PDF responses", async () => {
@@ -207,6 +243,39 @@ test("2. View Report opens inline PDF in new tab and cleans up blank preview tab
     await assert.rejects(
       () => downloadCareerReadinessReport("ana-html-err", "SWE"),
       /Expected a PDF document/,
+    );
+
+    // HTTP 404/401/403/500 error responses throw structured ReadinessApiError instead of treating as PDF
+    const { ReadinessApiError } = mods.readinessApi;
+    globalThis.fetch = async () =>
+      new Response("<html>404</html>", { status: 404, headers: { "Content-Type": "text/html" } });
+    await assert.rejects(
+      () => downloadCareerReadinessReport("ana-missing-proxy", "SWE"),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "PROXY_ROUTE_NOT_FOUND",
+    );
+
+    globalThis.fetch = async () => Response.json({ detail: "Not Found" }, { status: 404 });
+    await assert.rejects(
+      () => downloadCareerReadinessReport("ana-missing-backend", "SWE"),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "BACKEND_ROUTE_NOT_FOUND",
+    );
+
+    globalThis.fetch = async () => Response.json({ detail: "Forbidden" }, { status: 403 });
+    await assert.rejects(
+      () => downloadCareerReadinessReport("ana-forbidden", "SWE"),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "FORBIDDEN",
+    );
+
+    globalThis.fetch = async () => Response.json({ detail: "Unauthorized" }, { status: 401 });
+    await assert.rejects(
+      () => downloadCareerReadinessReport("ana-unauth", "SWE"),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "UNAUTHORIZED",
+    );
+
+    globalThis.fetch = async () => Response.json({ detail: "PDF failure" }, { status: 500 });
+    await assert.rejects(
+      () => downloadCareerReadinessReport("ana-500", "SWE"),
+      (err) => err instanceof ReadinessApiError && err.statusCode === 500,
     );
   } finally {
     globalThis.window = prevWindow;

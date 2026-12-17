@@ -116,7 +116,7 @@ interface RagErrorState {
   canGenerate: boolean;
 }
 
-function classifyRagError(err: unknown): RagErrorState {
+export function classifyRagError(err: unknown): RagErrorState {
   if (err instanceof ReadinessApiError) {
     if (err.errorCode === "EXPLANATION_NOT_FOUND") {
       return {
@@ -160,6 +160,7 @@ export function CareerReadinessResultContent({
   const [isDownloading, setIsDownloading] = useState(false);
   const [isViewingReport, setIsViewingReport] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [lastReportDisposition, setLastReportDisposition] = useState<"inline" | "attachment" | null>(null);
 
   const [ragExplanation, setRagExplanation] = useState<RagExplanationResponse | null>(null);
   const [ragLoading, setRagLoading] = useState(false);
@@ -176,6 +177,7 @@ export function CareerReadinessResultContent({
     setShowAllMissing(false);
     setShowAllPriorities(false);
     setDownloadError(null);
+    setLastReportDisposition(null);
     setRagExplanation(null);
     setRagError(null);
     setRagContextType(defaultRagType);
@@ -288,6 +290,7 @@ export function CareerReadinessResultContent({
     if (isViewingReport || isDownloading || !data?.analysisId) return;
     setIsViewingReport(true);
     setDownloadError(null);
+    setLastReportDisposition("inline");
     try {
       await viewCareerReadinessReport(data.analysisId, data.roleName, studentName);
     } catch (err) {
@@ -303,6 +306,7 @@ export function CareerReadinessResultContent({
     if (isDownloading || isViewingReport || !data?.analysisId) return;
     setIsDownloading(true);
     setDownloadError(null);
+    setLastReportDisposition("attachment");
     try {
       await downloadCareerReadinessReport(data.analysisId, data.roleName, studentName);
     } catch (err) {
@@ -513,164 +517,156 @@ export function CareerReadinessResultContent({
                   were not included in your primary score. Download the PDF report to view the complete list.
                 </p>
               )}
-            </div>
-          </div>
 
-          {/* Unassessed core requirement notice if any selected core skill remained unassessed */}
-          {(coreScope.coreUnassessedCount > 0 || unassessedCoreList.length > 0) && (
-            <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-2.5 text-xs font-medium text-[#5f5f5f]">
-              Unassessed core requirements ({coreScope.coreUnassessedCount || unassessedCoreList.length}): excluded from the readiness calculation because canonical skill mapping or evidence could not be resolved.
-            </div>
-          )}
+              {/* Compact Evidence-Grounded Explanation embedded inside the Readiness Overview region */}
+              {data.status === "COMPLETED" && (
+                <div className="space-y-2 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Sparkles className="size-3.5 text-[#5b3df5]" aria-hidden="true" />
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+                        Evidence-Grounded Explanation
+                        {ragTargetLabel ? ` · ${ragTargetLabel}` : ""}
+                      </h4>
+                      {ragExplanation && (
+                        <StudentBadge tone={ragExplanation.is_fallback ? "grey" : "purple"}>
+                          {ragExplanation.is_fallback ? "Deterministic Fallback" : "AI Grounded"}
+                        </StudentBadge>
+                      )}
+                    </div>
 
-          {/* 3. Evidence-Grounded Explanation Overview (Positioned near the top) */}
-          {data.status === "COMPLETED" && (
-            <div className={`${STUDENT_CARD} space-y-2.5 p-4`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Sparkles className="size-4 text-[#5b3df5]" aria-hidden="true" />
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                    Evidence-Grounded Explanation
-                    {ragTargetLabel ? ` · ${ragTargetLabel}` : ""}
-                  </h3>
-                  {ragExplanation && (
-                    <StudentBadge tone={ragExplanation.is_fallback ? "grey" : "purple"}>
-                      {ragExplanation.is_fallback ? "Deterministic Fallback" : "AI Grounded"}
-                    </StudentBadge>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {isTargetExplanation && (
-                    <button
-                      type="button"
-                      disabled={ragLoading}
-                      onClick={() => handleLoadRagExplanation(defaultRagType, false)}
-                      className="cursor-pointer rounded-full border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#5f5f5f] hover:bg-[#faf8f4] hover:text-[#141413]"
-                    >
-                      Back to Overview
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={ragLoading}
-                    onClick={() =>
-                      handleLoadRagExplanation(
-                        ragContextType,
-                        true,
-                        ragTargetId,
-                        ragTargetLabel || undefined,
-                        Boolean(ragExplanation),
-                      )
-                    }
-                    className="cursor-pointer rounded-full border border-[#d8c7ff] bg-[#efe8ff] px-3 py-1 text-[11px] font-semibold text-[#4a2fd0] hover:bg-[#e5d9ff] disabled:opacity-50"
-                  >
-                    {ragExplanation
-                      ? ragExplanation.is_fallback
-                        ? "Retry AI explanation"
-                        : "Regenerate AI explanation"
-                      : "Generate detailed AI explanation"}
-                  </button>
-                </div>
-              </div>
-
-              {ragLoading && (
-                <div className="flex items-center gap-2 text-xs font-medium text-[#5f5f5f]">
-                  <Loader2 className="size-3.5 animate-spin text-[#5b3df5]" aria-hidden="true" />
-                  <span>Generating grounded explanation from saved snapshot...</span>
-                </div>
-              )}
-
-              {ragError && !ragLoading && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e4dfd5] bg-[#faf8f4] px-3.5 py-2.5 text-xs">
-                  <div className="flex items-start gap-2 text-[#46433c]">
-                    {ragError.canGenerate ? (
-                      <Sparkles className="mt-0.5 size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
-                    ) : (
-                      <AlertCircle className="mt-0.5 size-4 shrink-0 text-[#c62828]" aria-hidden="true" />
-                    )}
-                    <span>
-                      {ragError.canGenerate
-                        ? "Deterministic assessment results are ready below. Generate an optional AI explanation grounded in this snapshot whenever needed."
-                        : ragError.message}
-                    </span>
-                  </div>
-                  {!ragError.canGenerate && (
-                    <button
-                      type="button"
-                      disabled={ragLoading}
-                      onClick={() =>
-                        handleLoadRagExplanation(
-                          ragContextType,
-                          false,
-                          ragTargetId,
-                          ragTargetLabel || undefined,
-                        )
-                      }
-                      className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee]"
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {ragExplanation && !ragLoading && (
-                <div className="space-y-2 text-xs">
-                  <p className="font-semibold text-[#141413]">{ragExplanation.summary}</p>
-                  <p className="leading-relaxed text-[#46433c]">{ragExplanation.explanation}</p>
-
-                  {(ragExplanation.supporting_evidence.length > 0 ||
-                    ragExplanation.practical_next_steps.length > 0 ||
-                    ragExplanation.evidence_limitations.length > 0) && (
-                    <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isTargetExplanation && (
+                        <button
+                          type="button"
+                          disabled={ragLoading}
+                          onClick={() => handleLoadRagExplanation(defaultRagType, false)}
+                          className="cursor-pointer rounded-full border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#5f5f5f] hover:bg-[#f4f2ee] hover:text-[#141413]"
+                        >
+                          Back to Overview
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setRagDetailsExpanded((prev) => !prev)}
-                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#4a2fd0] hover:underline"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          handleLoadRagExplanation(
+                            ragContextType,
+                            true,
+                            ragTargetId,
+                            ragTargetLabel || undefined,
+                            Boolean(ragExplanation),
+                          )
+                        }
+                        className="cursor-pointer rounded-full border border-[#d8c7ff] bg-[#efe8ff] px-3 py-1 text-[11px] font-semibold text-[#4a2fd0] hover:bg-[#e5d9ff] disabled:opacity-50"
                       >
-                        <span>
-                          {ragDetailsExpanded ? "Hide evidence & next steps" : "View evidence & next steps"}
-                        </span>
-                        {ragDetailsExpanded ? (
-                          <ChevronUp className="size-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="size-3.5" aria-hidden="true" />
-                        )}
+                        {ragExplanation
+                          ? ragExplanation.is_fallback
+                            ? "Retry AI Explanation"
+                            : "Regenerate AI Explanation"
+                          : "Generate Detailed AI Explanation"}
                       </button>
+                    </div>
+                  </div>
 
-                      {ragDetailsExpanded && (
-                        <div className="mt-2 space-y-2">
-                          {ragExplanation.supporting_evidence.length > 0 && (
-                            <div className="space-y-1 rounded-xl border border-[#e4dfd5] bg-[#faf8f4] p-2.5">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
-                                Retrieved Snapshot Evidence
-                              </p>
-                              <ul className="space-y-0.5 text-[11px] text-[#46433c]">
-                                {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
-                                  <li key={`${ev.source_id}-${i}`}>
-                                    • <span className="font-semibold">[{ev.provenance}]</span> {ev.fact}
-                                  </li>
-                                ))}
-                              </ul>
+                  {ragLoading && (
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#5f5f5f]">
+                      <Loader2 className="size-3.5 animate-spin text-[#5b3df5]" aria-hidden="true" />
+                      <span>Generating grounded explanation from saved snapshot...</span>
+                    </div>
+                  )}
+
+                  {!ragLoading && !ragExplanation && (!ragError || ragError.canGenerate) && (
+                    <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
+                      The overview above reflects your deterministic skill, education, and experience snapshot. Request a detailed AI explanation anytime without affecting your score.
+                    </p>
+                  )}
+
+                  {ragError && !ragLoading && !ragError.canGenerate && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eabebe] bg-[#fdf2f2] px-3 py-2 text-xs text-[#842a2a]">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{ragError.message}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          handleLoadRagExplanation(
+                            ragContextType,
+                            false,
+                            ragTargetId,
+                            ragTargetLabel || undefined,
+                          )
+                        }
+                        className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {ragExplanation && !ragLoading && (
+                    <div className="space-y-1.5 text-xs">
+                      <p className="font-semibold text-[#141413]">{ragExplanation.summary}</p>
+                      <p className="leading-relaxed text-[#46433c]">{ragExplanation.explanation}</p>
+
+                      {(ragExplanation.supporting_evidence.length > 0 ||
+                        ragExplanation.practical_next_steps.length > 0 ||
+                        ragExplanation.evidence_limitations.length > 0) && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setRagDetailsExpanded((prev) => !prev)}
+                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#4a2fd0] hover:underline"
+                          >
+                            <span>
+                              {ragDetailsExpanded
+                                ? "Hide evidence & next steps"
+                                : "View evidence & next steps"}
+                            </span>
+                            {ragDetailsExpanded ? (
+                              <ChevronUp className="size-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="size-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          {ragDetailsExpanded && (
+                            <div className="mt-2 space-y-2">
+                              {ragExplanation.supporting_evidence.length > 0 && (
+                                <div className="space-y-1 rounded-xl border border-[#e4dfd5] bg-white p-2.5">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
+                                    Retrieved Snapshot Evidence
+                                  </p>
+                                  <ul className="space-y-0.5 text-[11px] text-[#46433c]">
+                                    {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
+                                      <li key={`${ev.source_id}-${i}`}>
+                                        • <span className="font-semibold">[{ev.provenance}]</span>{" "}
+                                        {ev.fact}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {ragExplanation.practical_next_steps.length > 0 && (
+                                <div className="space-y-1 rounded-xl border border-[#d8c7ff] bg-[#faf8ff] p-2.5">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#4a2fd0]">
+                                    Suggested Next Steps
+                                  </p>
+                                  <ul className="space-y-0.5 text-[11px] text-[#46433c]">
+                                    {ragExplanation.practical_next_steps.map((step, i) => (
+                                      <li key={i}>• {step}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {ragExplanation.evidence_limitations.length > 0 && (
+                                <p className="text-[11px] text-[#5f5f5f]">
+                                  Limitations: {ragExplanation.evidence_limitations.join(" ")}
+                                </p>
+                              )}
                             </div>
-                          )}
-                          {ragExplanation.practical_next_steps.length > 0 && (
-                            <div className="space-y-1 rounded-xl border border-[#d8c7ff] bg-[#faf8ff] p-2.5">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#4a2fd0]">
-                                Suggested Next Steps
-                              </p>
-                              <ul className="space-y-0.5 text-[11px] text-[#46433c]">
-                                {ragExplanation.practical_next_steps.map((step, i) => (
-                                  <li key={i}>• {step}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {ragExplanation.evidence_limitations.length > 0 && (
-                            <p className="text-[11px] text-[#5f5f5f]">
-                              Limitations: {ragExplanation.evidence_limitations.join(" ")}
-                            </p>
                           )}
                         </div>
                       )}
@@ -678,6 +674,13 @@ export function CareerReadinessResultContent({
                   )}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* Unassessed core requirement notice if any selected core skill remained unassessed */}
+          {(coreScope.coreUnassessedCount > 0 || unassessedCoreList.length > 0) && (
+            <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-2.5 text-xs font-medium text-[#5f5f5f]">
+              Unassessed core requirements ({coreScope.coreUnassessedCount || unassessedCoreList.length}): excluded from the readiness calculation because canonical skill mapping or evidence could not be resolved.
             </div>
           )}
 
@@ -980,8 +983,20 @@ export function CareerReadinessResultContent({
           )}
 
           {downloadError && (
-            <div className="rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
-              {downloadError}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
+              <span>{downloadError}</span>
+              {lastReportDisposition && (
+                <button
+                  type="button"
+                  disabled={isViewingReport || isDownloading}
+                  onClick={() =>
+                    lastReportDisposition === "inline" ? handleViewReport() : handleDownload()
+                  }
+                  className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee] disabled:opacity-50"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
         </div>

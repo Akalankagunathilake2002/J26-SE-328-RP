@@ -4,12 +4,14 @@ import {
   presentExperienceRequirementForReport,
 } from "./assessmentPresentation";
 import {
+  ReadinessApiError,
   readinessApi,
   formatAnalysisDate,
   formatCareerLevel,
   formatReadinessPercentage,
   isUnassessedSkillResult,
   normalizeUnitScoreToPercentage,
+  parseReadinessApiError,
   type AnalysisDetailResponse,
   type AnalysisReportResponse,
   type RagExplanationResponse,
@@ -1608,26 +1610,21 @@ export async function fetchCareerReadinessPdfBlob(
   studentName?: string,
 ): Promise<{ blob: Blob; filename: string }> {
   const url = getStudentReportPdfUrl(analysisId, disposition, studentName);
-  const res = await fetch(url, {
-    method: "GET",
-    credentials: "same-origin",
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    throw new ReadinessApiError(
+      err instanceof Error ? `Unable to reach the PDF report service: ${err.message}` : "Unable to reach the PDF report service.",
+      { statusCode: 0, errorCode: "NETWORK_ERROR" },
+    );
+  }
 
   if (!res.ok) {
-    let message = `Unable to generate PDF report (HTTP ${res.status}).`;
-    try {
-      const payload = await res.json();
-      if (typeof payload?.detail === "string" && payload.detail.trim()) {
-        message = payload.detail;
-      } else if (typeof payload?.detail?.message === "string" && payload.detail.message.trim()) {
-        message = payload.detail.message;
-      } else if (typeof payload?.message === "string" && payload.message.trim()) {
-        message = payload.message;
-      }
-    } catch {
-      // Ignore non-JSON error body
-    }
-    throw new Error(message);
+    throw await parseReadinessApiError(res, "Unable to generate PDF report");
   }
 
   const contentType = (res.headers.get("content-type") || "").toLowerCase();

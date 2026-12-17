@@ -484,6 +484,7 @@ async def get_analysis(
         if (
             rep.report_type == "EXPLANATION"
             and rep.status == "GENERATED"
+            and not str(getattr(rep, "report_version", "") or "").startswith("rag:")
             and isinstance(rep.report_payload, dict)
         ):
             raw_diag = rep.report_payload.get("selectionDiagnostics")

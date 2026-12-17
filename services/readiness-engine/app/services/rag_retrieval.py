@@ -136,7 +136,11 @@ def _extract_explanation_report_payload(analysis: Analysis) -> dict[str, Any]:
         ):
             return rep.report_payload
     for rep in getattr(analysis, "reports", []) or []:
-        if rep.report_type == "EXPLANATION" and isinstance(rep.report_payload, dict):
+        if (
+            rep.report_type == "EXPLANATION"
+            and not str(getattr(rep, "report_version", "") or "").startswith("rag:")
+            and isinstance(rep.report_payload, dict)
+        ):
             return rep.report_payload
     return {}
 

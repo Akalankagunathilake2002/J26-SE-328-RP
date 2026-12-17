@@ -579,14 +579,17 @@ export interface CandidateDiscoveryRun {
 }
 
 // Parses FastAPI / Next.js proxy error payloads into structured, distinguishable ReadinessApiError instances
-async function apiError(res: Response, label: string): Promise<ReadinessApiError> {
+export async function parseReadinessApiError(
+  res: Response,
+  label: string,
+): Promise<ReadinessApiError> {
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
   const isJson = contentType.includes("application/json");
 
   if (!isJson) {
     if (res.status === 404) {
       return new ReadinessApiError(
-        "Explanation proxy route was not found in the web application.",
+        `${label}: the Next.js proxy route was not found in the web application.`,
         { statusCode: 404, errorCode: "PROXY_ROUTE_NOT_FOUND" },
       );
     }
@@ -618,7 +621,7 @@ async function apiError(res: Response, label: string): Promise<ReadinessApiError
       const trimmed = detail.trim();
       if (res.status === 404 && trimmed === "Not Found") {
         return new ReadinessApiError(
-          "The requested Readiness Engine endpoint was not found on the backend service.",
+          `${label}: the Readiness Engine endpoint was not found on the backend service.`,
           { statusCode: 404, errorCode: "BACKEND_ROUTE_NOT_FOUND" },
         );
       }
@@ -632,6 +635,12 @@ async function apiError(res: Response, label: string): Promise<ReadinessApiError
         return new ReadinessApiError(trimmed, {
           statusCode: 404,
           errorCode: "TARGET_NOT_FOUND",
+        });
+      }
+      if (res.status === 401) {
+        return new ReadinessApiError(trimmed, {
+          statusCode: 401,
+          errorCode: "UNAUTHORIZED",
         });
       }
       if (res.status === 403) {
@@ -668,7 +677,7 @@ async function fetchReadinessJson<T>(url: string, label: string, init?: RequestI
     );
   }
   if (!res.ok) {
-    throw await apiError(res, label);
+    throw await parseReadinessApiError(res, label);
   }
   return res.json() as Promise<T>;
 }

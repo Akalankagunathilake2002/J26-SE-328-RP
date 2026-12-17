@@ -224,10 +224,13 @@ test("Result modal scopes overview strictly to core requirements, hides extended
   assert.doesNotMatch(modalHtml, />49</);
   assert.doesNotMatch(modalHtml, />Assessed</);
 
-  // Evidence-Grounded Explanation appears near the top BEFORE Matched Skills
+  // Evidence-Grounded Explanation appears inside Readiness Overview BEFORE Matched Skills (no separate duplicate section)
+  const overviewIdx = modalHtml.indexOf("Readiness Overview");
   const ragIdx = modalHtml.indexOf("Evidence-Grounded Explanation");
   const matchedIdx = modalHtml.indexOf("Matched Skills");
-  assert.ok(ragIdx > 0 && matchedIdx > ragIdx);
+  assert.ok(overviewIdx > 0 && ragIdx > overviewIdx && matchedIdx > ragIdx);
+  assert.equal(modalHtml.match(/Evidence-Grounded Explanation/g)?.length, 1);
+  assert.match(modalHtml, /Generate Detailed AI Explanation/);
 
   // Extended requirements remain available in downloadable PDF report
   const reportHtml = generateCareerReadinessReportHtml({
@@ -295,6 +298,71 @@ test("readinessApi classifies 404 Not Found variants cleanly without hiding fail
       () => readinessApi.getStudentRagExplanation("ana-1", { explanation_type: "OVERALL" }),
       (err) => err instanceof ReadinessApiError && err.errorCode === "FORBIDDEN",
     );
+
+    // 5. Missing analysis 404 -> ANALYSIS_NOT_FOUND & incomplete 400 -> ANALYSIS_NOT_COMPLETED
+    globalThis.fetch = async () =>
+      Response.json({ detail: "Analysis with ID 'ana-missing' not found" }, { status: 404 });
+    await assert.rejects(
+      () => readinessApi.getStudentRagExplanation("ana-missing", { explanation_type: "OVERALL" }),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "ANALYSIS_NOT_FOUND",
+    );
+
+    globalThis.fetch = async () =>
+      Response.json(
+        { detail: { error_code: "ANALYSIS_NOT_COMPLETED", message: "Analysis still running" } },
+        { status: 400 },
+      );
+    await assert.rejects(
+      () => readinessApi.generateStudentRagExplanation("ana-pending", { explanation_type: "OVERALL" }),
+      (err) => err instanceof ReadinessApiError && err.errorCode === "ANALYSIS_NOT_COMPLETED",
+    );
+
+    // 6. classifyRagError only treats EXPLANATION_NOT_FOUND as normal generate-ready state
+    const { classifyRagError } = mods.modal;
+    assert.equal(
+      classifyRagError(
+        new ReadinessApiError("No saved explanation yet", {
+          statusCode: 404,
+          errorCode: "EXPLANATION_NOT_FOUND",
+        }),
+      ).canGenerate,
+      true,
+    );
+    for (const code of [
+      "BACKEND_ROUTE_NOT_FOUND",
+      "PROXY_ROUTE_NOT_FOUND",
+      "ANALYSIS_NOT_FOUND",
+      "ANALYSIS_NOT_COMPLETED",
+      "TARGET_NOT_FOUND",
+      "FORBIDDEN",
+    ]) {
+      assert.equal(
+        classifyRagError(new ReadinessApiError("err", { statusCode: 404, errorCode: code }))
+          .canGenerate,
+        false,
+      );
+    }
+
+    // 7. Reopening saved explanation via GET saved_only returns persisted insight cleanly
+    globalThis.fetch = async () =>
+      Response.json({
+        analysis_id: "ana-1",
+        explanation_type: "OVERALL",
+        model_used: "gemini-3.5-flash-lite",
+        is_fallback: false,
+        summary: "Saved snapshot summary.",
+        explanation: "Loaded from database snapshot.",
+        supporting_evidence: [],
+        practical_next_steps: [],
+        evidence_limitations: [],
+        facts_vs_recommendations_separated: true,
+        generated_at: "2026-12-17T10:00:00Z",
+      });
+    const savedResp = await readinessApi.getStudentRagExplanation("ana-1", {
+      explanation_type: "OVERALL",
+      saved_only: true,
+    });
+    assert.equal(savedResp.summary, "Saved snapshot summary.");
   } finally {
     globalThis.fetch = origFetch;
   }

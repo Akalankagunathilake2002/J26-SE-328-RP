@@ -26,6 +26,8 @@ from app.services.explanation_service import (
 )
 from app.services.pdf_report import generate_career_readiness_pdf
 from app.services.rag_explanation_service import RagExplanationService, RagProviderError
+from app.services.rag_retrieval import load_analysis_snapshot_for_rag, retrieve_grounded_context
+from tests.mock_db import run_coro
 from tests.test_rag_grounded_explanations import (
     _StubLLMProvider,
     _seed_completed_role_analysis,
@@ -434,4 +436,108 @@ def test_rag_never_called_during_analysis_creation_and_optional_post_persists(mo
 
         # Reset provider cleanly for subsequent tests
         monkeypatch.setenv("GEMINI_API_KEY", "")
+        monkeypatch.setattr(analyses_router, "rag_explanation_service", RagExplanationService())
+
+
+def test_pdf_report_and_analysis_detail_succeed_after_rag_explanation_persisted(monkeypatch):
+    SessionMaker = make_sqlite_session_factory()
+    with SessionMaker() as sync_session:
+        user_id, aid, async_session, test_app, client = _seed_completed_role_analysis(
+            sync_session, monkeypatch
+        )
+        analysis = run_coro(load_analysis_snapshot_for_rag(async_session, aid))
+        ctx = retrieve_grounded_context(analysis, explanation_type="OVERALL")
+        valid_source = ctx.evidence_items[0]["source_id"]
+
+        async def _valid_llm(*_a, **_kw):
+            return {
+                "summary": "Python is matched; 4 core skills remain missing.",
+                "explanation": "Readiness is based strictly on the selected core skills.",
+                "supporting_evidence": [
+                    {
+                        "source_id": valid_source,
+                        "source_type": ctx.evidence_items[0]["source_type"],
+                        "provenance": ctx.evidence_items[0]["provenance"],
+                        "fact": "Python is present in the student snapshot.",
+                    }
+                ],
+                "evidence_limitations": [],
+                "practical_next_steps": ["Add project evidence for missing core skills."],
+                "source_references": [valid_source],
+                "facts_vs_recommendations_separated": True,
+            }
+
+        stub_provider = _StubLLMProvider(_valid_llm)
+        monkeypatch.setattr(
+            analyses_router,
+            "rag_explanation_service",
+            RagExplanationService(provider=stub_provider),
+        )
+
+        # Persist a RAG explanation (creates report_type="EXPLANATION", report_version="rag:OVERALL:v1")
+        res_post = client.request(
+            "POST",
+            f"/analyses/{aid}/rag-explanation",
+            json={"explanation_type": "OVERALL", "regenerate": False},
+        )
+        assert res_post.status_code == 200
+        assert res_post.json()["is_fallback"] is False
+        saved_summary = res_post.json()["summary"]
+
+        # Reopening saved RAG explanation reuses saved record without regeneration
+        res_get_saved = client.request(
+            "GET",
+            f"/analyses/{aid}/rag-explanation?explanation_type=OVERALL&saved_only=true",
+        )
+        assert res_get_saved.status_code == 200
+        assert res_get_saved.json()["summary"] == saved_summary
+        assert stub_provider.calls == 1
+
+        # Detail & Report endpoints must skip rag:* EXPLANATION rows and keep deterministic payload intact
+        res_detail = client.request("GET", f"/analyses/{aid}")
+        assert res_detail.status_code == 200
+
+        res_report = client.request("GET", f"/analyses/{aid}/report")
+        assert res_report.status_code == 200
+        assert "readinessSummary" in res_report.json()
+
+        # Both inline (View Report) and attachment (Download PDF) must succeed with application/pdf
+        res_inline = client.request("GET", f"/analyses/{aid}/report/pdf?disposition=inline")
+        assert res_inline.status_code == 200
+        assert res_inline.headers["content-type"].startswith("application/pdf")
+        assert res_inline.headers["content-disposition"].startswith("inline; filename=")
+        assert res_inline.content.startswith(b"%PDF-")
+
+        res_attach = client.request("GET", f"/analyses/{aid}/report/pdf?disposition=attachment")
+        assert res_attach.status_code == 200
+        assert res_attach.headers["content-type"].startswith("application/pdf")
+        assert res_attach.headers["content-disposition"].startswith("attachment; filename=")
+        assert res_attach.content.startswith(b"%PDF-")
+
+        # Ownership enforcement: another student must receive 403 on /report/pdf and /rag-explanation
+        other_user = AuthenticatedUser(user_id=uuid.uuid4(), role="student")
+
+        async def _override_other_user():
+            return other_user
+
+        orig_override = test_app.dependency_overrides[require_authenticated_user]
+        test_app.dependency_overrides[require_authenticated_user] = _override_other_user
+        assert client.request("GET", f"/analyses/{aid}/report/pdf?disposition=inline").status_code == 403
+        assert client.request("GET", f"/analyses/{aid}/rag-explanation?saved_only=true").status_code == 403
+        # Non-existent analysis returns 404
+        assert client.request("GET", f"/analyses/{uuid.uuid4()}/report/pdf").status_code == 404
+        test_app.dependency_overrides[require_authenticated_user] = orig_override
+
+        # Unauthenticated request fails with 401 when no Bearer token is provided
+        del test_app.dependency_overrides[require_authenticated_user]
+        import anyio
+        import httpx
+
+        async def _check_unauth():
+            transport = httpx.ASGITransport(app=test_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await ac.get(f"/analyses/{aid}/report/pdf")
+
+        res_unauth = anyio.run(_check_unauth)
+        assert res_unauth.status_code == 401
         monkeypatch.setattr(analyses_router, "rag_explanation_service", RagExplanationService())

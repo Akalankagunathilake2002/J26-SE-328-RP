@@ -299,7 +299,7 @@ test("CareerReadinessResultContent renders humanized education/experience, non-s
   assert.doesNotMatch(html, /GraphQL/);
   assert.match(html, /Explain/);
   assert.match(html, /Evidence-Grounded Explanation/);
-  assert.match(html, /Generate detailed AI explanation/);
+  assert.match(html, /Generate Detailed AI Explanation/);
   assert.match(html, /View Report/);
   assert.match(html, /Download PDF/);
 });
