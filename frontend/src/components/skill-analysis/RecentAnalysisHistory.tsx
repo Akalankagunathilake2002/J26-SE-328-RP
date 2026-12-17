@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Clock,
   Download,
-  ExternalLink,
   Loader2,
   RefreshCw,
   Search,
@@ -32,10 +31,7 @@ import {
   readinessApi,
   type AnalysisHistoryItem,
 } from "@/lib/readinessApi";
-import {
-  downloadCareerReadinessReport,
-  viewCareerReadinessReport,
-} from "@/lib/reportGenerator";
+import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
 
 const PAGE_SIZE = 10;
 
@@ -160,21 +156,6 @@ export function RecentAnalysisHistory({
     }
   };
 
-  const handleViewReport = async (analysisId: string, roleName?: string) => {
-    if (downloadingId) return;
-    setDownloadingId(analysisId);
-    setDownloadError(null);
-    try {
-      await viewCareerReadinessReport(analysisId, roleName, studentName);
-    } catch (err) {
-      setDownloadError(
-        err instanceof Error ? err.message : "Failed to open PDF report. Please try again.",
-      );
-    } finally {
-      setDownloadingId(null);
-    }
-  };
-
   const handleDownloadReport = async (analysisId: string, roleName?: string) => {
     if (downloadingId) return;
     setDownloadingId(analysisId);
@@ -205,7 +186,7 @@ export function RecentAnalysisHistory({
                 Saved Analysis History
               </h2>
               <p className="text-xs text-[#5f5f5f]">
-                Reopen immutable snapshots or download two-page readiness reports
+                Reopen immutable snapshots or download readiness PDF reports
               </p>
             </div>
           </div>
@@ -299,29 +280,29 @@ export function RecentAnalysisHistory({
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[740px] border-collapse text-left">
-            <thead>
+        <div>
+          <table className="w-full border-collapse text-left">
+            <thead className="hidden md:table-header-group">
               <tr className="border-b border-[#e4dfd5] bg-[#faf8f4] text-[11px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
-                <th scope="col" className="w-[36%] min-w-[210px] px-5 py-3.5 text-left">
+                <th scope="col" className="px-5 py-3.5 text-left">
                   Target Role / Vacancy
                 </th>
-                <th scope="col" className="w-[26%] min-w-[170px] px-4 py-3.5 text-center">
+                <th scope="col" className="w-[24%] px-4 py-3.5 text-center">
                   Readiness / Status
                 </th>
-                <th scope="col" className="w-[16%] min-w-[120px] px-4 py-3.5 text-center">
+                <th scope="col" className="w-[16%] px-4 py-3.5 text-center">
                   Date
                 </th>
-                <th scope="col" className="w-[22%] min-w-[190px] px-5 py-3.5 text-center">
+                <th scope="col" className="w-[22%] px-5 py-3.5 text-right">
                   Actions
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#efebe3] text-sm">
+            <tbody className="block divide-y divide-[#efebe3] text-sm md:table-row-group">
               {loading && filteredItems.length === 0 ? (
                 [1, 2, 3].map((idx) => (
-                  <tr key={`skeleton-${idx}`} className="animate-pulse">
-                    <td className="px-5 py-4">
+                  <tr key={`skeleton-${idx}`} className="block animate-pulse p-4 md:table-row md:p-0">
+                    <td className="block md:table-cell md:px-5 md:py-4">
                       <div className="flex items-center gap-3">
                         <div className="size-9 rounded-xl bg-[#ebe9e3]" />
                         <div className="space-y-1.5">
@@ -330,20 +311,20 @@ export function RecentAnalysisHistory({
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-4 text-center">
-                      <div className="mx-auto h-3 w-32 rounded-full bg-[#ebe9e3]" />
+                    <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
+                      <div className="h-3 w-32 rounded-full bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="px-4 py-4 text-center">
-                      <div className="mx-auto h-3 w-24 rounded bg-[#ebe9e3]" />
+                    <td className="block pt-2 md:table-cell md:px-4 md:py-4 md:text-center">
+                      <div className="h-3 w-24 rounded bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="px-5 py-4 text-center">
-                      <div className="mx-auto h-8 w-32 rounded-xl bg-[#ebe9e3]" />
+                    <td className="block pt-3 md:table-cell md:px-5 md:py-4 md:text-right">
+                      <div className="h-8 w-32 rounded-xl bg-[#ebe9e3] md:ml-auto" />
                     </td>
                   </tr>
                 ))
               ) : filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-5 py-12 text-center">
+                <tr className="block md:table-row">
+                  <td colSpan={4} className="block px-5 py-12 text-center md:table-cell">
                     <Briefcase className="mx-auto mb-2.5 size-8 text-[#8b867d]" aria-hidden="true" />
                     <p className="text-sm font-semibold text-[#141413]">No matching analyses found</p>
                     <p className="mx-auto mt-1 max-w-sm text-xs text-[#5f5f5f]">
@@ -364,14 +345,17 @@ export function RecentAnalysisHistory({
                   const isRowDownloading = downloadingId === analysisId;
 
                   return (
-                    <tr key={analysisId} className="transition-colors hover:bg-[#faf8f4]">
-                      <td className="px-5 py-4 text-left">
+                    <tr
+                      key={analysisId}
+                      className="block p-4 transition-colors hover:bg-[#faf8f4] md:table-row md:p-0"
+                    >
+                      <td className="block text-left md:table-cell md:px-5 md:py-4">
                         <div className="flex items-center gap-3">
                           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
                             <Briefcase className="size-4" aria-hidden="true" />
                           </span>
                           <div className="flex min-w-0 flex-col">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="truncate text-sm font-semibold text-[#141413]">
                                 {roleName}
                               </span>
@@ -388,7 +372,7 @@ export function RecentAnalysisHistory({
                         </div>
                       </td>
 
-                      <td className="px-4 py-4 text-center">
+                      <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
                         {isFailed ? (
                           <div
                             className="inline-flex flex-col items-center"
@@ -407,7 +391,7 @@ export function RecentAnalysisHistory({
                         ) : score === null ? (
                           <span className="text-xs font-medium text-[#5f5f5f]">Unavailable</span>
                         ) : (
-                          <div className="mx-auto flex max-w-[180px] items-center justify-center gap-2.5">
+                          <div className="flex max-w-[180px] items-center gap-2.5 md:mx-auto md:justify-center">
                             <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#ebe9e3]">
                               <div
                                 className="h-full rounded-full bg-[#5b3df5] transition-all duration-500"
@@ -423,12 +407,12 @@ export function RecentAnalysisHistory({
                         )}
                       </td>
 
-                      <td className="whitespace-nowrap px-4 py-4 text-center text-xs text-[#5f5f5f]">
+                      <td className="block pt-2 text-xs text-[#5f5f5f] md:table-cell md:whitespace-nowrap md:px-4 md:py-4 md:text-center">
                         {formatAnalysisDate(item.started_at || item.createdAt)}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-center">
-                        <div className="inline-flex items-center justify-center gap-2">
+                      <td className="block pt-3 md:table-cell md:whitespace-nowrap md:px-5 md:py-4 md:text-right">
+                        <div className="flex flex-wrap items-center gap-2 md:inline-flex md:justify-end">
                           <button
                             type="button"
                             disabled={isRowLoading || isRowDownloading}
@@ -447,21 +431,7 @@ export function RecentAnalysisHistory({
                           </button>
                           <button
                             type="button"
-                            disabled={!isCompleted || isRowDownloading}
-                            onClick={() => handleViewReport(analysisId, roleName)}
-                            className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
-                            title={
-                              isCompleted
-                                ? "View Career Readiness PDF report in new tab"
-                                : "PDF report is only available for completed analyses"
-                            }
-                          >
-                            <ExternalLink className="size-3" aria-hidden="true" />
-                            <span>View Report</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!isCompleted || isRowDownloading}
+                            disabled={!isCompleted || isRowDownloading || isRowLoading}
                             onClick={() => handleDownloadReport(analysisId, roleName)}
                             className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
                             title={

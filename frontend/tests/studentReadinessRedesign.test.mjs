@@ -203,6 +203,11 @@ test("RecentAnalysisHistory renders search, type/status filters, and ROLE/VACANC
   assert.match(html, /Cloud Intern/);
   assert.match(html, /84%/);
   assert.match(html, /Failed/);
+  assert.match(html, />View</);
+  assert.match(html, />Download PDF</);
+  assert.doesNotMatch(html, /View Report/);
+  assert.doesNotMatch(html, /min-w-\[740px\]/);
+  assert.match(html, /md:table-row/);
 });
 
 test("CareerReadinessResultContent renders humanized education/experience, non-scored extended skills, and progressive RAG explanation controls", () => {
