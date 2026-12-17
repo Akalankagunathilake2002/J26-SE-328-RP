@@ -50,6 +50,7 @@ class EducationAssessmentResult:
     accepted_fields: tuple[str, ...]
     completion_requirement: str
     is_mandatory: bool | None
+    outcome_detail: str = "NOT_MET"
 
 
 def _extract_attr(obj: Any, name: str, default: Any = None) -> Any:
@@ -134,27 +135,51 @@ def _evaluate_pair(
             qualification_match = True
             qual_note = f"Qualification '{stu.qualification_level}' matches required level."
         else:
-            qualification_match = False
+            # Do not invent equivalence rules across non-SLQF or unmapped qualification frameworks
+            qualification_match = None
             qual_note = (
-                f"Qualification '{stu.qualification_level}' could not satisfy "
-                f"'{req.qualification_level}'."
+                f"Equivalence between '{stu.qualification_level or 'unspecified'}' and "
+                f"'{req.qualification_level or 'unspecified'}' is not supported by an authoritative mapping; "
+                "cannot confirm qualification match."
             )
 
     completion_match = _check_completion(req.completion_requirement, stu.completion_status)
     field_match, field_note = _match_field_of_study(req.accepted_fields, stu.field_of_study)
+    has_field_restriction = any(_normalize_text(f) for f in req.accepted_fields)
 
     stu_comp_upper = (stu.completion_status or "").strip().upper()
     req_comp_upper = (req.completion_requirement or "COMPLETED").strip().upper()
 
-    if qualification_match is True and completion_match and (field_match is True or field_match is None and not req.accepted_fields):
+    if (
+        qualification_match is True
+        and completion_match
+        and (field_match is True or (field_match is None and not has_field_restriction))
+    ):
         status = EducationAssessmentStatus.MET
+        outcome_detail = "MET"
         status_rank = 3
+    elif qualification_match is None:
+        if stu_comp_upper == "NOT_COMPLETED":
+            status = EducationAssessmentStatus.NOT_MET
+            outcome_detail = "NOT_MET"
+            status_rank = 1
+        else:
+            status = EducationAssessmentStatus.PARTIAL_OR_IN_PROGRESS
+            outcome_detail = "INSUFFICIENT_INFORMATION"
+            status_rank = 2
     elif qualification_match is True and stu_comp_upper != "NOT_COMPLETED":
         # Meets qualification level but still studying or field differs / missing
         status = EducationAssessmentStatus.PARTIAL_OR_IN_PROGRESS
+        if not completion_match and stu_comp_upper == "IN_PROGRESS":
+            outcome_detail = "IN_PROGRESS"
+        elif field_match is None and has_field_restriction:
+            outcome_detail = "INSUFFICIENT_INFORMATION"
+        else:
+            outcome_detail = "PARTIAL"
         status_rank = 2
     else:
         status = EducationAssessmentStatus.NOT_MET
+        outcome_detail = "NOT_MET"
         status_rank = 1
 
     notes: list[str] = [qual_note]
@@ -189,6 +214,7 @@ def _evaluate_pair(
         accepted_fields=tuple(req.accepted_fields),
         completion_requirement=req.completion_requirement,
         is_mandatory=req.is_mandatory,
+        outcome_detail=outcome_detail,
     )
     return sort_key, result
 
@@ -251,6 +277,7 @@ def assess_education_requirements(
                     accepted_fields=req.accepted_fields,
                     completion_requirement=req.completion_requirement,
                     is_mandatory=req.is_mandatory,
+                    outcome_detail=EducationAssessmentStatus.STUDENT_DATA_UNAVAILABLE,
                 )
             )
             continue

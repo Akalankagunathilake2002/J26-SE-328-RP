@@ -676,7 +676,8 @@ test("11. deriveOverviewStats handles scored items and null/failed-only history 
   );
   assert.equal(onlyFailedAndProcessing.overallReadiness, null);
   assert.equal(onlyFailedAndProcessing.matchPercentage, null);
-  assert.equal(onlyFailedAndProcessing.analysesCompleted, 2);
+  // FAILED + PROCESSING runs must NOT be counted as completed
+  assert.equal(onlyFailedAndProcessing.analysesCompleted, 0);
   assert.equal(onlyFailedAndProcessing.rolesExplored, 2);
   assert.equal(onlyFailedAndProcessing.readinessTrend, "No scored evaluations yet");
 
@@ -1419,4 +1420,182 @@ test("20. Fix 4: reportGenerator renders Education, Experience, UNASSESSED count
   assert.equal(html.includes("General Experience Accepted"), true);
   assert.equal(html.includes("Data Analyst Intern"), true);
   assert.equal(html.includes("9 mo counted"), true);
+});
+
+test("21. downloadCareerReadinessReport routes through authenticated student proxy and rejects missing data", async () => {
+  const { downloadCareerReadinessReport } = mods.reportGeneratorModule;
+  const requestedUrls = [];
+  let capturedBlob = null;
+  const prevWindow = globalThis.window;
+  const prevCreateObjectURL = globalThis.URL.createObjectURL;
+
+  globalThis.URL.createObjectURL = (blob) => {
+    capturedBlob = blob;
+    return "blob:proxy-report";
+  };
+  globalThis.window = {
+    open() {
+      return { focus() {} };
+    },
+  };
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    requestedUrls.push(u);
+    // Reject any direct unauthenticated backend URL
+    if (!u.startsWith("/api/readiness/student/analyses/")) {
+      return Response.json({ detail: "Not authenticated" }, { status: 401 });
+    }
+    if (u.endsWith("/report")) {
+      return Response.json({
+        analysisId: "ana-proxy-1",
+        roleName: "QA Engineer",
+        readinessSummary: {
+          readinessScore: 72.5,
+          tier: "Moderate Readiness",
+          interpretation: "Solid baseline.",
+          totalRequirements: 1,
+          assessableRequirements: 1,
+          satisfiedCount: 1,
+          partialCount: 0,
+          deficientCount: 0,
+          missingCount: 0,
+          unassessedCount: 0,
+        },
+        skillExplanations: [],
+        priorityExplanations: [],
+      });
+    }
+    return Response.json({
+      analysis_id: "ana-proxy-1",
+      user_id: "u1",
+      user_skill_profile_id: "usp1",
+      industry_profile_id: "ip1",
+      ssks_knowledge_version: "2026.12",
+      role_id: "RL-3",
+      role_name: "QA Engineer",
+      career_level: "JUNIOR",
+      matching_method: "RELATIONSHIP_AWARE",
+      scoring_config_version: "1.0",
+      readiness_percentage: 72.5,
+      baseline_readiness_percentage: 72.5,
+      status: "COMPLETED",
+      started_at: "2026-12-05T10:00:00Z",
+      completed_at: "2026-12-05T10:00:05Z",
+      skill_results: [],
+      priority_skills: [],
+    });
+  };
+
+  try {
+    await downloadCareerReadinessReport("ana-proxy-1");
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.URL.createObjectURL = prevCreateObjectURL;
+  }
+
+  assert.deepEqual(requestedUrls.sort(), [
+    "/api/readiness/student/analyses/ana-proxy-1",
+    "/api/readiness/student/analyses/ana-proxy-1/report",
+  ]);
+  assert.ok(capturedBlob !== null);
+  const html = await capturedBlob.text();
+  assert.equal(html.includes(">73%<"), true);
+
+  // When both proxy calls fail, throw clear diagnostic error
+  globalThis.fetch = async () => Response.json({ detail: "Not found" }, { status: 404 });
+  await assert.rejects(
+    () => downloadCareerReadinessReport("ana-missing"),
+    /Unable to retrieve report details from the readiness engine\./,
+  );
+});
+
+test("22. fetchDetailedAnalysisResult aligns missingCount with MISSING + DEFICIENT across mixed results", async () => {
+  const { fetchDetailedAnalysisResult, isMatchedSkillResult, isMissingSkillResult, isUnassessedSkillResult } =
+    mods.readinessApiModule;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/report")) {
+      return Response.json({
+        analysisId: "ana-mixed",
+        roleName: "Data Analyst",
+        readinessSummary: {
+          readinessScore: 50,
+          tier: "Developing Readiness",
+          interpretation: "Mixed skills.",
+          totalRequirements: 4,
+          assessableRequirements: 3,
+          satisfiedCount: 1,
+          partialCount: 0,
+          deficientCount: 1,
+          missingCount: 1,
+          unassessedCount: 1,
+        },
+        skillExplanations: [],
+        priorityExplanations: [],
+      });
+    }
+    return Response.json({
+      analysis_id: "ana-mixed",
+      user_id: "u1",
+      user_skill_profile_id: "usp1",
+      industry_profile_id: "ip1",
+      ssks_knowledge_version: "2026.12",
+      role_id: "RL-17",
+      role_name: "Data Analyst",
+      career_level: "JUNIOR",
+      matching_method: "RELATIONSHIP_AWARE",
+      scoring_config_version: "1.0",
+      readiness_percentage: 50,
+      baseline_readiness_percentage: 50,
+      status: "COMPLETED",
+      started_at: "2026-12-05T10:00:00Z",
+      completed_at: "2026-12-05T10:00:05Z",
+      skill_results: [
+        { id: "1", industry_requirement_id: "r1", required_skill_name: "SQL", match_type: "EXACT", result_status: "MATCHED" },
+        { id: "2", industry_requirement_id: "r2", required_skill_name: "Python", match_type: "EXACT", result_status: "DEFICIENT" },
+        { id: "3", industry_requirement_id: "r3", required_skill_name: "Tableau", match_type: "NONE", result_status: "MISSING" },
+        { id: "4", industry_requirement_id: "r4", required_skill_name: "Legacy BI", match_type: "UNASSESSED", result_status: "UNASSESSED" },
+      ],
+      priority_skills: [],
+    });
+  };
+
+  const detail = await fetchDetailedAnalysisResult("ana-mixed", { useStudentProxy: true });
+  assert.equal(detail.matchedCount, detail.skills.filter(isMatchedSkillResult).length);
+  assert.equal(detail.missingCount, detail.skills.filter(isMissingSkillResult).length);
+  assert.equal(detail.unassessedCount, detail.skills.filter(isUnassessedSkillResult).length);
+  assert.equal(detail.matchedCount, 1);
+  assert.equal(detail.missingCount, 2);
+  assert.equal(detail.deficientCount, 1);
+  assert.equal(detail.unassessedCount, 1);
+});
+
+test("23. deriveOverviewStats separates COMPLETED, FAILED, and PENDING statuses and uses completedTotal", () => {
+  const { deriveOverviewStats } = mods.readinessApiModule;
+  const items = [
+    { analysis_id: "1", status: "COMPLETED", readiness_percentage: 80, industry_profile_id: "p1", role_name: "Backend" },
+    { analysis_id: "2", status: "FAILED", readiness_percentage: null, industry_profile_id: "p2", role_name: "Frontend" },
+    { analysis_id: "3", status: "PENDING", readiness_percentage: null, industry_profile_id: "p3", role_name: "DevOps" },
+  ];
+
+  // Even if totalCount is 25 (e.g. lifetime total), completedTotal=12 is authoritative for analysesCompleted
+  const stats = deriveOverviewStats(items, 25, 12);
+  assert.equal(stats.analysesCompleted, 12);
+  assert.equal(stats.overallReadiness, 80);
+  assert.equal(stats.analysesTrend, "12 completed of 25 total");
+
+  // When all items fit in page, completedTotal defaults to COMPLETED item count (not totalCount)
+  const localStats = deriveOverviewStats(items, 3);
+  assert.equal(localStats.analysesCompleted, 1);
+  assert.equal(localStats.analysesTrend, "3 total (1 failed, 1 pending)");
+});
+
+test("24. StartAnalysisPanel delegates result modal to onAnalysisSuccess when provided", () => {
+  const src = fs.readFileSync(
+    path.resolve(process.cwd(), "src/components/skill-analysis/StartAnalysisPanel.tsx"),
+    "utf8",
+  );
+  assert.equal(src.includes("if (onAnalysisSuccess)"), true);
+  assert.equal(src.includes("onAnalysisSuccess(analysisResult.analysisId, analysisResult);"), true);
 });

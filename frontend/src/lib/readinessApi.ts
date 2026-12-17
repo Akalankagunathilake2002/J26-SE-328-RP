@@ -141,12 +141,29 @@ export interface ProfileGovernanceCapabilities {
   missing_upstream_contracts: string[];
 }
 
+export interface SelectionPreview {
+  policy_version: string;
+  profile_type: string;
+  demand_threshold: number | null;
+  max_core_count: number | null;
+  min_fallback_count: number | null;
+  original_requirement_count: number;
+  eligible_requirement_count: number;
+  selected_core_count: number;
+  extended_requirement_count: number;
+  excluded_invalid_count: number;
+  extended_requirement_ids?: string[];
+  excluded_requirement_ids?: string[];
+}
+
 export interface IndustryProfileDetailResponse extends IndustryProfileItem {
   description?: string | null;
   observed_titles?: string[];
   snapshot_profile_status?: string | null;
   eligibility_reason?: string | null;
   requirements?: IndustryProfileRequirementItem[];
+  core_requirement_ids?: string[];
+  selection_preview?: SelectionPreview | null;
   education_requirements?: IndustryProfileEducationItem[];
   experience_requirements?: IndustryProfileExperienceItem[];
   version_history?: IndustryProfileVersionItem[];
@@ -243,10 +260,14 @@ export interface AnalysisCreatePayload {
   user_id?: string;
   user_skill_profile_id?: string;
   role_id?: string;
+  career_level?: string;
+  domain_id?: string;
+  target_type?: "ROLE" | "VACANCY";
   industry_profile_id?: string;
   matching_method?: string;
   scoring_config_version?: string;
   snapshot_id?: string;
+  questionnaire_responses?: Array<Record<string, unknown>>;
 }
 
 export interface PrioritySkillItem {
@@ -756,7 +777,58 @@ export const readinessApi = {
       `Failed to retrieve analysis explanation report for ${analysisId}`,
     );
   },
+
+  async getStudentRagExplanation(
+    analysisId: string,
+    params?: { explanation_type?: string; target_id?: string },
+  ): Promise<RagExplanationResponse> {
+    const query = new URLSearchParams();
+    if (params?.explanation_type) query.set("explanation_type", params.explanation_type);
+    if (params?.target_id) query.set("target_id", params.target_id);
+    const qs = query.toString();
+    return fetchReadinessJson<RagExplanationResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/rag-explanation${qs ? `?${qs}` : ""}`,
+      `Failed to retrieve AI explanation for ${analysisId}`,
+    );
+  },
+
+  async generateStudentRagExplanation(
+    analysisId: string,
+    payload: { explanation_type: string; target_id?: string; regenerate?: boolean },
+  ): Promise<RagExplanationResponse> {
+    return fetchReadinessJson<RagExplanationResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/rag-explanation`,
+      `Failed to generate AI explanation for ${analysisId}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
 };
+
+export interface RagSupportingEvidenceItem {
+  source_id: string;
+  source_type: string;
+  provenance: string;
+  fact: string;
+}
+
+export interface RagExplanationResponse {
+  summary: string;
+  explanation: string;
+  supporting_evidence: RagSupportingEvidenceItem[];
+  evidence_limitations: string[];
+  practical_next_steps: string[];
+  source_references: string[];
+  facts_vs_recommendations_separated: boolean;
+  generated_at: string;
+  model_version: string;
+  prompt_version: string;
+  is_fallback: boolean;
+  fallback_reason?: string | null;
+}
 
 // Formatted role or vacancy option for the target selector
 export interface TargetRoleOption {
@@ -890,6 +962,24 @@ export interface DetailedAnalysisResult {
   prioritySkills: ReadinessPrioritySkill[];
   educationResults?: ReadinessEducationResult[];
   experienceResults?: ReadinessExperienceResult[];
+  selectionDiagnostics?: Record<string, unknown> | null;
+  extendedRequirements?: Array<{
+    requirementId?: string;
+    skillId?: string | null;
+    standardName?: string;
+    demandWeight?: number | null;
+    demandFrequency?: number | null;
+    skillType?: string | null;
+    requiredProficiencyLevel?: string | null;
+    reason?: string;
+    rank?: number | null;
+  }>;
+  questionnaireSummary?: {
+    rubricVersion?: string;
+    selfReportedDisclaimer?: string;
+    responseCount?: number;
+    responses?: Array<Record<string, unknown>>;
+  } | null;
 }
 
 // Converts a 0-1 normalized C04/baseline score into a 0-100 percentage at presentation boundaries
@@ -1032,19 +1122,39 @@ export function formatAnalysisDate(dateString?: string | null): string {
 export function deriveOverviewStats(
   items: AnalysisHistoryItem[] = [],
   totalCount = 0,
+  completedTotal?: number,
 ): OverviewMetrics {
-  const scoredCompleted = items.filter(
-    (a) => a.status === "COMPLETED" && extractHistoryReadinessPercentage(a) !== null,
+  const completedItems = items.filter((a) => a.status === "COMPLETED");
+  const failedCount = items.filter((a) => a.status === "FAILED").length;
+  const pendingCount = items.filter(
+    (a) => a.status === "PENDING" || a.status === "PROCESSING",
+  ).length;
+  const authoritativeCompletedCount =
+    typeof completedTotal === "number" && Number.isFinite(completedTotal)
+      ? Math.max(0, completedTotal)
+      : completedItems.length;
+
+  const scoredCompleted = completedItems.filter(
+    (a) => extractHistoryReadinessPercentage(a) !== null,
   );
 
   if (scoredCompleted.length === 0) {
-    const hasFailed = items.some((a) => a.status === "FAILED");
+    const hasFailed = failedCount > 0;
     const totalInitiated = totalCount || items.length;
+    const trendParts: string[] = [];
+    if (failedCount > 0) trendParts.push(`${failedCount} failed`);
+    if (pendingCount > 0) trendParts.push(`${pendingCount} pending`);
+    const breakdown =
+      totalInitiated === 0
+        ? "Start your first analysis"
+        : trendParts.length > 0
+          ? `${totalInitiated} total (${trendParts.join(", ")})`
+          : `${totalInitiated} total initiated`;
     return {
       overallReadiness: null,
       readinessTrend: hasFailed ? "No scored evaluations yet" : "No analyses yet",
-      analysesCompleted: totalInitiated,
-      analysesTrend: totalInitiated === 0 ? "Start your first analysis" : `${totalInitiated} total initiated`,
+      analysesCompleted: authoritativeCompletedCount,
+      analysesTrend: breakdown,
       topMatchingRole: "No roles\nevaluated",
       matchPercentage: null,
       rolesExplored: new Set(items.map((a) => a.industry_profile_id || a.role_id || a.roleId)).size,
@@ -1090,11 +1200,20 @@ export function deriveOverviewStats(
   ).size;
 
   const totalInitiated = totalCount || items.length;
+  const statusNotes: string[] = [];
+  if (failedCount > 0) statusNotes.push(`${failedCount} failed`);
+  if (pendingCount > 0) statusNotes.push(`${pendingCount} pending`);
+  const analysesTrend =
+    totalInitiated > items.length
+      ? `${authoritativeCompletedCount} completed of ${totalInitiated} total`
+      : statusNotes.length > 0
+        ? `${totalInitiated} total (${statusNotes.join(", ")})`
+        : `${authoritativeCompletedCount} completed`;
   return {
     overallReadiness: avgScore,
     readinessTrend,
-    analysesCompleted: totalInitiated,
-    analysesTrend: totalInitiated > items.length ? `Showing ${items.length} of ${totalInitiated}` : `${scoredCompleted.length} completed`,
+    analysesCompleted: authoritativeCompletedCount,
+    analysesTrend,
     topMatchingRole: topRoleDisplay,
     matchPercentage: Math.round(maxScore),
     rolesExplored: distinctRoles,
@@ -1228,10 +1347,14 @@ export async function fetchDetailedAnalysisResult(
     report?.readinessSummary?.assessableRequirements ??
     Math.max(0, totalRequirements - unassessedCount);
 
+  const deficientCount =
+    report?.readinessSummary?.deficientCount ??
+    skills.filter((s) => (s.resultStatus || "").toUpperCase() === "DEFICIENT").length;
+
   const missingCount =
-    report !== null
-      ? (report.readinessSummary?.missingCount ?? 0)
-      : skills.filter((s) => isMissingSkillResult(s)).length;
+    skills.length > 0
+      ? skills.filter((s) => isMissingSkillResult(s)).length
+      : (report?.readinessSummary?.missingCount ?? 0) + deficientCount;
 
   const satisfiedCount =
     report?.readinessSummary?.satisfiedCount ??
@@ -1254,8 +1377,6 @@ export async function fetchDetailedAnalysisResult(
           ? s.satisfaction >= 0.999
           : s.resultStatus === "MATCHED" || s.resultStatus === "SATISFIED"),
     ).length;
-
-  const deficientCount = report?.readinessSummary?.deficientCount ?? 0;
 
   const matchedCount = skills.filter((s) => isMatchedSkillResult(s)).length;
 
@@ -1463,5 +1584,17 @@ export async function fetchDetailedAnalysisResult(
     prioritySkills,
     educationResults,
     experienceResults,
+    selectionDiagnostics:
+      ((detail as unknown as Record<string, unknown>).selection_diagnostics as Record<string, unknown> | null) ??
+      ((report as unknown as Record<string, unknown> | null)?.selectionDiagnostics as Record<string, unknown> | null) ??
+      null,
+    extendedRequirements:
+      ((detail as unknown as Record<string, unknown>).extended_requirements as DetailedAnalysisResult["extendedRequirements"]) ??
+      ((report as unknown as Record<string, unknown> | null)?.extendedRequirements as DetailedAnalysisResult["extendedRequirements"]) ??
+      [],
+    questionnaireSummary:
+      ((detail as unknown as Record<string, unknown>).questionnaire_summary as DetailedAnalysisResult["questionnaireSummary"]) ??
+      ((report as unknown as Record<string, unknown> | null)?.questionnaireSummary as DetailedAnalysisResult["questionnaireSummary"]) ??
+      null,
   };
 }

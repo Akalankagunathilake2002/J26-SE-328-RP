@@ -1360,8 +1360,9 @@ def test_null_student_proficiency_not_coerced_to_zero_in_service_persistence():
         assert py_sr.match_type == "EXACT"
         assert py_sr.user_proficiency_score is None
         assert py_sr.proficiency_alignment is None
-        assert py_sr.readiness_satisfaction == Decimal("1.0000")
-        assert py_sr.result_status == "MATCHED"
+        # Industry requires proficiency (0.8000) and student is NOT_ASSESSED -> 0.0000 satisfaction
+        assert py_sr.readiness_satisfaction == Decimal("0.0000")
+        assert py_sr.result_status == "MISSING"
 
         docker_sr = sync_session.execute(
             select(AnalysisSkillResult).where(
@@ -1391,7 +1392,8 @@ def test_null_student_proficiency_not_coerced_to_zero_in_service_persistence():
             service.get_or_generate_explanation_report(async_session, analysis.analysis_id)
         )
         assert fallback_report is not None
-        assert fallback_report.readinessSummary.missingCount == 1
+        # Python (NOT_ASSESSED vs required 0.8000) and Docker (NONE) both classify as MISSING
+        assert fallback_report.readinessSummary.missingCount == 2
         assert fallback_report.readinessSummary.unassessedCount == 0
         assert (
             sync_session.execute(

@@ -7,6 +7,16 @@ from uuid import UUID
 
 AVG_DAYS_PER_MONTH = 365.25 / 12.0
 
+_ACADEMIC_OR_PROJECT_TYPES = frozenset(
+    {
+        "ACADEMIC",
+        "ACADEMIC_PROJECT",
+        "PROJECT",
+        "UNIVERSITY_PROJECT",
+        "COURSEWORK",
+    }
+)
+
 
 class ExperienceAssessmentStatus:
     MET = "MET"
@@ -66,6 +76,7 @@ class ExperienceAssessmentResult:
     relevant_experience_required: bool | None
     accepted_experience_types: tuple[str, ...]
     evidence: tuple[ExperienceEvidenceAssessment, ...] = field(default_factory=tuple)
+    outcome_detail: str = "NOT_MET"
 
 
 def _extract_attr(obj: Any, name: str, default: Any = None) -> Any:
@@ -86,10 +97,10 @@ def _is_relevant_experience(
     target_role_id: str | None,
     target_candidate_role_id: UUID | str | None,
     target_role_title: str | None,
-) -> tuple[bool, str]:
+) -> tuple[bool | None, str]:
     if relevant_required is None:
         return (
-            True,
+            None,
             "Relevance requirement is unspecified by the industry profile; evaluated on experience type and dates.",
         )
     if not relevant_required:
@@ -107,6 +118,12 @@ def _is_relevant_experience(
 
     norm_title = _normalize_text(target_role_title)
     norm_pos = _normalize_text(exp.position)
+    if not norm_pos or (not norm_title and not target_role_id and not target_candidate_role_id):
+        return (
+            None,
+            "Target role or student position details are missing; relevance cannot be confirmed.",
+        )
+
     if norm_title and norm_pos:
         if norm_pos == norm_title:
             return True, f"Position '{exp.position}' matches target role '{target_role_title}'."
@@ -268,6 +285,7 @@ def assess_experience_requirements(
                     relevant_experience_required=req.relevant_experience_required,
                     accepted_experience_types=req.accepted_experience_types,
                     evidence=(),
+                    outcome_detail="NO_STUDENT_EXPERIENCE",
                 )
             )
             continue
@@ -280,6 +298,8 @@ def assess_experience_requirements(
 
         any_type_match = False
         any_relevance_match = False
+        unclear_relevance_count = 0
+        missing_date_count = 0
         eligible_intervals: list[tuple[int, date, date]] = []
         preliminary_evidence: dict[int, tuple[bool, str | None, str | None]] = {}
 
@@ -296,6 +316,17 @@ def assess_experience_requirements(
                 )
                 continue
 
+            if not accepted_types and exp_type_upper in _ACADEMIC_OR_PROJECT_TYPES:
+                preliminary_evidence[idx] = (
+                    True,
+                    (
+                        f"Academic or project experience ('{exp.experience_type}') is not counted as "
+                        "professional employment unless explicitly accepted by the target requirement."
+                    ),
+                    None,
+                )
+                continue
+
             any_type_match = True
             is_relevant, rel_note = _is_relevant_experience(
                 exp,
@@ -304,12 +335,17 @@ def assess_experience_requirements(
                 target_candidate_role_id,
                 target_role_title,
             )
-            if not is_relevant:
+            if is_relevant is False:
+                preliminary_evidence[idx] = (True, rel_note, rel_note)
+                continue
+            if is_relevant is None and req.relevant_experience_required is True:
+                unclear_relevance_count += 1
                 preliminary_evidence[idx] = (True, rel_note, rel_note)
                 continue
 
             any_relevance_match = True
             if eff_start is None or eff_end is None or eff_end < eff_start:
+                missing_date_count += 1
                 preliminary_evidence[idx] = (
                     True,
                     "Missing or invalid start/end dates; duration cannot be verified.",
@@ -368,36 +404,64 @@ def assess_experience_requirements(
         if required_months is None:
             if qualifying_months > 0:
                 status = ExperienceAssessmentStatus.MET
+                outcome_detail = "MET"
                 notes = (
                     f"Minimum years not specified; student demonstrates {qualifying_months} "
                     f"qualifying month(s)."
                 )
+            elif missing_date_count > 0 or unclear_relevance_count > 0:
+                status = ExperienceAssessmentStatus.STUDENT_DATA_UNAVAILABLE
+                outcome_detail = (
+                    "RELEVANCE_UNCLEAR"
+                    if unclear_relevance_count > 0 and missing_date_count == 0
+                    else "INSUFFICIENT_INFORMATION"
+                )
+                notes = (
+                    "Student has recorded experience, but duration or role relevance could not be "
+                    "verified from the available evidence."
+                )
             else:
                 status = ExperienceAssessmentStatus.NOT_MET
+                outcome_detail = "NOT_MET"
                 notes = (
                     "Minimum years not specified, and no student experience records met "
                     "type, relevance, and date verification checks."
                 )
         elif required_months == 0:
             status = ExperienceAssessmentStatus.MET
+            outcome_detail = "MET"
             notes = (
                 f"Requirement specifies 0 months minimum; student demonstrates "
                 f"{qualifying_months} qualifying month(s)."
             )
         elif qualifying_months >= required_months:
             status = ExperienceAssessmentStatus.MET
+            outcome_detail = "MET"
             notes = (
                 f"Meets minimum {required_months} month(s) requirement with "
                 f"{qualifying_months} qualifying month(s)."
             )
         elif qualifying_months > 0:
             status = ExperienceAssessmentStatus.PARTIAL
+            outcome_detail = "PARTIAL"
             notes = (
                 f"Partially meets minimum {required_months} month(s) requirement with "
                 f"{qualifying_months} qualifying month(s)."
             )
+        elif missing_date_count > 0 or unclear_relevance_count > 0:
+            status = ExperienceAssessmentStatus.STUDENT_DATA_UNAVAILABLE
+            outcome_detail = (
+                "RELEVANCE_UNCLEAR"
+                if unclear_relevance_count > 0 and missing_date_count == 0
+                else "INSUFFICIENT_INFORMATION"
+            )
+            notes = (
+                f"Minimum {required_months} month(s) required, but student experience duration or "
+                "relevance could not be verified from available evidence."
+            )
         else:
             status = ExperienceAssessmentStatus.NOT_MET
+            outcome_detail = "NOT_MET"
             notes = (
                 f"Does not meet minimum {required_months} month(s) requirement: "
                 f"0 qualifying months verified."
@@ -416,6 +480,7 @@ def assess_experience_requirements(
                 relevant_experience_required=req.relevant_experience_required,
                 accepted_experience_types=req.accepted_experience_types,
                 evidence=tuple(evidence_items),
+                outcome_detail=outcome_detail,
             )
         )
 

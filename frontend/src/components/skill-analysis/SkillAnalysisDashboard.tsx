@@ -1,18 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight, Clock } from "lucide-react";
 
 import { CareerReadinessResultModal } from "./CareerReadinessResultModal";
 import { HeroSection } from "./HeroSection";
 import { OverviewCards } from "./OverviewCards";
 import { ProgressAndMatches } from "./ProgressAndMatches";
-import { RecentAnalysisHistory } from "./RecentAnalysisHistory";
 import { StartAnalysisPanel } from "./StartAnalysisPanel";
 import {
   deriveOverviewStats,
   fetchDetailedAnalysisResult,
   type DetailedAnalysisResult,
 } from "./types";
+import { STUDENT_CARD, STUDENT_SECONDARY_BUTTON } from "@/components/student/ui";
 import { readinessApi, type AnalysisHistoryItem } from "@/lib/readinessApi";
 
 interface SkillAnalysisDashboardProps {
@@ -21,7 +22,7 @@ interface SkillAnalysisDashboardProps {
   studentName?: string;
 }
 
-// Master coordinator connecting target role selection, history, overview, and result modals
+// Coordinator for initiating ROLE analyses, displaying compact readiness context, and opening the single result modal
 export function SkillAnalysisDashboard({
   userId,
   firstName,
@@ -29,23 +30,25 @@ export function SkillAnalysisDashboard({
 }: SkillAnalysisDashboardProps) {
   const [historyItems, setHistoryItems] = useState<AnalysisHistoryItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
+  const [completedCount, setCompletedCount] = useState<number | undefined>(undefined);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const [activeResult, setActiveResult] = useState<DetailedAnalysisResult | null>(null);
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
 
-  // Fetch paginated analysis history for the current authenticated user
   const fetchHistory = useCallback(async () => {
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const response = await readinessApi.listStudentAnalyses({
-        limit: 10,
-        offset: 0,
-      });
-      setHistoryItems(response.items || []);
-      setTotalCount(response.total ?? (response.items?.length || 0));
+      const [allResponse, completedResponse] = await Promise.all([
+        readinessApi.listStudentAnalyses({ limit: 100, offset: 0 }),
+        readinessApi.listStudentAnalyses({ status: "COMPLETED", limit: 1, offset: 0 }),
+      ]);
+      const items = allResponse.items || [];
+      setHistoryItems(items);
+      setTotalCount(allResponse.total ?? items.length);
+      setCompletedCount(completedResponse.total);
     } catch (err) {
       setHistoryError(
         err instanceof Error ? err.message : "Failed to load past analysis history.",
@@ -57,15 +60,16 @@ export function SkillAnalysisDashboard({
 
   useEffect(() => {
     let ignore = false;
-    readinessApi
-      .listStudentAnalyses({
-        limit: 10,
-        offset: 0,
-      })
-      .then((response) => {
+    Promise.all([
+      readinessApi.listStudentAnalyses({ limit: 100, offset: 0 }),
+      readinessApi.listStudentAnalyses({ status: "COMPLETED", limit: 1, offset: 0 }),
+    ])
+      .then(([allResponse, completedResponse]) => {
         if (ignore) return;
-        setHistoryItems(response.items || []);
-        setTotalCount(response.total ?? (response.items?.length || 0));
+        const items = allResponse.items || [];
+        setHistoryItems(items);
+        setTotalCount(allResponse.total ?? items.length);
+        setCompletedCount(completedResponse.total);
         setHistoryLoading(false);
       })
       .catch((err) => {
@@ -81,10 +85,9 @@ export function SkillAnalysisDashboard({
     };
   }, [userId]);
 
-  // Derive overview cards metrics dynamically from real history records
   const overviewStats = useMemo(() => {
-    return deriveOverviewStats(historyItems, totalCount);
-  }, [historyItems, totalCount]);
+    return deriveOverviewStats(historyItems, totalCount, completedCount);
+  }, [historyItems, totalCount, completedCount]);
 
   const syncAnalysisIdQueryParam = useCallback((analysisId: string | null) => {
     if (typeof window === "undefined") return;
@@ -97,7 +100,6 @@ export function SkillAnalysisDashboard({
     window.history.replaceState(null, "", url.toString());
   }, []);
 
-  // Reopen persisted result when refreshing with ?analysisId=<uuid>
   useEffect(() => {
     if (typeof window === "undefined") return;
     const urlAnalysisId = new URLSearchParams(window.location.search).get("analysisId");
@@ -120,17 +122,13 @@ export function SkillAnalysisDashboard({
     };
   }, []);
 
-  // Called when a new analysis completes successfully from the StartAnalysisPanel
   const handleAnalysisSuccess = (analysisId: string, result: DetailedAnalysisResult) => {
-    // Refresh history and overview statistics
     fetchHistory();
-    // Open detailed results modal and persist selection in URL for browser refresh
     setActiveResult(result);
     setIsResultModalOpen(true);
     syncAnalysisIdQueryParam(analysisId);
   };
 
-  // Open detailed report modal for any historical analysis record
   const handleViewResult = async (analysisId: string) => {
     try {
       const result = await fetchDetailedAnalysisResult(analysisId, {
@@ -148,15 +146,23 @@ export function SkillAnalysisDashboard({
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <HeroSection firstName={firstName} />
-        <StartAnalysisPanel
-          userId={userId}
-          studentName={studentName}
-          onAnalysisSuccess={handleAnalysisSuccess}
-          onAnalysisFailure={fetchHistory}
-        />
-      </div>
+      <HeroSection firstName={firstName} activeTab="analysis" />
+
+      <StartAnalysisPanel
+        userId={userId}
+        studentName={studentName}
+        onAnalysisSuccess={handleAnalysisSuccess}
+        onAnalysisFailure={fetchHistory}
+      />
+
+      {historyError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#eabebe] bg-[#fdf2f2] px-4 py-3 text-sm font-medium text-[#842a2a]"
+        >
+          {historyError}
+        </div>
+      )}
 
       <OverviewCards stats={overviewStats} loading={historyLoading} />
 
@@ -166,18 +172,29 @@ export function SkillAnalysisDashboard({
         onViewDetails={handleViewResult}
       />
 
-      <RecentAnalysisHistory
-        userId={userId}
-        items={historyItems}
-        total={totalCount}
-        loading={historyLoading}
-        error={historyError}
-        studentName={studentName}
-        onRefresh={fetchHistory}
-        onViewDetails={handleViewResult}
-      />
+      <section
+        className={`${STUDENT_CARD} flex flex-col items-start justify-between gap-4 p-5 sm:flex-row sm:items-center`}
+      >
+        <div className="flex items-start gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+            <Clock className="size-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 className="font-display text-base font-semibold text-[#141413]">
+              Saved Analysis History &amp; Reports
+            </h2>
+            <p className="mt-0.5 text-sm text-[#5f5f5f]">
+              Review past role and vacancy assessments, filter by status, or download immutable PDF reports.
+            </p>
+          </div>
+        </div>
 
-      {/* Shared Results Modal */}
+        <a href="/skill-analysis/history" className={STUDENT_SECONDARY_BUTTON}>
+          <span>View Analysis History</span>
+          <ArrowRight className="size-4" aria-hidden="true" />
+        </a>
+      </section>
+
       <CareerReadinessResultModal
         isOpen={isResultModalOpen}
         onClose={() => {

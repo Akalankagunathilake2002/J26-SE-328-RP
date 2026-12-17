@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -264,6 +265,18 @@ class AnalysisReportResponse(BaseModel):
     experienceAssessments: list[ExperienceAssessmentOut] = Field(
         default_factory=list,
         description="Separate experience requirement comparisons (excluded from skill score)",
+    )
+    selectionDiagnostics: dict[str, Any] | None = Field(
+        None,
+        description="Core-skill selection policy metadata, counts, and per-requirement decisions",
+    )
+    extendedRequirements: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Lower-demand or supplementary industry requirements excluded from core scoring",
+    )
+    questionnaireSummary: dict[str, Any] | None = Field(
+        None,
+        description="Persisted questionnaire questions, submitted answers, and self-reported provenance",
     )
 
     model_config = ConfigDict(populate_by_name=True)

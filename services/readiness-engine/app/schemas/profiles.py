@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Any
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -155,6 +156,8 @@ class IndustryProfileDetailResponse(IndustryProfileListItem):
     snapshot_profile_status: str | None = None
     eligibility_reason: str | None = None
     requirements: list[IndustryProfileRequirementOut] = Field(default_factory=list)
+    core_requirement_ids: list[str] = Field(default_factory=list)
+    selection_preview: dict[str, Any] | None = None
     education_requirements: list[IndustryProfileEducationOut] = Field(default_factory=list)
     experience_requirements: list[IndustryProfileExperienceOut] = Field(default_factory=list)
     version_history: list[IndustryProfileVersionOut] = Field(default_factory=list)

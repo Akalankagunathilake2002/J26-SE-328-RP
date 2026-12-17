@@ -1194,10 +1194,10 @@ export async function downloadCareerReadinessReport(
   roleNameHint?: string,
   studentName?: string,
 ): Promise<void> {
-  // Concurrently fetch analysis detail and explanation report
+  // Concurrently fetch analysis detail and explanation report via authenticated student proxy
   const [detailResult, reportResult] = await Promise.allSettled([
-    readinessApi.getAnalysisById(analysisId),
-    readinessApi.getAnalysisReport(analysisId),
+    readinessApi.getStudentAnalysisById(analysisId),
+    readinessApi.getStudentAnalysisReport(analysisId),
   ]);
 
   const detail: AnalysisDetailResponse | null =

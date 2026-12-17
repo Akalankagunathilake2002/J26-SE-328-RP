@@ -495,12 +495,13 @@ def test_student_proficiency_null_uses_coverage_mode_without_coercion():
     assert item_res.student_proficiency is None
     assert item_res.student_proficiency_source == "NOT_ASSESSED"
     assert item_res.proficiency_alignment is None
-    assert item_res.capability_coverage == pytest.approx(1.0)
-    assert item_res.readiness_satisfaction == pytest.approx(0.90)
-    assert item_res.weighted_contribution == pytest.approx(0.90)
+    # Industry requires proficiency (0.80) but student skipped -> 0.0 coverage so skipping cannot beat BEGINNER
+    assert item_res.capability_coverage == pytest.approx(0.0)
+    assert item_res.readiness_satisfaction == pytest.approx(0.0)
+    assert item_res.weighted_contribution == pytest.approx(0.0)
     assert item_res.assessment_status == "ASSESSED"
     assert overall.is_calculated is True
-    assert overall.overall_readiness == pytest.approx(90.0)
+    assert overall.overall_readiness == pytest.approx(0.0)
 
 
 def test_demand_weights_and_education_experience_isolation():
