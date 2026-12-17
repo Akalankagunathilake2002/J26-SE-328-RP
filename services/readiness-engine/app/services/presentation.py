@@ -163,9 +163,14 @@ def format_education_explanation(
                 f"{stu_subject} could not be matched automatically to the target qualification "
                 "because no verified equivalence mapping applies."
             )
+        if stu_comp_norm == "IN_PROGRESS" and req_comp_norm == "COMPLETED" and field_match is not False and not (field_match is None and fields):
+            return (
+                f"{stu_subject} is at the required level, but it is still in progress. "
+                "This requirement asks for a completed qualification."
+            )
         reasons: list[str] = []
         if stu_comp_norm == "IN_PROGRESS" and req_comp_norm == "COMPLETED":
-            reasons.append("your study is still in progress while this requirement expects a completed qualification")
+            reasons.append("your study is still in progress while this requirement asks for a completed qualification")
         elif completion_match is False:
             reasons.append("completion status does not match the requirement")
         if field_match is False and fields:
@@ -174,7 +179,7 @@ def format_education_explanation(
             reasons.append(f"your field of study was not provided to confirm alignment with {', '.join(fields)}")
 
         if reasons:
-            return f"{stu_subject} meets the qualification level, however " + "; ".join(reasons) + "."
+            return f"{stu_subject} is at the required qualification level, though " + "; ".join(reasons) + "."
         return f"{stu_subject} partially meets this education requirement."
 
     # NOT_MET
