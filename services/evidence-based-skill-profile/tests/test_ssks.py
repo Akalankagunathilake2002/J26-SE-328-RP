@@ -32,12 +32,17 @@ def unmatched(body):
                              for name in body["items"]]}
 
 
+def none_found(body):
+    """SSKS lists the candidates it does not know, as its real status endpoint does."""
+    return 200, {"results": [], "not_found_ids": body["candidate_entity_ids"]}
+
+
 class FakeSsks:
-    """Answers like SSKS and records what C02 sent."""
+    """Answers like SSKS and records what C02 sent. An answer given as bytes is sent as it is."""
 
     def __init__(self, propose=None, status=None, normalize=None):
         self.answers = {"/entities": propose or (lambda body: PENDING),
-                        "/status": status or (lambda body: (200, {"results": []})),
+                        "/status": status or none_found,
                         "/skills": normalize or unmatched}
         self.requests: list[tuple[str, dict, httpx.Headers]] = []
 
@@ -46,6 +51,8 @@ class FakeSsks:
         self.requests.append((request.url.path, body, request.headers))
         ending = "/" + request.url.path.rsplit("/", 1)[-1]
         code, data = self.answers[ending](body)
+        if isinstance(data, bytes):
+            return httpx.Response(code, content=data)
         return httpx.Response(code, json=data)
 
     def client(self) -> SsksClient:
@@ -329,14 +336,193 @@ async def test_more_candidates_than_ssks_accepts_are_checked_in_groups():
 
 
 @pytest.mark.anyio
-async def test_a_failed_group_of_candidates_is_not_taken_for_lost_ones():
-    def fails_on_the_second_group(body):
-        if len(fake.sent("/status")) == 2:
-            return 503, {"detail": "busy"}
-        return 200, {"results": []}
+@pytest.mark.parametrize("count, groups", [(50, [50]), (51, [50, 1])])
+async def test_names_are_split_exactly_at_the_group_limit(count, groups):
+    names = [f"Skill {i}" for i in range(count)]
+    fake = FakeSsks()
+    assert list(await fake.client().normalize(names)) == names
+    assert [len(body["items"]) for body in fake.sent("/skills")] == groups
 
-    fake = FakeSsks(status=fails_on_the_second_group)
-    assert await fake.client().statuses([uuid.uuid4() for _ in range(STATUS_BATCH + 1)]) is None
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("count, groups", [(500, [500]), (501, [500, 1])])
+async def test_candidates_are_split_exactly_at_the_group_limit(count, groups):
+    ids = [uuid.uuid4() for _ in range(count)]
+    fake = FakeSsks(status=all_approved)
+    assert list(await fake.client().statuses(ids)) == ids
+    assert [len(b["candidate_entity_ids"]) for b in fake.sent("/status")] == groups
+
+
+def all_approved(body):
+    return 200, {"results": [{"candidate_entity_id": i, "review_status": "APPROVED",
+                              "canonical_id": f"SK-{i}"} for i in body["candidate_entity_ids"]],
+                 "not_found_ids": []}
+
+
+def all_matched(body):
+    return 200, {"results": [{"input_name": n, "status": "MATCHED", "canonical_id": f"SK-{n}",
+                              "preferred_name": n} for n in body["items"]]}
+
+
+def timed_out(body):
+    raise httpx.ReadTimeout("too slow")
+
+
+# Every way a whole answer can be unusable, also with HTTP 200
+UNUSABLE = [
+    pytest.param(lambda body: (503, {"detail": "busy"}), id="503"),
+    pytest.param(timed_out, id="timeout"),
+    pytest.param(lambda body: (200, b"<html>not JSON</html>"), id="not-json"),
+    pytest.param(lambda body: (200, []), id="not-an-object"),
+    pytest.param(lambda body: (200, {}), id="no-results"),
+    pytest.param(lambda body: (200, {"results": None}), id="null-results"),
+    pytest.param(lambda body: (200, {"results": "oops"}), id="text-results"),
+]
+
+
+def failing_once(call, good, bad, failing_group):
+    """SSKS whose `failing_group`-th request of one kind is unusable, and every other one good."""
+    fake = FakeSsks()
+
+    def answer(body):
+        return (bad if len(fake.sent(call)) == failing_group else good)(body)
+
+    fake.answers[call] = answer
+    return fake
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failing_group", [1, 2])
+@pytest.mark.parametrize("bad", UNUSABLE)
+async def test_a_failed_group_of_names_does_not_cost_the_other_group(bad, failing_group):
+    names = [f"Skill {i}" for i in range(NORMALIZE_BATCH + 1)]
+    groups = [names[:NORMALIZE_BATCH], names[NORMALIZE_BATCH:]]
+    failed, answered = groups[failing_group - 1], groups[2 - failing_group]
+    fake = failing_once("/skills", all_matched, bad, failing_group)
+    ssks = resolver(fake)
+
+    assert list(await ssks.link_phrases(names)) == answered
+    assert fake.sent("/entities") == []  # a name without an answer is not taken for an unknown one
+    assert list(await ssks.link_phrases(names)) == names
+    assert [body["items"] for body in fake.sent("/skills")] == [*groups, failed]  # only those again
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failing_group", [1, 2])
+@pytest.mark.parametrize("bad", UNUSABLE)
+async def test_a_failed_group_of_candidates_does_not_cost_the_other_group(bad, failing_group):
+    names = [f"Skill {i}" for i in range(STATUS_BATCH + 1)]
+    groups = [names[:STATUS_BATCH], names[STATUS_BATCH:]]
+    failed, answered = groups[failing_group - 1], groups[2 - failing_group]
+    fake = failing_once("/status", all_approved, bad, failing_group)
+    fake.answers["/entities"] = candidate_per_name
+    clock = Clock()
+    ssks = resolver(fake, clock, max_proposals=len(names))
+    await ssks.link_phrases(names)
+    clock.time += timedelta(hours=2)
+
+    answers = await ssks.link_phrases(names)
+    assert {answers[n].status for n in answered} == {"VERIFIED"}
+    assert {answers[n].status for n in failed} == {"CANDIDATE"}  # still pending, not lost
+
+    answers = await ssks.link_phrases(names)
+    assert {m.status for m in answers.values()} == {"VERIFIED"}
+    checked = [body["candidate_entity_ids"] for body in fake.sent("/status")]
+    assert checked[2:] == [[str(candidate_id_of(n)) for n in failed]]  # only those again
+    assert len(fake.sent("/entities")) == len(names)  # nothing proposed twice
+
+
+# One malformed item in a good answer
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("broken", [
+    None, "text", 7, [], {},
+    {"candidate_entity_id": "not-a-uuid", "review_status": "APPROVED", "canonical_id": "SK-1"},
+    {"candidate_entity_id": None, "review_status": "PENDING"},
+    {"candidate_entity_id": 7, "review_status": "PENDING"},
+    {"candidate_entity_id": "<its ID>", "review_status": "APPROVED"},  # no SK- ID
+    {"candidate_entity_id": "<its ID>", "review_status": "APPROVED", "canonical_id": 7},
+    {"candidate_entity_id": "<its ID>", "review_status": "SOMETHING_NEW"},
+    {"candidate_entity_id": "<its ID>"},
+])
+async def test_a_malformed_candidate_status_affects_only_that_candidate(broken):
+    good_id, broken_id = str(candidate_id_of("Alpha")), str(candidate_id_of("Beta"))
+    if isinstance(broken, dict) and broken.get("candidate_entity_id") == "<its ID>":
+        broken = {**broken, "candidate_entity_id": broken_id}
+    fake = FakeSsks(propose=candidate_per_name, status=lambda body: (200, {"results": [
+        broken, {"candidate_entity_id": good_id, "review_status": "APPROVED",
+                 "canonical_id": "SK-010000"}], "not_found_ids": ["not-a-uuid", None]}))
+    clock = Clock()
+    ssks = resolver(fake, clock)
+    await ssks.link_phrases(["Alpha", "Beta"])
+    clock.time += timedelta(hours=2)
+
+    answers = await ssks.link_phrases(["Alpha", "Beta"])
+    assert (answers["Alpha"].status, answers["Alpha"].skill_id) == ("VERIFIED", "SK-010000")
+    assert (answers["Beta"].status, str(answers["Beta"].candidate_id)) == ("CANDIDATE", broken_id)
+
+    await ssks.link_phrases(["Alpha", "Beta"])
+    assert fake.sent("/status")[-1] == {"candidate_entity_ids": [broken_id]}
+    assert len(fake.sent("/entities")) == 2  # not proposed again
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("broken", [
+    None, "text", 7, [], {},
+    {"input_name": ["Broken"], "status": "MATCHED", "canonical_id": "SK-1"},
+    {"input_name": "Broken", "status": "MATCHED"},  # no SK- ID
+    {"input_name": "Broken", "status": "MATCHED", "canonical_id": 7},
+    {"input_name": "Broken", "status": "SOMETHING_NEW"},
+    {"input_name": "Broken"},
+])
+async def test_a_malformed_name_answer_affects_only_that_name(broken):
+    fake = FakeSsks(normalize=lambda body: (200, {"results": [
+        broken, {"input_name": "Power BI", "status": "MATCHED", "canonical_id": "SK-002000",
+                 "preferred_name": "Microsoft Power BI"}]}))
+    profile = sample_profile().model_copy(update={"unlinked": [span("Broken"), span("Power BI")]})
+    linked = await link_profile(profile, resolver(fake))
+
+    assert "SK-002000" in [s.skill_id for s in linked.skills]
+    assert [s.text for s in linked.unlinked] == ["Broken"]
+    assert "Broken" not in [body["submitted_name"] for body in fake.sent("/entities")]
+
+
+@pytest.mark.anyio
+async def test_malformed_suggestions_are_not_passed_on():
+    good = {"canonical_id": "SK-000001", "preferred_name": "Close", "score": 0.7}
+    fake = FakeSsks(normalize=lambda body: (200, {"results": [
+        {"input_name": "HRIS", "status": "SUGGESTED", "suggestions": [None, {"score": 1}, good]},
+        {"input_name": "Odoo", "status": "SUGGESTED", "suggestions": "oops"}]}))
+    await resolver(fake).link_phrases(["HRIS", "Odoo"])
+    contexts = [body["normalization_context"] for body in fake.sent("/entities")]
+    assert [(c["status"], c["suggestions"]) for c in contexts] == [
+        ("SUGGESTED", [good]), ("UNMATCHED", [])]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("malformed", [
+    (201, {"candidate_entity_id": "not-a-uuid", "review_status": "PENDING"}),
+    (201, {}),
+    (201, b"not JSON"),
+    (409, {"error_code": "PENDING_CANDIDATE_EXISTS", "candidate_entity_id": "not-a-uuid"}),
+    (409, {"error_code": "CANONICAL_ENTITY_EXISTS", "canonical_id": 7}),
+    (409, {"error_code": ["CANONICAL_ENTITY_EXISTS"]}),
+])
+async def test_a_malformed_proposal_answer_affects_only_that_phrase(malformed):
+    def propose(body):
+        return malformed if body["submitted_name"] == "Broken" else candidate_per_name(body)
+
+    fake = FakeSsks(propose=propose)
+    profile = sample_profile().model_copy(update={"unlinked": [span("Broken"), span("HRIS")]})
+    ssks = resolver(fake)
+    linked = await link_profile(profile, ssks)
+
+    skills = {s.name: s.mapping_status for s in linked.skills}
+    assert skills["HRIS"] == skills["Deep Learning"] == "CANDIDATE"
+    assert [s.text for s in linked.unlinked] == ["Broken"]
+    await link_profile(profile, ssks)  # asked again, as nothing was decided
+    assert [b["submitted_name"] for b in fake.sent("/entities")].count("Broken") == 2
+    assert len(fake.sent("/entities")) == 4
 
 
 def test_names_follow_the_ssks_rules():
@@ -370,9 +556,13 @@ def test_only_short_confident_impersonal_phrases_are_sent(phrase, sendable):
 
 # The whole build step
 
+def candidate_id_of(name):
+    return uuid.uuid5(uuid.NAMESPACE_DNS, name)
+
+
 def candidate_per_name(body):
     """Like SSKS: each new name waits for review under its own candidate ID."""
-    return 201, {"candidate_entity_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, body["submitted_name"])),
+    return 201, {"candidate_entity_id": str(candidate_id_of(body["submitted_name"])),
                  "review_status": "PENDING"}
 
 

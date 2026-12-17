@@ -586,6 +586,7 @@ linked to the SSKS service while it is built (`app/profile/ssks_link.py`, client
 | The skill waits for review | `CANDIDATE`, with SSKS's `candidate_skill_id` |
 | An admin rejected it, or it refused the name | `UNMAPPED` (a phrase stays in `unlinked`) |
 | Nothing: switched off, unreachable or an error | As before SSKS was asked; asked again with the next build |
+| An answer C02 cannot read (no `results`, an invalid ID) | The same, for that skill only |
 
 Calls send SSKS's internal service key (`X-Internal-Service-Key`). A proposal names C02 as the
 source (`source_component` `C02`; `source_reference` the `C02-` ID, or `phrase`), and gives the
@@ -608,6 +609,10 @@ company's name outside the header) can still pass these checks; SSKS reviewers r
 
 - **Off by default.** It runs only when `SSKS_URL` is set. A failure never stops a profile from
   being built or saved: the profile is then kept as the dictionary built it.
+- **One failure stays small.** Names are looked up in groups of 50 and candidates checked in groups
+  of 500 (SSKS's limit). When a group fails or an item is malformed, the other answers are kept and
+  only the unanswered ones are asked again. A candidate is proposed again only when SSKS lists it in
+  `not_found_ids`, never because its answer was missing.
 - **No new tables.** Unlike C01, C02 keeps no table of its proposals: answers are kept in memory.
   SSKS merges repeated proposals of the same name, so after a restart C02 simply asks again.
 - **One row per canonical skill.** When SSKS says two skills of a profile are the same skill
@@ -621,9 +626,8 @@ company's name outside the header) can still pass these checks; SSKS reviewers r
 - `scripts/export_for_ssks.py` still writes alias fixes for the SSKS owner, which the API does not
   cover.
 
-To switch it on in the team's Docker setup, `SSKS_URL=http://shared-skill-knowledge:8005/ssks`
-and `SSKS_SERVICE_KEY=${SSKS_INTERNAL_SERVICE_KEY}` are needed for this service in
-`infrastructure/docker-compose.yml` (not added yet). Tests use a fake SSKS
+In the team's Docker setup it is switched on by `SSKS_URL` and `SSKS_SERVICE_KEY` (the same key C01
+uses) in `infrastructure/docker-compose.yml`. Tests use a fake SSKS
 (`tests/test_ssks.py`); nothing is sent to a real service.
 
 ## Endpoints
