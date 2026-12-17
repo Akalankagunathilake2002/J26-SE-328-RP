@@ -706,6 +706,7 @@ def build_analysis_explanation_report(
     exp_reqs_by_id: dict[str, Any] | None = None,
     user_exps_by_id: dict[str, Any] | None = None,
     evidence_by_result_id: dict[str, list[AnalysisExperienceEvidence]] | None = None,
+    selection_result: Any | None = None,
 ) -> AnalysisReportResponse:
     ind_prof = industry_profile_override or analysis.industry_profile
     skill_results = (
@@ -822,6 +823,53 @@ def build_analysis_explanation_report(
         evidence_by_result_id=evidence_by_result_id,
     )
 
+    selection_diagnostics_payload: dict[str, Any] | None = None
+    extended_requirements_payload: list[dict[str, Any]] = []
+    if selection_result is not None:
+        selection_diagnostics_payload = {
+            "policyVersion": selection_result.policy_version,
+            "profileType": selection_result.profile_type,
+            "demandThreshold": selection_result.demand_threshold,
+            "maxCoreCount": selection_result.max_core_count,
+            "minFallbackCount": selection_result.min_fallback_count,
+            "originalRequirementCount": selection_result.original_requirement_count,
+            "eligibleRequirementCount": selection_result.eligible_requirement_count,
+            "selectedCoreCount": selection_result.selected_core_count,
+            "extendedRequirementCount": selection_result.extended_requirement_count,
+            "excludedInvalidCount": selection_result.excluded_invalid_count,
+            "requirementDecisions": [
+                {
+                    "requirementId": d.requirement_id,
+                    "skillId": d.skill_id,
+                    "standardName": d.standard_name,
+                    "demandWeight": d.demand_weight,
+                    "demandFrequency": d.demand_frequency,
+                    "skillType": d.skill_type,
+                    "mappingStatus": d.mapping_status,
+                    "requiredProficiencyLevel": d.required_proficiency_level,
+                    "scope": d.scope,
+                    "reason": d.reason,
+                    "rank": d.rank,
+                }
+                for d in selection_result.decisions
+            ],
+        }
+        extended_requirements_payload = [
+            {
+                "requirementId": d.requirement_id,
+                "skillId": d.skill_id,
+                "standardName": d.standard_name,
+                "demandWeight": d.demand_weight,
+                "demandFrequency": d.demand_frequency,
+                "skillType": d.skill_type,
+                "requiredProficiencyLevel": d.required_proficiency_level,
+                "reason": d.reason,
+                "rank": d.rank,
+            }
+            for d in selection_result.decisions
+            if d.scope == "EXTENDED"
+        ]
+
     return AnalysisReportResponse(
         analysisId=str(analysis.analysis_id),
         user_id=str(analysis.user_id),
@@ -838,4 +886,6 @@ def build_analysis_explanation_report(
         relationshipExplanations=relationship_explanations,
         educationAssessments=education_assessments,
         experienceAssessments=experience_assessments,
+        selectionDiagnostics=selection_diagnostics_payload,
+        extendedRequirements=extended_requirements_payload,
     )

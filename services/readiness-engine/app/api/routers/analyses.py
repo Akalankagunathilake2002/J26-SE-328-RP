@@ -455,6 +455,22 @@ async def get_analysis(
     user_prof_obj = getattr(analysis, "user_skill_profile", None)
     ind_prof_obj = getattr(analysis, "industry_profile", None)
 
+    selection_diagnostics_out: dict[str, Any] | None = None
+    extended_requirements_out: list[dict[str, Any]] = []
+    for rep in getattr(analysis, "reports", []) or []:
+        if (
+            rep.report_type == "EXPLANATION"
+            and rep.status == "GENERATED"
+            and isinstance(rep.report_payload, dict)
+        ):
+            raw_diag = rep.report_payload.get("selectionDiagnostics")
+            if isinstance(raw_diag, dict):
+                selection_diagnostics_out = raw_diag
+            raw_ext = rep.report_payload.get("extendedRequirements")
+            if isinstance(raw_ext, list):
+                extended_requirements_out = raw_ext
+            break
+
     return AnalysisDetailResponse(
         analysis_id=analysis.analysis_id,
         user_id=analysis.user_id,
@@ -486,6 +502,8 @@ async def get_analysis(
         education_results=education_results_out,
         experience_results=experience_results_out,
         c04_payload=c04_payload,
+        selection_diagnostics=selection_diagnostics_out,
+        extended_requirements=extended_requirements_out,
     )
 
 

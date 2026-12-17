@@ -343,6 +343,26 @@ class SSKSRepository:
             for r in rows
         ]
 
+    async def get_inactive_skill_ids(
+        self,
+        session: AsyncSession,
+        *,
+        skill_ids: Sequence[str],
+    ) -> set[str]:
+        clean_ids = [s for s in skill_ids if s]
+        if not clean_ids:
+            return set()
+        t = skills_table.c
+        stmt = select(t.skill_id).where(
+            t.skill_id.in_(clean_ids),
+            t.status != "ACTIVE",
+        )
+        try:
+            rows = (await session.execute(stmt)).scalars().all()
+        except SQLAlchemyError as exc:
+            raise UpstreamQueryError("ssks", "Failed to query inactive skills", exc) from exc
+        return {str(r) for r in rows if r}
+
     async def get_verified_aliases(
         self,
         session: AsyncSession,

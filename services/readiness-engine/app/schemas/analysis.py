@@ -27,6 +27,21 @@ class AnalysisCreateRequest(BaseModel):
         validation_alias=AliasChoices("role_id", "roleId"),
         description="Canonical or candidate role identifier (e.g., RL-000003)",
     )
+    career_level: str | None = Field(
+        None,
+        validation_alias=AliasChoices("career_level", "careerLevel"),
+        description="Target career level for ROLE resolution (e.g., INTERN, JUNIOR, MID_LEVEL, SENIOR)",
+    )
+    domain_id: str | None = Field(
+        None,
+        validation_alias=AliasChoices("domain_id", "domainId"),
+        description="Optional domain identifier for server-side ROLE validation (e.g., DOM-IT)",
+    )
+    target_type: str | None = Field(
+        None,
+        validation_alias=AliasChoices("target_type", "targetType"),
+        description="Optional explicit target type guard: ROLE or VACANCY",
+    )
     matching_method: str | None = Field(
         None,
         validation_alias=AliasChoices("matching_method", "matchingMethod"),
@@ -216,6 +231,8 @@ class AnalysisDetailResponse(BaseModel):
     education_results: list[EducationResultDetailOut] = Field(default_factory=list)
     experience_results: list[ExperienceResultDetailOut] = Field(default_factory=list)
     c04_payload: dict[str, Any] | None = None
+    selection_diagnostics: dict[str, Any] | None = None
+    extended_requirements: list[dict[str, Any]] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 

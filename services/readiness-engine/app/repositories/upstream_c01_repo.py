@@ -333,6 +333,7 @@ class UpstreamC01Repository:
         candidate_role_id: uuid.UUID | None = None,
         vacancy_id: uuid.UUID | None = None,
         career_level: str | None = None,
+        domain_id: str | None = None,
         sector: str | None = None,
         eligible_only: bool = False,
         limit: int = 100,
@@ -352,6 +353,8 @@ class UpstreamC01Repository:
             stmt = stmt.where(t.vacancy_id == vacancy_id)
         if career_level is not None:
             stmt = stmt.where(t.career_level == career_level)
+        if domain_id is not None:
+            stmt = stmt.where(t.domain_id == domain_id)
         if sector is not None:
             stmt = stmt.where(t.sector == sector)
 

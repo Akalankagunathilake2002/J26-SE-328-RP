@@ -26,6 +26,7 @@ from app.algorithms import (
     percentage_to_unit_readiness_score,
     score_readiness,
 )
+from app.algorithms.core_selection import select_analysis_requirements
 from app.models.analysis import (
     Analysis,
     AnalysisEducationResult,
@@ -213,6 +214,42 @@ class AnalysisService:
             )
         return ingestion.snapshot
 
+    @staticmethod
+    def _validate_resolved_industry_profile(
+        profile: IndustryProfile,
+        request: AnalysisCreateRequest,
+    ) -> None:
+        if request.target_type is not None:
+            expected_type = request.target_type.strip().upper()
+            if profile.profile_type != expected_type:
+                raise ValueError(
+                    f"Target type mismatch: requested '{expected_type}' but resolved profile '{profile.id}' has type '{profile.profile_type}'"
+                )
+        if request.career_level is not None:
+            expected_level = request.career_level.strip().upper()
+            actual_level = (profile.career_level or "").strip().upper()
+            if actual_level != expected_level:
+                raise ValueError(
+                    f"Career level mismatch: requested '{expected_level}' but resolved profile '{profile.id}' has career level '{profile.career_level}'"
+                )
+        if request.domain_id is not None:
+            expected_domain = request.domain_id.strip()
+            if (profile.domain_id or "").strip() != expected_domain:
+                raise ValueError(
+                    f"Domain mismatch: requested '{expected_domain}' but resolved profile '{profile.id}' has domain '{profile.domain_id}'"
+                )
+        if request.industry_profile_id is not None and request.role_id is not None:
+            req_role = request.role_id.strip()
+            matches_role = (
+                profile.role_id == req_role
+                or (profile.candidate_role_id is not None and str(profile.candidate_role_id) == req_role)
+                or (profile.vacancy_id is not None and str(profile.vacancy_id) == req_role)
+            )
+            if not matches_role:
+                raise ValueError(
+                    f"Role mismatch: requested '{req_role}' does not match resolved profile '{profile.id}'"
+                )
+
     # Resolve industry profile from immutable snapshot or ingest from published C01 tables
     async def _resolve_industry_snapshot(
         self,
@@ -237,6 +274,7 @@ class AnalysisService:
                         profile_type="industry_profile",
                         identifier=str(request.industry_profile_id),
                     )
+                self._validate_resolved_industry_profile(existing, request)
                 return existing
 
             bundle = await self.c01_repo.get_profile_bundle_by_id(
@@ -252,6 +290,7 @@ class AnalysisService:
                 session, bundle
             )
             assert ingestion.snapshot is not None
+            self._validate_resolved_industry_profile(ingestion.snapshot, request)
             return ingestion.snapshot
 
         if request.role_id is None:
@@ -261,6 +300,9 @@ class AnalysisService:
             )
 
         target = request.role_id.strip()
+        req_level = request.career_level.strip().upper() if request.career_level else None
+        req_domain = request.domain_id.strip() if request.domain_id else None
+        req_type = request.target_type.strip().upper() if request.target_type else None
         parsed_uuid = None
         try:
             parsed_uuid = uuid.UUID(target)
@@ -269,16 +311,34 @@ class AnalysisService:
 
         headers = []
         if parsed_uuid is not None:
-            headers = await self.c01_repo.list_published_profiles(
-                session, candidate_role_id=parsed_uuid, eligible_only=True, limit=1
-            )
-            if not headers:
+            if req_type != "VACANCY":
                 headers = await self.c01_repo.list_published_profiles(
-                    session, vacancy_id=parsed_uuid, eligible_only=True, limit=1
+                    session,
+                    candidate_role_id=parsed_uuid,
+                    career_level=req_level,
+                    domain_id=req_domain,
+                    profile_type=req_type,
+                    eligible_only=True,
+                    limit=1,
+                )
+            if not headers and req_type != "ROLE":
+                headers = await self.c01_repo.list_published_profiles(
+                    session,
+                    vacancy_id=parsed_uuid,
+                    domain_id=req_domain,
+                    profile_type="VACANCY",
+                    eligible_only=True,
+                    limit=1,
                 )
         else:
             headers = await self.c01_repo.list_published_profiles(
-                session, role_id=target, eligible_only=True, limit=1
+                session,
+                role_id=target,
+                career_level=req_level,
+                domain_id=req_domain,
+                profile_type=req_type,
+                eligible_only=True,
+                limit=1,
             )
 
         if not headers:
@@ -301,6 +361,7 @@ class AnalysisService:
             session, bundle
         )
         assert ingestion.snapshot is not None
+        self._validate_resolved_industry_profile(ingestion.snapshot, request)
         return ingestion.snapshot
 
     # Load verified SSKS aliases and relationships directly from live authoritative schema
@@ -443,7 +504,17 @@ class AnalysisService:
             validate_industry_profile(industry_profile)
             validate_user_skill_profile(user_profile)
 
-            # 5. Prepare algorithm inputs strictly from immutable snapshot rows
+            # 5. Select ROLE core requirements (or all requirements for VACANCY) and prepare inputs
+            req_skill_ids = [r.skill_id for r in industry_profile.requirements if r.skill_id]
+            inactive_skill_ids = await self.ssks_repo.get_inactive_skill_ids(
+                session, skill_ids=req_skill_ids
+            )
+            selection_result = select_analysis_requirements(
+                industry_profile.requirements,
+                profile_type=industry_profile.profile_type,
+                inactive_skill_ids=inactive_skill_ids,
+            )
+
             req_inputs = [
                 RequirementInput(
                     requirement_id=r.id,
@@ -458,7 +529,7 @@ class AnalysisService:
                         else None
                     ),
                 )
-                for r in industry_profile.requirements
+                for r in selection_result.core_requirements
             ]
 
             stu_inputs = [
@@ -498,7 +569,7 @@ class AnalysisService:
                     "standard_name": r.standard_name,
                     "mapping_status": r.mapping_status,
                 }
-                for r in industry_profile.requirements
+                for r in selection_result.core_requirements
             ]
             stu_scoring_data = [
                 {
@@ -714,20 +785,25 @@ class AnalysisService:
                     capability_coverage=_to_decimal(
                         readiness_item.capability_coverage
                         if readiness_item is not None
-                        else None,
+                        else (0.0 if effective_result_status == "UNASSESSED" else None),
                         4,
                     ),
                     readiness_satisfaction=_to_decimal(
                         readiness_item.readiness_satisfaction
                         if readiness_item is not None
-                        else None,
+                        else (0.0 if effective_result_status == "UNASSESSED" else None),
                         4,
                     ),
-                    gap=_to_decimal(gap_res.capability_gap if gap_res else None, 4),
+                    gap=_to_decimal(
+                        gap_res.capability_gap
+                        if gap_res is not None
+                        else (0.0 if effective_result_status == "UNASSESSED" else None),
+                        4,
+                    ),
                     weighted_contribution=_to_decimal(
                         readiness_item.weighted_contribution
                         if readiness_item is not None
-                        else None,
+                        else (0.0 if effective_result_status == "UNASSESSED" else None),
                         4,
                     ),
                     result_status=effective_result_status,
@@ -934,6 +1010,7 @@ class AnalysisService:
                 exp_reqs_by_id=exp_reqs_by_id,
                 user_exps_by_id=user_exps_by_id,
                 evidence_by_result_id=exp_evidence_by_result_id,
+                selection_result=selection_result,
             )
             explanation_report = AnalysisReport(
                 id=uuid.uuid4(),
