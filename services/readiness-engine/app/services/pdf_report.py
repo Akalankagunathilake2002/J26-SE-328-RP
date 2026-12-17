@@ -14,6 +14,10 @@ from app.services.presentation import (
     format_duration_months,
     format_duration_years,
     format_experience_type,
+    format_skill_proficiency,
+    format_student_priority_explanation,
+    format_student_skill_explanation,
+    humanize_legacy_student_text,
     resolve_qualification_name,
 )
 
@@ -395,6 +399,7 @@ class PdfReportInput:
     partial_count: int
     missing_count: int
     skills: list[dict[str, Any]]
+    unassessed_skills: list[dict[str, Any]]
     priorities: list[dict[str, Any]]
     education_assessments: list[dict[str, Any]]
     experience_assessments: list[dict[str, Any]]
@@ -409,12 +414,7 @@ def _format_career_level_label(level: str | None) -> str:
 
 
 def _format_proficiency_label(level: str | None) -> str:
-    if not level:
-        return ""
-    norm = level.strip().upper()
-    if norm in ("", "NONE", "NOT_ASSESSED", "UNSPECIFIED", "NULL"):
-        return ""
-    return norm.replace("_", " ").title()
+    return format_skill_proficiency(level) or ""
 
 
 def _derive_priority_advice(p: dict[str, Any]) -> str:
@@ -426,13 +426,13 @@ def _derive_priority_advice(p: dict[str, Any]) -> str:
     if req_prof and user_prof:
         if user_prof.lower() != req_prof.lower():
             return f"Next step: Advance {name} from {user_prof} to {req_prof} through applied project work and documented proof."
-        return f"Next step: Back up your {req_prof} {name} proficiency with stronger verified project or assessment proof."
+        return f"Next step: Back up your {req_prof} {name} skills with a completed project, coursework, or assessment."
     if req_prof:
         return f"Next step: Build applied projects or coursework demonstrating {req_prof}-level {name}."
-    if "related skill" in expl:
+    if "related" in expl:
         return f"Next step: Practice applying {name} directly (beyond related skills) and add a sample project to your profile."
     if "confidence" in expl or "self-reported" in expl:
-        return f"Next step: Upload a project, certificate, or assessment result for {name} to raise evidence confidence."
+        return f"Next step: Add a project link, certificate, or assessment result for {name} to strengthen your supporting proof."
     return f"Next step: Gain hands-on practice in {name} and record verifiable project or coursework evidence in your profile."
 
 
@@ -454,15 +454,21 @@ def _build_pdf_input(
     extended_reqs = list(getattr(report, "extendedRequirements", None) or getattr(detail, "extended_requirements", None) or [])
     extended_ids = {str(e.get("requirementId")) for e in extended_reqs if e.get("requirementId")}
 
+    skill_rows_by_req = {
+        str(sr.industry_requirement_id): sr
+        for sr in (getattr(detail, "skill_results", None) or [])
+    }
     skills_out: list[dict[str, Any]] = []
+    unassessed_out: list[dict[str, Any]] = []
     for se in report.skillExplanations:
         if se.industryRequirementId and str(se.industryRequirementId) in extended_ids:
             continue
         norm_st = (se.resultStatus or "").upper()
         sat = se.satisfaction
         if norm_st == "UNASSESSED":
-            bucket = "Unassessed"
-        elif norm_st == "MISSING":
+            unassessed_out.append({"name": se.skillName})
+            continue
+        if norm_st == "MISSING":
             bucket = "Missing"
         elif norm_st in ("MATCHED", "SATISFIED", "COVERED", "MET"):
             bucket = "Partial" if (sat is not None and sat < 0.999) else "Met"
@@ -470,6 +476,20 @@ def _build_pdf_input(
             bucket = "Partial" if se.matchType not in ("NONE", None) else "Missing"
         else:
             bucket = "Missing"
+        sr_row = skill_rows_by_req.get(str(se.industryRequirementId or ""))
+        stu_expl, _ = format_student_skill_explanation(
+            skill_name=se.skillName,
+            result_status=se.resultStatus,
+            match_type=se.matchType,
+            matched_skill_name=se.matchedSkillName,
+            required_proficiency=se.requiredProficiency,
+            user_proficiency=se.userProficiency,
+            proficiency_source=getattr(sr_row, "proficiency_source", None) if sr_row is not None else (
+                "SELF_REPORTED" if "self-reported" in (se.explanation or "").lower() else None
+            ),
+            evidence_confidence=se.evidenceConfidence,
+            profile_type=detail.profile_type,
+        )
         skills_out.append(
             {
                 "name": se.skillName,
@@ -477,33 +497,61 @@ def _build_pdf_input(
                 "requiredProficiency": _format_proficiency_label(se.requiredProficiency),
                 "userProficiency": _format_proficiency_label(se.userProficiency),
                 "bucket": bucket,
-                "explanation": se.explanation,
-                "contribution": se.contributionExplanation,
+                "explanation": stu_expl,
+                "contribution": humanize_legacy_student_text(se.contributionExplanation),
             }
         )
 
-    total_reqs = summary.totalRequirements if summary else len(skills_out)
-    unassessed_cnt = summary.unassessedCount if summary else sum(1 for s in skills_out if s["bucket"] == "Unassessed")
-    assessable_cnt = summary.assessableRequirements if summary else max(0, total_reqs - unassessed_cnt)
+    total_reqs = summary.totalRequirements if summary else (len(skills_out) + len(unassessed_out))
+    unassessed_cnt = summary.unassessedCount if summary else len(unassessed_out)
+    assessable_cnt = summary.assessableRequirements if summary else len(skills_out)
     satisfied_cnt = sum(1 for s in skills_out if s["bucket"] == "Met")
     partial_cnt = sum(1 for s in skills_out if s["bucket"] == "Partial")
     missing_cnt = sum(1 for s in skills_out if s["bucket"] == "Missing")
 
-    priorities_out = [
-        {
-            "rank": p.priorityRank,
-            "skillName": p.skillName,
-            "requiredProficiency": p.requiredProficiency,
-            "userProficiency": p.userProficiency,
-            "demandWeight": p.demandWeight,
-            "explanation": p.explanation,
-            "advice": _derive_priority_advice(p.model_dump()),
-        }
-        for p in sorted(report.priorityExplanations, key=lambda x: x.priorityRank)
-    ]
+    skill_expl_by_name = {se.skillName: se for se in report.skillExplanations}
+    priorities_out = []
+    for p in sorted(report.priorityExplanations, key=lambda x: x.priorityRank):
+        se_match = skill_expl_by_name.get(p.skillName)
+        p_expl = format_student_priority_explanation(
+            rank=p.priorityRank,
+            skill_name=p.skillName,
+            result_status=se_match.resultStatus if se_match else "MISSING",
+            match_type=se_match.matchType if se_match else "NONE",
+            matched_skill_name=se_match.matchedSkillName if se_match else None,
+            required_proficiency=p.requiredProficiency,
+            user_proficiency=p.userProficiency,
+            proficiency_source="SELF_REPORTED" if se_match and "self-reported" in (se_match.explanation or "").lower() else None,
+            evidence_confidence=se_match.evidenceConfidence if se_match else None,
+            profile_type=detail.profile_type,
+            demand_weight=p.demandWeight,
+        )
+        priorities_out.append(
+            {
+                "rank": p.priorityRank,
+                "skillName": p.skillName,
+                "requiredProficiency": _format_proficiency_label(p.requiredProficiency),
+                "userProficiency": _format_proficiency_label(p.userProficiency),
+                "demandWeight": p.demandWeight,
+                "explanation": p_expl,
+                "advice": _derive_priority_advice(p.model_dump()),
+            }
+        )
 
-    edu_out = [ea.model_dump() for ea in report.educationAssessments]
-    exp_out = [xa.model_dump() for xa in report.experienceAssessments]
+    edu_out = [
+        {
+            **ea.model_dump(),
+            "explanation": humanize_legacy_student_text(ea.explanation),
+        }
+        for ea in report.educationAssessments
+    ]
+    exp_out = [
+        {
+            **xa.model_dump(),
+            "explanation": humanize_legacy_student_text(xa.explanation),
+        }
+        for xa in report.experienceAssessments
+    ]
 
     return PdfReportInput(
         analysis_id=str(detail.analysis_id),
@@ -514,11 +562,11 @@ def _build_pdf_input(
         generated_date=gen_str,
         readiness_score=score_val,
         tier=summary.tier if summary else "Readiness Assessment",
-        interpretation=summary.interpretation if summary else None,
+        interpretation=humanize_legacy_student_text(summary.interpretation) if summary and summary.interpretation else None,
         summary_text=(
-            summary.summaryText
+            humanize_legacy_student_text(summary.summaryText)
             if summary
-            else f"Reviewed {total_reqs} requirement(s); {assessable_cnt} included in readiness assessment."
+            else f"Reviewed {total_reqs} requirement(s); {assessable_cnt} included in your readiness score."
         ),
         total_requirements=total_reqs,
         assessable_requirements=assessable_cnt,
@@ -527,6 +575,7 @@ def _build_pdf_input(
         partial_count=partial_cnt,
         missing_count=missing_cnt,
         skills=skills_out,
+        unassessed_skills=unassessed_out,
         priorities=priorities_out,
         education_assessments=edu_out,
         experience_assessments=exp_out,
@@ -618,31 +667,30 @@ def generate_career_readiness_pdf(
         ry = pdf.wrapped_text(rx, ry - 2.0, data.interpretation, max_width=CONTENT_W - score_box_w - 34.0, font_size=8.3, leading=11.5, color="#5c5a55")
 
     counts_line = (
-        f"Requirements reviewed: {data.total_requirements}   |   "
-        f"Included in assessment: {data.assessable_requirements}   |   "
+        f"Reviewed: {data.total_requirements}   |   "
+        f"Included in score: {data.assessable_requirements}   |   "
         f"Not scored: {data.unassessed_count}   |   "
-        f"Met: {data.satisfied_count}   Partial: {data.partial_count}   Missing: {data.missing_count}"
+        f"Matched: {data.satisfied_count}   Partial: {data.partial_count}   Not yet demonstrated: {data.missing_count}"
     )
-    pdf.text(rx, ov_top - ov_h + 13.0, counts_line, font_size=7.6, bold=True, color="#46433c")
+    pdf.text(rx, ov_top - ov_h + 13.0, counts_line, font_size=7.4, bold=True, color="#46433c")
     pdf.y = ov_top - ov_h - 14.0
 
-    # 3. Skill Assessment Breakdown (Flows row by row so pages never leave giant blank areas)
+    # 3. Skill Assessment Breakdown (Assessed requirements only; unassessed & extended live separately)
     _draw_section_header(
         pdf,
         "Skill Assessment Breakdown",
-        f"{len(data.skills)} evaluated requirement(s)",
+        f"{len(data.skills)} scored requirement(s)",
         min_follow_h=46.0,
     )
     for sk in data.skills:
         name = sk["name"]
         bucket = sk["bucket"]
         badge_map = {
-            "Met": ("#dcf5e3", "#14592f"),
-            "Partial": ("#ffefc7", "#6e4500"),
-            "Missing": ("#f7e0e0", "#842a2a"),
-            "Unassessed": ("#ebe9e3", "#46433c"),
+            "Met": ("Matched", "#dcf5e3", "#14592f"),
+            "Partial": ("Partial", "#ffefc7", "#6e4500"),
+            "Missing": ("Not yet demonstrated", "#f7e0e0", "#842a2a"),
         }
-        bg, fg = badge_map.get(bucket, ("#ebe9e3", "#46433c"))
+        badge_label, bg, fg = badge_map.get(bucket, (bucket, "#ebe9e3", "#46433c"))
         expl_text = sk.get("explanation") or ""
         expl_lines = _wrap_text(expl_text, CONTENT_W - 22.0, 8.2)
         card_h = 26.0 + len(expl_lines) * 11.2 + 6.0
@@ -650,8 +698,8 @@ def generate_career_readiness_pdf(
         cy = pdf.y
         pdf.rect(MARGIN_L, cy - card_h, CONTENT_W, card_h, fill="#ffffff", stroke="#e4dfd5", radius=6.0)
         pdf.text(MARGIN_L + 10.0, cy - 15.0, name, font_size=9.3, bold=True, color="#141413")
-        pw = _measure_text(bucket, 7.5, bold=True) + 12.0
-        pdf.pill(PAGE_W - MARGIN_R - pw - 10.0, cy - 18.0, bucket, bg=bg, fg=fg, font_size=7.5)
+        pw = _measure_text(badge_label, 7.5, bold=True) + 12.0
+        pdf.pill(PAGE_W - MARGIN_R - pw - 10.0, cy - 18.0, badge_label, bg=bg, fg=fg, font_size=7.5)
         pdf.wrapped_text(
             MARGIN_L + 10.0,
             cy - 28.5,
@@ -846,7 +894,32 @@ def generate_career_readiness_pdf(
                 pdf.wrapped_text(MARGIN_L + 10.0, ny - 2.0, st_text, max_width=CONTENT_W - 22.0, font_size=7.8, leading=10.5, color="#4a2fd0")
             pdf.y = cy - card_h - 6.0
 
-    # 8. Extended ROLE Requirements (if any; clearly supplementary)
+    # 8. Supplementary Unassessed Requirements (not scored, not skill gaps)
+    if data.unassessed_skills or data.unassessed_count > 0:
+        un_names = [str(u.get("name") or "") for u in data.unassessed_skills if u.get("name")]
+        note_text = (
+            "We couldn't reliably compare these requirements with the information currently available, "
+            "so they were excluded from your readiness score and are not counted as missing skills."
+        )
+        list_line = ("Requirements not scored: " + ", ".join(un_names)) if un_names else (
+            f"{data.unassessed_count} requirement(s) could not be assessed reliably and were excluded from your score."
+        )
+        note_lines = _wrap_text(note_text, CONTENT_W - 22.0, 8.0)
+        list_lines = _wrap_text(list_line, CONTENT_W - 22.0, 7.9)
+        _draw_section_header(
+            pdf,
+            "Requirements Not Included in Score",
+            f"{data.unassessed_count} not scored",
+            min_follow_h=28.0 + (len(note_lines) + len(list_lines)) * 10.8,
+        )
+        box_h = 16.0 + len(note_lines) * 10.8 + len(list_lines) * 10.5 + 4.0
+        pdf.ensure_space(box_h + 6.0)
+        pdf.rect(MARGIN_L, pdf.y - box_h, CONTENT_W, box_h, fill="#f8f6f2", stroke="#e4dfd5", radius=6.0)
+        ny = pdf.wrapped_text(MARGIN_L + 11.0, pdf.y - 12.0, note_text, max_width=CONTENT_W - 22.0, font_size=8.0, leading=10.8, color="#46433c")
+        pdf.wrapped_text(MARGIN_L + 11.0, ny - 2.0, list_line, max_width=CONTENT_W - 22.0, font_size=7.9, leading=10.5, bold=True, color="#141413")
+        pdf.y -= box_h + 8.0
+
+    # 9. Extended ROLE Requirements (if any; clearly supplementary)
     if data.extended_requirements:
         names = [str(e.get("standardName") or e.get("skillId") or "") for e in data.extended_requirements if e.get("standardName") or e.get("skillId")]
         if names:
@@ -855,7 +928,7 @@ def generate_career_readiness_pdf(
             _draw_section_header(
                 pdf,
                 "Additional Industry Skills (Not Included in Readiness Score)",
-                f"{len(names)} extended skill(s)",
+                f"{len(names)} additional skill(s)",
                 min_follow_h=24.0 + len(ext_lines) * 10.8,
             )
             box_h = 14.0 + len(ext_lines) * 10.8
@@ -864,10 +937,12 @@ def generate_career_readiness_pdf(
             pdf.wrapped_text(MARGIN_L + 11.0, pdf.y - 12.0, ext_line, max_width=CONTENT_W - 22.0, font_size=8.0, leading=10.8, color="#46433c")
             pdf.y -= box_h + 8.0
 
-    # 9. Advisory Disclaimer
+    # 10. Methodology & Advisory Disclaimer
     adv_text = (
-        "Advisory Note: This report evaluates deterministic alignment between your recorded skill, qualification, and experience evidence "
-        "and published industry expectations to guide learning priorities; it is not a hiring decision or guarantee."
+        "Methodology & Advisory Note: Your skill readiness score measures alignment between your recorded skill profile "
+        "and the core skills expected for this target (or all advertised skills for a vacancy). Requirements without enough matching "
+        "information to compare reliably, as well as additional lower-frequency industry skills, are excluded from your score. "
+        "Education and practical experience are assessed separately and are intended as learning guidance rather than a hiring decision."
     )
     adv_lines = _wrap_text(adv_text, CONTENT_W - 20.0, 7.6)
     adv_h = 12.0 + len(adv_lines) * 10.2

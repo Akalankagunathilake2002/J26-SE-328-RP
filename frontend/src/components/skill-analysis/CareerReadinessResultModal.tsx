@@ -39,6 +39,9 @@ import {
   humanizeSkillStatus,
 } from "@/components/student/ui";
 import {
+  humanizeRagProvenance,
+  humanizeSkillProficiency,
+  humanizeStudentFacingText,
   scopeCoreAssessmentResults,
   summarizeEducationForModal,
   summarizeExperienceForModal,
@@ -444,7 +447,9 @@ export function CareerReadinessResultContent({
                     Readiness Overview
                   </h3>
                 </div>
-                <p className="text-sm leading-relaxed text-[#141413]">{data.explanation}</p>
+                <p className="text-sm leading-relaxed text-[#141413]">
+                  {humanizeStudentFacingText(data.explanation)}
+                </p>
               </div>
 
               <div className="grid grid-cols-3 gap-2.5">
@@ -578,7 +583,7 @@ export function CareerReadinessResultContent({
 
                   {!ragLoading && !ragExplanation && (!ragError || ragError.canGenerate) && (
                     <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
-                      The overview above reflects your deterministic skill, education, and experience snapshot. Request a detailed AI explanation anytime without affecting your score.
+                      The summary above reflects your skills, education, and experience from this snapshot. Request a detailed AI explanation anytime without changing your score.
                     </p>
                   )}
 
@@ -608,8 +613,12 @@ export function CareerReadinessResultContent({
 
                   {ragExplanation && !ragLoading && (
                     <div className="space-y-1.5 text-xs">
-                      <p className="font-semibold text-[#141413]">{ragExplanation.summary}</p>
-                      <p className="leading-relaxed text-[#46433c]">{ragExplanation.explanation}</p>
+                      <p className="font-semibold text-[#141413]">
+                        {humanizeStudentFacingText(ragExplanation.summary)}
+                      </p>
+                      <p className="leading-relaxed text-[#46433c]">
+                        {humanizeStudentFacingText(ragExplanation.explanation)}
+                      </p>
 
                       {(ragExplanation.supporting_evidence.length > 0 ||
                         ragExplanation.practical_next_steps.length > 0 ||
@@ -637,13 +646,13 @@ export function CareerReadinessResultContent({
                               {ragExplanation.supporting_evidence.length > 0 && (
                                 <div className="space-y-1 rounded-xl border border-[#e4dfd5] bg-white p-2.5">
                                   <p className="text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
-                                    Retrieved Snapshot Evidence
+                                    Supporting Evidence
                                   </p>
                                   <ul className="space-y-0.5 text-[11px] text-[#46433c]">
                                     {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
                                       <li key={`${ev.source_id}-${i}`}>
-                                        • <span className="font-semibold">[{ev.provenance}]</span>{" "}
-                                        {ev.fact}
+                                        • <span className="font-semibold">{humanizeRagProvenance(ev.provenance)}:</span>{" "}
+                                        {humanizeStudentFacingText(ev.fact)}
                                       </li>
                                     ))}
                                   </ul>
@@ -680,7 +689,7 @@ export function CareerReadinessResultContent({
           {/* Unassessed core requirement notice if any selected core skill remained unassessed */}
           {(coreScope.coreUnassessedCount > 0 || unassessedCoreList.length > 0) && (
             <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-2.5 text-xs font-medium text-[#5f5f5f]">
-              Unassessed core requirements ({coreScope.coreUnassessedCount || unassessedCoreList.length}): excluded from the readiness calculation because canonical skill mapping or evidence could not be resolved.
+              Not included in score ({coreScope.coreUnassessedCount || unassessedCoreList.length}): We couldn&apos;t reliably compare these requirements with the information currently available, so they were excluded from your readiness score and are not counted as missing skills.
             </div>
           )}
 
@@ -709,6 +718,8 @@ export function CareerReadinessResultContent({
                         skill.matchedSkillName.toLowerCase() !==
                           skill.requiredSkillName.toLowerCase();
                       const explainTarget = skill.industryRequirementId || skill.id;
+                      const userProfLabel = humanizeSkillProficiency(skill.userProficiency);
+                      const reqProfLabel = humanizeSkillProficiency(skill.requiredProficiency);
                       return (
                         <div
                           key={skill.id}
@@ -744,16 +755,16 @@ export function CareerReadinessResultContent({
                               Matched via {skill.matchedSkillName}
                             </p>
                           )}
-                          {(skill.userProficiency ||
-                            skill.requiredProficiency ||
+                          {(userProfLabel ||
+                            reqProfLabel ||
                             typeof skill.evidenceConfidence === "number") && (
                             <div className="mt-1 flex flex-wrap gap-x-2 pl-5 text-[11px] text-[#5f5f5f]">
-                              {skill.userProficiency && <span>You: {skill.userProficiency}</span>}
-                              {skill.requiredProficiency && (
-                                <span>Req: {skill.requiredProficiency}</span>
-                              )}
+                              {userProfLabel && <span>You: {userProfLabel}</span>}
+                              {reqProfLabel && <span>Target: {reqProfLabel}</span>}
                               {typeof skill.evidenceConfidence === "number" && (
-                                <span>Conf: {Math.round(skill.evidenceConfidence * 100)}%</span>
+                                <span>
+                                  Confidence: {Math.round(skill.evidenceConfidence * 100)}%
+                                </span>
                               )}
                             </div>
                           )}
@@ -795,6 +806,7 @@ export function CareerReadinessResultContent({
                     visibleMissing.map((skill) => {
                       const statusInfo = humanizeSkillStatus(skill.resultStatus);
                       const explainTarget = skill.industryRequirementId || skill.id;
+                      const reqProfLabel = humanizeSkillProficiency(skill.requiredProficiency);
                       return (
                         <div
                           key={skill.id}
@@ -816,9 +828,7 @@ export function CareerReadinessResultContent({
                           </div>
                           <div className="mt-1 flex items-center justify-between pl-5 text-[11px] text-[#5f5f5f]">
                             <span>
-                              {skill.requiredProficiency
-                                ? `Target: ${skill.requiredProficiency}`
-                                : "Required skill"}
+                              {reqProfLabel ? `Target: ${reqProfLabel}` : "Core skill"}
                             </span>
                             {data.status === "COMPLETED" && (
                               <button
@@ -903,9 +913,9 @@ export function CareerReadinessResultContent({
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          {item.requiredProficiency && (
-                            <span className="text-[10px] font-medium uppercase text-[#5f5f5f]">
-                              {item.requiredProficiency}
+                          {humanizeSkillProficiency(item.requiredProficiency) && (
+                            <span className="text-[10px] font-medium text-[#5f5f5f]">
+                              {humanizeSkillProficiency(item.requiredProficiency)}
                             </span>
                           )}
                           {data.status === "COMPLETED" && (

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +35,16 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_MODEL"),
     )
     gemini_timeout_seconds: float = 15.0
+
+    @field_validator("gemini_api_key", "gemini_model", mode="before")
+    @classmethod
+    def _clean_gemini_setting(cls, value: object) -> str:
+        if value is None:
+            return ""
+        cleaned = str(value).strip()
+        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+            cleaned = cleaned[1:-1].strip()
+        return cleaned
 
 
 @lru_cache

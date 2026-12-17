@@ -1238,3 +1238,75 @@ export function buildComparableProgressSeries(
     rawRunCount: sortedRuns.length,
   };
 }
+
+const SKILL_PROFICIENCY_LABELS: Record<string, string> = {
+  BEGINNER: "Beginner",
+  BASIC: "Beginner",
+  INTERMEDIATE: "Intermediate",
+  PROFICIENT: "Proficient",
+  ADVANCED: "Advanced",
+  EXPERT: "Expert",
+};
+
+/**
+ * Converts internal skill proficiency enums into ordinary readable labels and hides unset markers.
+ */
+export function humanizeSkillProficiency(level?: string | null): string | null {
+  if (!level || typeof level !== "string") return null;
+  const norm = level.trim().toUpperCase();
+  if (!norm || ["NONE", "NOT_ASSESSED", "UNSPECIFIED", "NULL"].includes(norm)) {
+    return null;
+  }
+  return SKILL_PROFICIENCY_LABELS[norm] || norm.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/**
+ * Converts internal RAG evidence provenance tags into plain student-friendly descriptions.
+ */
+export function humanizeRagProvenance(provenance?: string | null): string {
+  if (!provenance || typeof provenance !== "string") {
+    return "From your completed assessment";
+  }
+  const trimmed = provenance.trim();
+  if (!trimmed) return "From your completed assessment";
+  const norm = trimmed.toUpperCase();
+  if (norm === "SELF_REPORTED") return "Based on your self-reported experience";
+  if (["ASSESSMENT", "VERIFIED_PROJECT", "PROJECT", "CERTIFICATE", "GITHUB", "VERIFIED"].includes(norm)) {
+    return "Supported by your submitted profile evidence";
+  }
+  if (norm === "INFERRED") return "Inferred from related profile evidence";
+  if (norm === "DETERMINISTIC_SNAPSHOT") return "From your completed assessment";
+  if (norm === "C01_JOB_AD_EXCERPT") return "From target role requirements";
+  if (norm === "DETERMINISTIC_PRIORITY_RANKING") return "From prioritized skill recommendations";
+  if (norm === "DETERMINISTIC_EDUCATION_COMPARISON") return "From your education comparison";
+  if (norm === "DETERMINISTIC_EXPERIENCE_COMPARISON") return "From your experience comparison";
+  if (norm === "PHASE2_ROLE_CORE_SELECTION") return "Additional industry requirement (not scored)";
+  // If already a natural-language sentence from the backend fallback or validator, return cleanly
+  if (trimmed.includes(" ") && !/^[A-Z0-9_]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return trimmed.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/**
+ * Sanitizes historical snapshot prose so internal taxonomy terms, enums, or UUIDs are not exposed to students.
+ */
+export function humanizeStudentFacingText(text?: string | null): string {
+  if (!text) return "";
+  return String(text)
+    .replace(/\(Required:\s*UNSPECIFIED[^)]*\)/gi, "")
+    .replace(/\bSL(?:QF|FQ)[_\-\s]?(\d{1,2})\b/gi, (m) => resolveQualificationName(m))
+    .replace(/\s*['"]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}['"]?/gi, "")
+    .replace(/\bDETERMINISTIC_SNAPSHOT\b/g, "your saved assessment")
+    .replace(/\bSELF_REPORTED\b/g, "self-reported experience")
+    .replace(/\bSTUDENT_DATA_UNAVAILABLE\b/g, "information not available in your profile")
+    .replace(/\bPARTIAL_OR_IN_PROGRESS\b/g, "partially met or still in progress")
+    .replace(/\bRELEVANCE_UNCLEAR\b/g, "relevance unclear from available details")
+    .replace(/\bUNASSESSED\b/g, "not included due to limited information")
+    .replace(/\bUNSPECIFIED\b/g, "not specified")
+    .replace(/\bEXACT canonical identity\b/gi, "an exact match")
+    .replace(/\bcanonical taxonomy mapping\b/gi, "matching skill information")
+    .replace(/,?\s*leaving a (?:full )?capability gap of [\d.]+\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}

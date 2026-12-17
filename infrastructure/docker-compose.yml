@@ -178,6 +178,9 @@ services:
       SSKS_BASE_URL: http://shared-skill-knowledge:8005
       SSKS_INTERNAL_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
       AUTH_URL: http://auth-service:8006/auth
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-15.0}
 
   evidence-based-skill-profile:
     build: ../services/evidence-based-skill-profile

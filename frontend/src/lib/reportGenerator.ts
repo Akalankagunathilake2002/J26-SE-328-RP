@@ -1,5 +1,6 @@
 import {
   computeReadinessCountBreakdown,
+  humanizeStudentFacingText,
   presentEducationRequirementForReport,
   presentExperienceRequirementForReport,
 } from "./assessmentPresentation";
@@ -720,7 +721,7 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
       line-height: 1.35;
     }
 
-    /* Unassessed notice and separate Education & Experience informational cards */
+    /* Excluded/not-scored notice and separate Education & Experience informational cards */
     .unassessed-notice {
       background: #f8fafc;
       border: 1px solid #cbd5e1;
@@ -1024,7 +1025,7 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
         ${countBreakdown.notScored > 0 ? `
           <div class="unassessed-notice">
             <strong>Not scored (${countBreakdown.notScored}):</strong>
-            ${countBreakdown.notScored} of ${countBreakdown.requirementsReviewed} reviewed requirement(s) could not be mapped to a canonical skill and were excluded from the readiness percentage rather than counted as missing skill gaps.
+            ${countBreakdown.notScored} of ${countBreakdown.requirementsReviewed} reviewed requirement(s) could not be reliably compared with the information currently available and were excluded from your readiness score rather than counted as missing skill gaps.
           </div>
         ` : ""}
 
@@ -1153,8 +1154,8 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
                   <span>${escapeHtml(label)}</span>
                   <span class="cred-badge">${item.is_fallback ? "Deterministic Evidence Summary" : "AI Grounded"}</span>
                 </div>
-                <div style="font-weight: 600; color: #0f172a;">${escapeHtml(item.summary)}</div>
-                <div>${escapeHtml(item.explanation)}</div>
+                <div style="font-weight: 600; color: #0f172a;">${escapeHtml(humanizeStudentFacingText(item.summary))}</div>
+                <div>${escapeHtml(humanizeStudentFacingText(item.explanation))}</div>
               </div>
             `).join("")}
           </div>

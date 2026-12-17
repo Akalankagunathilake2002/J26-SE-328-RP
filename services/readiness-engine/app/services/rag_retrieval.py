@@ -22,10 +22,6 @@ from app.models.profiles import (
     UserSkillProfile,
     UserSkillProfileSkill,
 )
-from app.services.explanation_service import (
-    build_priority_explanation,
-    build_skill_explanation,
-)
 from app.services.presentation import (
     format_completion_status,
     format_duration_months,
@@ -33,6 +29,10 @@ from app.services.presentation import (
     format_education_explanation,
     format_experience_explanation,
     format_experience_type,
+    format_skill_proficiency,
+    format_student_priority_explanation,
+    format_student_provenance,
+    format_student_skill_explanation,
     resolve_qualification_name,
 )
 
@@ -145,6 +145,46 @@ def _extract_explanation_report_payload(analysis: Analysis) -> dict[str, Any]:
     return {}
 
 
+def _join_natural_names(names: list[str]) -> str:
+    cleaned = [n.strip() for n in names if n and n.strip()]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        return cleaned[0]
+    if len(cleaned) == 2:
+        return f"{cleaned[0]} and {cleaned[1]}"
+    return ", ".join(cleaned[:-1]) + f", and {cleaned[-1]}"
+
+
+def _build_priority_step(
+    *,
+    skill_name: str,
+    result_status: str,
+    match_type: str,
+    matched_skill_name: str | None,
+    req_prof: str | None,
+    user_prof: str | None,
+    prof_source: str | None,
+    target_role: str,
+) -> str:
+    req_label = format_skill_proficiency(req_prof)
+    user_label = format_skill_proficiency(user_prof)
+    norm_status = result_status.upper()
+    norm_match = match_type.upper()
+    norm_source = (prof_source or "").upper()
+
+    if norm_status in ("PARTIALLY_COVERED", "DEFICIENT") and norm_match in ("EQUIVALENT", "PARTIAL_RELATIONSHIP"):
+        related = f" alongside your background in {matched_skill_name}" if matched_skill_name else ""
+        return f"Build a small hands-on exercise directly using {skill_name}{related} so it counts as direct experience."
+    if user_label and req_label and user_label != req_label:
+        return f"Practice intermediate-to-{req_label.lower()} tasks in {skill_name} to bridge from your current {user_label} level for {target_role}."
+    if norm_source == "SELF_REPORTED":
+        return f"Add a project link, coursework example, or assessment for {skill_name} to turn self-reported exposure into stronger proof."
+    if req_label:
+        return f"Complete a guided project or practical exercise in {skill_name} reaching the {req_label} expectation."
+    return f"Gain practical exposure in {skill_name} through a small real-world task or portfolio project and record it in your profile."
+
+
 def retrieve_grounded_context(
     analysis: Analysis,
     *,
@@ -215,48 +255,141 @@ def retrieve_grounded_context(
                 "selection_policy": selection_diag.get("policyVersion") if isinstance(selection_diag, dict) else None,
             }
         )
-        for sr in sorted(core_srs, key=lambda s: float(s.industry_weight), reverse=True)[:12]:
+        matched_names: list[str] = []
+        partial_names: list[str] = []
+        assessed_skill_ids: set[str] = set()
+        assessed_skill_names: set[str] = set()
+        skill_ctx_by_name: dict[str, dict[str, Any]] = {}
+
+        for sr in sorted(core_srs, key=lambda s: float(s.industry_weight), reverse=True):
             req = req_by_id.get(str(sr.industry_requirement_id))
             stu_sk = stu_skill_by_id.get(str(sr.user_skill_profile_skill_id)) if sr.user_skill_profile_skill_id else None
-            allowed_ids.add(str(sr.id))
-            allowed_ids.add(str(sr.industry_requirement_id))
-            if req and req.skill_id:
-                allowed_ids.add(req.skill_id)
-            if stu_sk:
-                allowed_ids.add(str(stu_sk.id))
-            evidence_items.append(
-                {
-                    "source_id": str(sr.id),
-                    "source_type": "analysis_skill_result",
-                    "provenance": stu_sk.proficiency_source if stu_sk and stu_sk.proficiency_source else "DETERMINISTIC_SNAPSHOT",
-                    "skill_name": req.standard_name if req else "Unknown",
-                    "result_status": sr.result_status,
-                    "match_type": sr.match_type,
-                    "demand_weight": float(sr.industry_weight),
-                    "importance": req.importance if req else None,
-                    "evidence_confidence": float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
-                }
-            )
+            skill_name = (req.standard_name if req else None) or "Skill requirement"
+            if sr.result_status != "UNASSESSED":
+                if req and req.skill_id:
+                    assessed_skill_ids.add(str(req.skill_id))
+                assessed_skill_names.add(skill_name.strip().lower())
+            if sr.result_status == "MATCHED" and len(matched_names) < 4:
+                matched_names.append(skill_name)
+            elif sr.result_status in ("PARTIALLY_COVERED", "DEFICIENT") and len(partial_names) < 3:
+                partial_names.append(skill_name)
+
+            skill_ctx_by_name[skill_name.strip().lower()] = {
+                "result_status": sr.result_status,
+                "match_type": sr.match_type,
+                "matched_skill_name": stu_sk.standard_name if stu_sk else None,
+                "req_prof": req.required_proficiency_level if req else None,
+                "user_prof": stu_sk.proficiency_level if stu_sk else None,
+                "prof_source": stu_sk.proficiency_source if stu_sk else None,
+            }
+
+            if len(evidence_items) < 12 and sr.result_status != "UNASSESSED":
+                allowed_ids.add(str(sr.id))
+                allowed_ids.add(str(sr.industry_requirement_id))
+                if req and req.skill_id:
+                    allowed_ids.add(req.skill_id)
+                if stu_sk:
+                    allowed_ids.add(str(stu_sk.id))
+                raw_prov = (
+                    stu_sk.proficiency_source
+                    if stu_sk and stu_sk.proficiency_source
+                    else "DETERMINISTIC_SNAPSHOT"
+                )
+                evidence_items.append(
+                    {
+                        "source_id": str(sr.id),
+                        "source_type": "analysis_skill_result",
+                        "provenance": raw_prov,
+                        "provenance_description": format_student_provenance(
+                            raw_prov,
+                            result_status=sr.result_status,
+                            confidence=float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
+                        ),
+                        "skill_name": skill_name,
+                        "result_status": sr.result_status,
+                        "match_type": sr.match_type,
+                        "demand_weight": float(sr.industry_weight),
+                        "importance": req.importance if req else None,
+                        "evidence_confidence": float(sr.evidence_confidence) if sr.evidence_confidence is not None else None,
+                    }
+                )
+
         if not evidence_items:
-            limitations.append("No core skill results were found in the snapshot.")
-        fallback_summary = (
-            f"Overall readiness is {readiness_pct:.2f}% for {facts['role_name']} ({profile_type})."
-            if readiness_pct is not None
-            else f"Overall readiness score is unavailable for {facts['role_name']}."
-        )
-        fallback_explanation = (
-            f"Evaluated {len(core_srs)} target requirement(s): {matched_cnt} matched, "
-            f"{partial_cnt} partially covered, {missing_cnt} missing, and {unassessed_cnt} unassessed."
-            + (
-                f" {len(extended_reqs)} extended ROLE requirement(s) were excluded from scoring."
-                if profile_type == "ROLE" and extended_reqs
-                else ""
+            limitations.append("No assessable core skill records were found in this analysis.")
+        if unassessed_cnt > 0:
+            limitations.append(
+                f"{unassessed_cnt} requirement(s) could not be reliably compared with currently available information and were excluded from your score."
             )
-        )
-        fallback_next_steps = [
-            f"Focus first on top priority skill '{p.skill_name}'."
-            for p in sorted(analysis.priority_skills, key=lambda x: x.priority_rank)[:3]
-        ]
+
+        # Keep priority recommendations strictly scoped to assessed core gaps (never unassessed or extended)
+        filtered_priorities: list[Any] = []
+        seen_prio_names: set[str] = set()
+        for p in sorted(analysis.priority_skills, key=lambda x: x.priority_rank):
+            p_key = (p.skill_name or "").strip().lower()
+            if not p_key or p_key in seen_prio_names:
+                continue
+            if assessed_skill_ids and p.skill_id not in assessed_skill_ids and p_key not in assessed_skill_names:
+                continue
+            seen_prio_names.add(p_key)
+            filtered_priorities.append(p)
+
+        top_prio_names = [p.skill_name for p in filtered_priorities[:3]]
+        target_label = "this job vacancy" if profile_type == "VACANCY" else f"the {facts['role_name']} role"
+
+        if readiness_pct is None:
+            fallback_summary = f"An overall readiness percentage could not be calculated for {facts['role_name']}."
+        elif top_prio_names and matched_names:
+            fallback_summary = (
+                f"Your readiness is {readiness_pct:.0f}% for {facts['role_name']}, showing strengths in "
+                f"{_join_natural_names(matched_names[:2])} with room to grow in {_join_natural_names(top_prio_names[:2])}."
+            )
+        elif matched_names:
+            fallback_summary = (
+                f"Your readiness is {readiness_pct:.0f}% for {facts['role_name']}, with solid evidence in "
+                f"{_join_natural_names(matched_names[:3])}."
+            )
+        else:
+            fallback_summary = (
+                f"Your current readiness for {facts['role_name']} is {readiness_pct:.0f}% based on the skills recorded so far."
+            )
+
+        expl_parts: list[str] = []
+        strength_list = matched_names[:3] or partial_names[:3]
+        if strength_list:
+            strength_verb = "demonstrates experience with" if matched_names else "shows partial alignment in"
+            expl_parts.append(f"Your profile already {strength_verb} {_join_natural_names(strength_list)}.")
+        if top_prio_names:
+            expl_parts.append(
+                f"However, your profile does not yet show sufficient evidence of {_join_natural_names(top_prio_names)}, "
+                f"which are important areas in {target_label}."
+            )
+        elif missing_cnt == 0 and partial_cnt == 0 and matched_cnt > 0:
+            expl_parts.append(f"All scored core requirements for {target_label} are currently covered in your profile.")
+        if unassessed_cnt > 0:
+            expl_parts.append(
+                f"{unassessed_cnt} requirement(s) could not be reliably assessed with available information and were excluded from your score."
+            )
+        if profile_type == "ROLE" and extended_reqs:
+            expl_parts.append(
+                f"{len(extended_reqs)} additional lower-frequency industry skill(s) are listed separately for reference without affecting your score."
+            )
+        fallback_explanation = " ".join(expl_parts) if expl_parts else "Review your skill breakdown below for details."
+
+        fallback_next_steps = []
+        for p in filtered_priorities[:3]:
+            s_ctx = skill_ctx_by_name.get((p.skill_name or "").strip().lower(), {})
+            fallback_next_steps.append(
+                _build_priority_step(
+                    skill_name=p.skill_name,
+                    result_status=str(s_ctx.get("result_status") or "MISSING"),
+                    match_type=str(s_ctx.get("match_type") or "NONE"),
+                    matched_skill_name=s_ctx.get("matched_skill_name"),
+                    req_prof=p.required_proficiency_level or s_ctx.get("req_prof"),
+                    user_prof=s_ctx.get("user_prof"),
+                    prof_source=s_ctx.get("prof_source"),
+                    target_role=facts["role_name"],
+                )
+            )
 
     elif norm_type == "SKILL":
         if not target_id:
@@ -314,6 +447,7 @@ def retrieve_grounded_context(
                 "source_id": str(matched_sr.id),
                 "source_type": "analysis_skill_result",
                 "provenance": "DETERMINISTIC_SNAPSHOT",
+                "skill_name": str(facts["skill_name"]),
                 "result_status": matched_sr.result_status,
                 "match_type": matched_sr.match_type,
             }
@@ -349,24 +483,40 @@ def retrieve_grounded_context(
             for sr_item in analysis.skill_results
             if sr_item.result_status != "UNASSESSED"
         )
-        skill_expl_out = build_skill_explanation(
-            matched_sr,
-            total_assessable_w,
-            req_override=req,
-            stu_override=stu_sk,
+        stu_expl, stu_contrib = format_student_skill_explanation(
+            skill_name=str(facts["skill_name"]),
+            result_status=str(matched_sr.result_status),
+            match_type=str(matched_sr.match_type),
+            matched_skill_name=stu_sk.standard_name if stu_sk else None,
+            required_proficiency=req.required_proficiency_level if req else None,
+            user_proficiency=stu_sk.proficiency_level if stu_sk else None,
+            proficiency_source=stu_sk.proficiency_source if stu_sk else None,
+            evidence_confidence=float(matched_sr.evidence_confidence) if matched_sr.evidence_confidence is not None else None,
             profile_type=profile_type,
+            importance=req.importance if req else None,
             is_extended=str(matched_sr.industry_requirement_id) in extended_req_ids,
         )
-        fallback_summary = (
-            f"{facts['skill_name']}: {skill_expl_out.resultStatus.replace('_', ' ').title()} "
-            f"(weight {facts['demand_weight']:.2f})."
-        )
-        fallback_explanation = f"{skill_expl_out.explanation} {skill_expl_out.contributionExplanation}"
+        status_human = {
+            "MATCHED": "Matched",
+            "PARTIALLY_COVERED": "Partially demonstrated",
+            "DEFICIENT": "Needs development",
+            "MISSING": "Not yet demonstrated",
+            "UNASSESSED": "Not included in score",
+        }.get((matched_sr.result_status or "").upper(), "Reviewed")
+        fallback_summary = f"{facts['skill_name']}: {status_human}."
+        fallback_explanation = f"{stu_expl} {stu_contrib}"
         fallback_next_steps = (
             [
-                f"Add project or assessment evidence for {facts['skill_name']} to close the {facts['gap']:.2f} capability gap."
-                if matched_sr.result_status in ("MISSING", "DEFICIENT")
-                else f"Strengthen direct verified work in {facts['skill_name']} to turn partial coverage into a full match."
+                _build_priority_step(
+                    skill_name=str(facts["skill_name"]),
+                    result_status=str(matched_sr.result_status),
+                    match_type=str(matched_sr.match_type),
+                    matched_skill_name=stu_sk.standard_name if stu_sk else None,
+                    req_prof=req.required_proficiency_level if req else None,
+                    user_prof=stu_sk.proficiency_level if stu_sk else None,
+                    prof_source=stu_sk.proficiency_source if stu_sk else None,
+                    target_role=str(facts["role_name"]),
+                )
             ]
             if matched_sr.result_status in ("MISSING", "PARTIALLY_COVERED", "DEFICIENT") and facts["gap"]
             else []
@@ -421,16 +571,35 @@ def retrieve_grounded_context(
                     "proficiency_source": st_obj.proficiency_source if st_obj else None,
                     "evidence_confidence": float(s.evidence_confidence) if s.evidence_confidence is not None else None,
                 }
-        prio_out = build_priority_explanation(
-            prio,
-            demand_map,
-            skill_context_map=ctx_map,
-            profile_type=profile_type,
+        matched_ctx = ctx_map.get(prio.skill_name, {})
+        fallback_summary = (
+            f"{prio.skill_name} is a priority focus area (#{prio.priority_rank}) for {facts['role_name']}."
         )
-        fallback_summary = f"{prio.skill_name} is ranked priority #{prio.priority_rank} for {facts['role_name']}."
-        fallback_explanation = prio_out.explanation
+        fallback_explanation = format_student_priority_explanation(
+            rank=prio.priority_rank,
+            skill_name=prio.skill_name,
+            result_status=str(matched_ctx.get("result_status") or "MISSING"),
+            match_type=str(matched_ctx.get("match_type") or "NONE"),
+            matched_skill_name=matched_ctx.get("matched_skill_name"),
+            required_proficiency=prio.required_proficiency_level,
+            user_proficiency=matched_ctx.get("user_prof"),
+            proficiency_source=matched_ctx.get("prof_source"),
+            evidence_confidence=matched_ctx.get("evidence_confidence"),
+            profile_type=profile_type,
+            importance=matched_ctx.get("importance"),
+            demand_weight=demand_map.get(prio.skill_name),
+        )
         fallback_next_steps = [
-            f"Build observable, evidence-backed practice in {prio.skill_name} aligned to {facts['role_name']}."
+            _build_priority_step(
+                skill_name=prio.skill_name,
+                result_status=str(matched_ctx.get("result_status") or "MISSING"),
+                match_type=str(matched_ctx.get("match_type") or "NONE"),
+                matched_skill_name=matched_ctx.get("matched_skill_name"),
+                req_prof=prio.required_proficiency_level,
+                user_prof=matched_ctx.get("user_prof"),
+                prof_source=matched_ctx.get("proficiency_source"),
+                target_role=str(facts["role_name"]),
+            )
         ]
 
     elif norm_type == "EDUCATION":
@@ -584,8 +753,8 @@ def retrieve_grounded_context(
             f"{ext.get('standardName')}: Additional industry requirement — not included in the primary readiness score."
         )
         fallback_explanation = (
-            f"This lower-demand requirement (weight {ext.get('demandWeight')}) was retained as supplementary context "
-            "and excluded from primary scoring."
+            f"{ext.get('standardName')} appears less frequently for this career level, so it is kept as helpful "
+            "context without affecting your readiness score."
         )
         fallback_next_steps = []
 
