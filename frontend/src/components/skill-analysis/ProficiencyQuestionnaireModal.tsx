@@ -11,6 +11,13 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
+import {
+  STUDENT_MODAL_CARD,
+  STUDENT_MODAL_OVERLAY,
+  STUDENT_PRIMARY_BUTTON,
+  STUDENT_SECONDARY_BUTTON,
+  StudentBadge,
+} from "@/components/student/ui";
 import type {
   ProficiencyLevel,
   ProfileSkill,
@@ -349,28 +356,28 @@ export function ProficiencyQuestionnaireModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/60 backdrop-blur-[2px]"
+      className={STUDENT_MODAL_OVERLAY}
       role="dialog"
       aria-modal="true"
       aria-labelledby="proficiency-questionnaire-title"
     >
-      <div className="bg-white border-2 border-ink rounded-2xl shadow-[6px_6px_0px_#000] w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className={`${STUDENT_MODAL_CARD} flex max-h-[90vh] max-w-xl flex-col`}>
         {/* Header */}
-        <div className="bg-cream border-b-2 border-ink px-5 py-4 flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[#e4dfd5] bg-[#faf8f4] px-6 py-4">
           <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <ClipboardCheck className="size-5 text-ink shrink-0" />
+            <div className="flex flex-wrap items-center gap-2">
+              <ClipboardCheck className="size-5 shrink-0 text-[#5b3df5]" aria-hidden="true" />
               <h2
                 id="proficiency-questionnaire-title"
-                className="font-extrabold text-base sm:text-lg text-ink"
+                className="font-display text-lg font-semibold text-[#141413]"
               >
                 Self-Reported Proficiency Check
               </h2>
-              <span className="px-2 py-0.5 rounded-md border border-ink bg-sun text-[10px] font-black uppercase tracking-wider text-ink">
-                {targetType === "VACANCY" ? "Job Ad" : "Career Role"}
-              </span>
+              <StudentBadge tone={targetType === "VACANCY" ? "blue" : "purple"}>
+                {targetType === "VACANCY" ? "Vacancy" : "Career Role"}
+              </StudentBadge>
             </div>
-            <p className="text-xs font-semibold text-muted mt-1 truncate">
+            <p className="mt-1 truncate text-xs font-medium text-[#5f5f5f]">
               Target: {targetLabel}
             </p>
           </div>
@@ -379,34 +386,34 @@ export function ProficiencyQuestionnaireModal({
             onClick={onClose}
             disabled={submitting}
             aria-label="Close questionnaire"
-            className="p-1.5 rounded-lg border-2 border-ink bg-white hover:bg-sand transition-colors cursor-pointer disabled:opacity-50"
+            className="cursor-pointer rounded-xl border border-[#d9d3c6] bg-white p-2 text-[#5f5f5f] transition-colors hover:bg-[#f4f2ee] hover:text-[#141413] disabled:opacity-50"
           >
-            <X className="size-4 text-ink" />
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 overflow-y-auto">
+        <div className="space-y-4 overflow-y-auto p-6">
           {/* Self-reported disclaimer */}
-          <div className="bg-[#fffbeb] border-2 border-ink rounded-xl px-3.5 py-2.5 text-xs font-semibold text-ink">
+          <div className="rounded-2xl border border-[#f2d48f] bg-[#ffefc7]/45 px-4 py-3 text-xs font-medium text-[#6e4500]">
             These answers are saved to your profile as{" "}
-            <span className="font-black">self-reported</span> proficiency, not
+            <span className="font-semibold">self-reported</span> proficiency, not
             independently verified assessments. You may skip any skill.
           </div>
 
           {/* Progress bar & counters */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-bold text-ink">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#141413]">
               <span>
                 Skill {safeIndex + 1} of {skills.length} ({skills.length} requiring input)
               </span>
-              <span className="text-muted">
+              <span className="text-[#5f5f5f]">
                 {answeredCount} rated · {skippedCount} skipped
               </span>
             </div>
-            <div className="w-full h-2.5 bg-[#e2e8f0] border border-ink rounded-full overflow-hidden">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[#ebe9e3]">
               <div
-                className="h-full bg-lime transition-all duration-200"
+                className="h-full rounded-full bg-[#5b3df5] transition-all duration-200"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -414,22 +421,24 @@ export function ProficiencyQuestionnaireModal({
 
           {/* Error banner */}
           {errorMessage && (
-            <div className="bg-red-50 border-2 border-red-500 rounded-xl p-3 flex items-start gap-2.5 text-xs font-semibold text-red-800">
-              <AlertCircle className="size-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 rounded-2xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-[#c62828]" aria-hidden="true" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           {/* Active skill question */}
-          <div className="bg-cream/60 border-2 border-ink rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="space-y-3 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="font-black text-base text-ink">{activeSkill.skillName}</h3>
-                <p className="text-xs font-semibold text-ink/80 mt-0.5">
+                <h3 className="font-display text-base font-semibold text-[#141413]">
+                  {activeSkill.skillName}
+                </h3>
+                <p className="mt-0.5 text-xs font-medium text-[#5f5f5f]">
                   {buildQuestionnaireQuestionPrompt(activeSkill.skillName)}
                 </p>
               </div>
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-ink/40 bg-white text-muted">
+              <span className="rounded-full border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#5f5f5f]">
                 Current:{" "}
                 {activeSkill.existingProficiencySource === "NOT_ASSESSED"
                   ? "Not Assessed"
@@ -447,21 +456,21 @@ export function ProficiencyQuestionnaireModal({
                     type="button"
                     disabled={submitting}
                     onClick={() => handleSelect(option.value)}
-                    className={`w-full text-left p-3 rounded-xl border-2 border-ink transition-all cursor-pointer flex items-start justify-between gap-3 ${
+                    className={`flex w-full cursor-pointer items-start justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
                       isSelected
                         ? isNeutral
-                          ? "bg-sand shadow-[2px_2px_0px_#000]"
-                          : "bg-lime shadow-[2px_2px_0px_#000]"
-                        : "bg-white hover:bg-cream"
+                          ? "border-[#a39b8b] bg-[#ebe9e3]/60"
+                          : "border-[#5b3df5] bg-[#efe8ff]/70"
+                        : "border-[#e4dfd5] bg-white hover:border-[#c8bfee] hover:bg-[#faf8ff]"
                     }`}
                   >
                     <div>
-                      <p className="text-sm font-extrabold text-ink">{option.label}</p>
-                      <p className="text-xs font-medium text-muted mt-0.5">
-                        {option.description}
-                      </p>
+                      <p className="text-sm font-semibold text-[#141413]">{option.label}</p>
+                      <p className="mt-0.5 text-xs text-[#5f5f5f]">{option.description}</p>
                     </div>
-                    {isSelected && <CheckCircle2 className="size-4 text-ink shrink-0 mt-0.5" />}
+                    {isSelected && (
+                      <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
+                    )}
                   </button>
                 );
               })}
@@ -470,15 +479,15 @@ export function ProficiencyQuestionnaireModal({
         </div>
 
         {/* Footer */}
-        <div className="bg-cream border-t-2 border-ink px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e4dfd5] bg-[#faf8f4] px-6 py-4">
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={submitting || safeIndex === 0}
               onClick={() => setCurrentIndex((idx) => Math.max(0, idx - 1))}
-              className="px-3 py-2 rounded-xl border-2 border-ink bg-white text-xs font-bold text-ink flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className={`${STUDENT_SECONDARY_BUTTON} px-3 py-2 text-xs`}
             >
-              <ChevronLeft className="size-4" />
+              <ChevronLeft className="size-4" aria-hidden="true" />
               Back
             </button>
             {safeIndex < skills.length - 1 && (
@@ -486,10 +495,10 @@ export function ProficiencyQuestionnaireModal({
                 type="button"
                 disabled={submitting}
                 onClick={() => setCurrentIndex((idx) => Math.min(skills.length - 1, idx + 1))}
-                className="px-3 py-2 rounded-xl border-2 border-ink bg-white text-xs font-bold text-ink flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                className={`${STUDENT_SECONDARY_BUTTON} px-3 py-2 text-xs`}
               >
                 Next
-                <ChevronRight className="size-4" />
+                <ChevronRight className="size-4" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -499,20 +508,20 @@ export function ProficiencyQuestionnaireModal({
               type="button"
               disabled={submitting}
               onClick={handleSkipAll}
-              className="px-3 py-2 rounded-xl border-2 border-ink bg-white hover:bg-sand text-xs font-bold text-ink flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className={`${STUDENT_SECONDARY_BUTTON} px-3 py-2 text-xs`}
             >
-              <SkipForward className="size-3.5" />
+              <SkipForward className="size-3.5" aria-hidden="true" />
               Skip All
             </button>
             <button
               type="button"
               disabled={submitting}
               onClick={handleSubmit}
-              className="px-4 py-2 rounded-xl border-2 border-ink bg-sun hover:bg-butter shadow-[2px_2px_0px_#000] text-xs sm:text-sm font-black text-ink flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className={`${STUDENT_PRIMARY_BUTTON} px-4 py-2 text-xs sm:text-sm`}
             >
               {submitting ? (
                 <>
-                  <Loader2 className="size-4 animate-spin" />
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                   Saving...
                 </>
               ) : (

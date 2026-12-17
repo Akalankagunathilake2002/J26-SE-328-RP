@@ -296,12 +296,12 @@ export function JobReadinessAction({
           type="button"
           disabled={busy}
           onClick={handleAnalyseClick}
-          className="inline-flex min-h-10 items-center gap-2 rounded-xl border-2 border-[#17161d] bg-[#ffd84d] px-4 py-2 text-sm font-black text-[#17161d] shadow-[2px_2px_0px_#000] transition-all hover:bg-[#ffe27a] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+          className="inline-flex min-h-10 items-center gap-2 rounded-[14px] bg-[#5b3df5] px-4 py-2 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(91,61,245,0.85)] transition-colors hover:bg-[#4a2fd0] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/25 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
         >
           {busy ? (
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
           ) : (
-            <Zap className="size-4 fill-[#17161d]" aria-hidden="true" />
+            <Zap className="size-4" aria-hidden="true" />
           )}
           <span>
             {isCheckingProficiency

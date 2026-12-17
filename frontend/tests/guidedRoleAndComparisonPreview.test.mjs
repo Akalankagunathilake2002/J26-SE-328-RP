@@ -41,6 +41,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
     "components/skill-analysis/CareerReadinessLoadingModal.tsx",
@@ -248,7 +249,7 @@ test("2. ComparisonPreviewSummary & ComparisonPreviewModal accurately distinguis
   assert.match(roleHtml, /Career Role Analysis/);
   assert.match(roleHtml, /Core Skills Included in Readiness Score \(1\)/);
   assert.match(roleHtml, /Additional Industry Skills \(1 extended — not scored\)/);
-  assert.match(roleHtml, /SLQF_6 \(Computer Science\) — IN_PROGRESS/);
+  assert.match(roleHtml, /Computer Science — In progress/);
   assert.match(roleHtml, /None recorded/);
 
   const vacTarget = {
@@ -322,7 +323,7 @@ test("3. StartAnalysisPanel preserves pendingAnalysisId for safe retry and Caree
       onClose: () => {},
     }),
   );
-  assert.match(html, /Additional Industry Skills \(1 Extended — Not Scored\)/);
+  assert.match(html, /Additional Industry Skills — Not Included in Readiness Score \(1\)/);
   assert.match(html, /Legacy Perl/);
   assert.match(html, /1 self-reported practical-exposure questionnaire response/);
 });

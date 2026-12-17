@@ -145,59 +145,56 @@ export function CareerReadinessLoadingModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="career-readiness-loading-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141413]/55 p-3 backdrop-blur-[2px] sm:p-4"
       onClick={onClose}
     >
       {/* Modal Dialog Card */}
       <div
-        className="relative w-full max-w-[380px] sm:max-w-[410px] bg-[#fbf2e5] border-2 sm:border-[2.5px] border-ink rounded-3xl p-5 sm:p-6 shadow-[6px_6px_0px_#000] overflow-hidden flex flex-col"
+        className="relative flex w-full max-w-[400px] flex-col overflow-hidden rounded-[24px] border border-[#e4dfd5] bg-[#fcfbf8] p-6 shadow-[0_24px_60px_-20px_rgba(20,20,19,0.32)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Title and Description */}
         <div>
           <h3
             id="career-readiness-loading-title"
-            className="font-black text-lg sm:text-xl text-ink tracking-tight leading-snug"
+            className="font-display text-xl font-semibold leading-snug tracking-tight text-[#141413]"
           >
-            Creating your readiness assessment...
+            Creating your readiness assessment
           </h3>
-          <p className="text-xs text-ink/75 font-semibold mt-1 leading-snug">
-            We are analyzing your profile data. This will take a moment.
+          <p className="mt-1 text-xs font-medium leading-relaxed text-[#5f5f5f]">
+            We are analyzing your profile data against the target requirements.
           </p>
         </div>
 
-        {/* Strong Black Divider */}
-        <div className="h-[2px] bg-ink w-full my-3 sm:my-3.5" />
+        <div className="my-4 h-px w-full bg-[#e4dfd5]" />
 
         {/* 6 Vertically Stacked Steps */}
-        <div className="flex flex-col gap-2.5 sm:gap-3 my-0.5">
+        <div className="flex flex-col gap-3">
           {ASSESSMENT_STEPS.map((stepLabel, index) => {
             const isCompleted = index < currentStepIndex;
             const isActive = index === currentStepIndex && currentStepIndex < ASSESSMENT_STEPS.length;
 
             return (
-              <div key={stepLabel} className="flex items-center gap-2.5 sm:gap-3">
-                {/* Status Icon Indicator */}
+              <div key={stepLabel} className="flex items-center gap-3">
                 {isCompleted ? (
-                  <span className="size-6 sm:size-6.5 rounded-full bg-lime border-2 border-ink flex items-center justify-center shrink-0 shadow-[1px_1px_0px_#000]">
-                    <Check className="size-3.5 text-ink stroke-[3]" />
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#dcf5e3] text-[#14592f]">
+                    <Check className="size-3.5 stroke-[2.5]" aria-hidden="true" />
                   </span>
                 ) : isActive ? (
-                  <span className="size-6 sm:size-6.5 rounded-full bg-[#006ee9] border-2 border-ink flex items-center justify-center shrink-0 shadow-[1px_1px_0px_#000]">
-                    <Loader2 className="size-3.5 text-white animate-spin stroke-[2.5]" />
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#5b3df5] text-white">
+                    <Loader2 className="size-3.5 animate-spin stroke-[2.5]" aria-hidden="true" />
                   </span>
                 ) : (
-                  <span className="size-6 sm:size-6.5 rounded-full bg-white/70 border-2 border-ink/40 flex items-center justify-center shrink-0" />
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-[#d9d3c6] bg-white" />
                 )}
 
-                {/* Step Text Label */}
                 <span
-                  className={`text-xs sm:text-[13px] leading-tight transition-colors ${
+                  className={`text-[13px] leading-tight transition-colors ${
                     isActive
-                      ? "text-[#006ee9] font-black"
+                      ? "font-semibold text-[#4a2fd0]"
                       : isCompleted
-                        ? "text-ink font-bold"
-                        : "text-ink/45 font-semibold"
+                        ? "font-semibold text-[#141413]"
+                        : "font-medium text-[#8b867d]"
                   }`}
                 >
                   {stepLabel}
@@ -208,24 +205,23 @@ export function CareerReadinessLoadingModal({
         </div>
 
         {/* Progress Percentage and Step Counter */}
-        <div className="mt-4 sm:mt-5 flex flex-col gap-1.5">
+        <div className="mt-5 flex flex-col gap-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-black text-ink">{percentage}% Complete</span>
-            <span className="font-bold text-ink/60">
+            <span className="font-semibold text-[#141413]">{percentage}% Complete</span>
+            <span className="font-medium text-[#5f5f5f]">
               Step {displayStepNumber} of {ASSESSMENT_STEPS.length}
             </span>
           </div>
 
-          {/* Horizontal Progress Bar */}
           <div
-            className="h-3.5 sm:h-4 w-full bg-white border-2 border-ink rounded-full p-0.5 shadow-[1px_1px_0px_#000] overflow-hidden"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-[#ebe9e3]"
             role="progressbar"
             aria-valuenow={percentage}
             aria-valuemin={0}
             aria-valuemax={100}
           >
             <div
-              className="h-full bg-lime border border-ink/30 rounded-full transition-all duration-500 ease-out"
+              className="h-full rounded-full bg-[#5b3df5] transition-all duration-500 ease-out"
               style={{ width: `${percentage}%` }}
             />
           </div>

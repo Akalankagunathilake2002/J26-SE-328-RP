@@ -1,5 +1,6 @@
 import { BarChart3, FileText, Star, Target, TrendingUp } from "lucide-react";
 
+import { STUDENT_CARD } from "@/components/student/ui";
 import type { OverviewMetrics } from "./types";
 
 interface OverviewCardsProps {
@@ -12,116 +13,116 @@ const defaultStats: OverviewMetrics = {
   readinessTrend: "No analyses yet",
   analysesCompleted: 0,
   analysesTrend: "Start your first analysis",
-  topMatchingRole: "No roles\nevaluated",
+  topMatchingRole: "No roles evaluated",
   matchPercentage: null,
   rolesExplored: 0,
   rolesTrend: "Information Technology — IT",
 };
 
-// Overview metrics panel with 4 neobrutalist summary cards driven by real history data
 export function OverviewCards({ stats = defaultStats, loading = false }: OverviewCardsProps) {
   return (
-    <div className="bg-white border-2 border-ink rounded-2xl p-5 sm:p-6 shadow-[4px_4px_0px_#000]">
-      {/* Header with sparks */}
-      <div className="flex items-center gap-2 mb-4">
-        <BarChart3 className="size-5 text-ink" />
-        <h2 className="font-extrabold text-lg sm:text-xl text-ink">Overview</h2>
+    <section className={`${STUDENT_CARD} p-5 sm:p-6`}>
+      <div className="mb-4 flex items-center gap-2.5">
+        <span className="grid size-8 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+          <BarChart3 className="size-4" aria-hidden="true" />
+        </span>
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[#141413]">Readiness Overview</h2>
+          <p className="text-xs text-[#5f5f5f]">
+            Summary metrics across your completed analyses
+          </p>
+        </div>
       </div>
 
-      {/* Grid of 4 Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-        {/* Card 1: Overall Readiness */}
-        <div className="bg-[#b4c2fe] border-2 border-ink rounded-xl p-4 shadow-[3px_3px_0px_#000] flex flex-col justify-between min-h-[140px]">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="flex min-h-[132px] flex-col justify-between rounded-2xl border border-[#e4dfd5] bg-[#faf8ff] p-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-ink">Overall Readiness</span>
-            <span className="size-6 rounded-md bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000]">
-              <Star className="size-3.5 fill-ink text-ink" />
+            <span className="text-xs font-semibold text-[#5f5f5f]">Overall Readiness</span>
+            <span className="grid size-7 place-items-center rounded-lg bg-[#efe8ff] text-[#4a2fd0]">
+              <Star className="size-3.5" aria-hidden="true" />
             </span>
           </div>
           <div className="my-2">
             {loading ? (
-              <div className="h-9 w-20 bg-ink/10 rounded animate-pulse" />
+              <div className="h-9 w-20 animate-pulse rounded-lg bg-[#e4dfd5]" />
             ) : (
-              <span className="text-3xl sm:text-4xl font-black text-ink">
+              <span className="font-display text-3xl font-semibold text-[#141413]">
                 {stats.overallReadiness !== null ? `${stats.overallReadiness}%` : "—"}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1 text-xs font-bold text-emerald-800">
-            <TrendingUp className="size-3.5 shrink-0" />
-            <span>{stats.readinessTrend}</span>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#14592f]">
+            <TrendingUp className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{stats.readinessTrend}</span>
           </div>
         </div>
 
-        {/* Card 2: Analyses Completed */}
-        <div className="bg-[#fff6ea] border-2 border-ink rounded-xl p-4 shadow-[3px_3px_0px_#000] flex flex-col justify-between min-h-[140px]">
+        <div className="flex min-h-[132px] flex-col justify-between rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-ink">Analyses Completed</span>
-            <span className="size-6 rounded-md bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000]">
-              <FileText className="size-3.5 text-ink" />
+            <span className="text-xs font-semibold text-[#5f5f5f]">Analyses Completed</span>
+            <span className="grid size-7 place-items-center rounded-lg bg-[#ebe9e3] text-[#46433c]">
+              <FileText className="size-3.5" aria-hidden="true" />
             </span>
           </div>
           <div className="my-2">
             {loading ? (
-              <div className="h-9 w-16 bg-ink/10 rounded animate-pulse" />
+              <div className="h-9 w-16 animate-pulse rounded-lg bg-[#e4dfd5]" />
             ) : (
-              <span className="text-3xl sm:text-4xl font-black text-ink">
+              <span className="font-display text-3xl font-semibold text-[#141413]">
                 {stats.analysesCompleted}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1 text-xs font-bold text-blue-600">
-            <TrendingUp className="size-3.5 shrink-0" />
-            <span>{stats.analysesTrend}</span>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#5f5f5f]">
+            <TrendingUp className="size-3.5 shrink-0 text-[#5b3df5]" aria-hidden="true" />
+            <span className="truncate">{stats.analysesTrend}</span>
           </div>
         </div>
 
-        {/* Card 3: Top Matching Role */}
-        <div className="bg-lime border-2 border-ink rounded-xl p-4 shadow-[3px_3px_0px_#000] flex flex-col justify-between min-h-[140px]">
+        <div className="flex min-h-[132px] flex-col justify-between rounded-2xl border border-[#e4dfd5] bg-[#f7fbf2] p-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-ink">Top Matching Role</span>
-            <span className="size-6 rounded-md bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000]">
-              <Star className="size-3.5 fill-sun text-ink" />
+            <span className="text-xs font-semibold text-[#5f5f5f]">Top Matching Role</span>
+            <span className="grid size-7 place-items-center rounded-lg bg-[#d0ffa4] text-[#1f3a00]">
+              <Star className="size-3.5" aria-hidden="true" />
             </span>
           </div>
-          <div className="my-1">
+          <div className="my-1.5">
             {loading ? (
-              <div className="h-6 w-28 bg-ink/10 rounded animate-pulse" />
+              <div className="h-6 w-28 animate-pulse rounded-lg bg-[#e4dfd5]" />
             ) : (
-              <p className="text-base sm:text-lg font-black text-[#4338ca] leading-tight whitespace-pre-line truncate">
+              <p className="truncate whitespace-pre-line text-base font-semibold leading-tight text-[#141413]">
                 {stats.topMatchingRole}
               </p>
             )}
           </div>
           <div>
-            <span className="bg-[#4f46e5] text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-block shadow-[1px_1px_0px_#000]">
+            <span className="inline-flex items-center rounded-full bg-[#efe8ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#4a2fd0]">
               {stats.matchPercentage !== null ? `${stats.matchPercentage}% match` : "No scored match"}
             </span>
           </div>
         </div>
 
-        {/* Card 4: Roles Explored */}
-        <div className="bg-[#edddfc] border-2 border-ink rounded-xl p-4 shadow-[3px_3px_0px_#000] flex flex-col justify-between min-h-[140px]">
+        <div className="flex min-h-[132px] flex-col justify-between rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-ink">Roles Explored</span>
-            <span className="size-6 rounded-md bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000]">
-              <Target className="size-3.5 text-ink" />
+            <span className="text-xs font-semibold text-[#5f5f5f]">Targets Explored</span>
+            <span className="grid size-7 place-items-center rounded-lg bg-[#ebe9e3] text-[#46433c]">
+              <Target className="size-3.5" aria-hidden="true" />
             </span>
           </div>
           <div className="my-2">
             {loading ? (
-              <div className="h-9 w-16 bg-ink/10 rounded animate-pulse" />
+              <div className="h-9 w-16 animate-pulse rounded-lg bg-[#e4dfd5]" />
             ) : (
-              <span className="text-3xl sm:text-4xl font-black text-ink">
+              <span className="font-display text-3xl font-semibold text-[#141413]">
                 {stats.rolesExplored}
               </span>
             )}
           </div>
-          <div className="text-xs font-bold text-ink/75 truncate">
+          <div className="truncate text-xs font-medium text-[#5f5f5f]">
             <span>{stats.rolesTrend}</span>
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

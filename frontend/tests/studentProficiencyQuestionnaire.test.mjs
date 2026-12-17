@@ -75,6 +75,7 @@ function compileModules() {
     "lib/studentProxy.ts",
     "app/api/profile/proficiency/route.ts",
     "app/api/readiness/student/analyses/route.ts",
+    "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
     "components/skill-analysis/ProgressAndMatches.tsx",
@@ -384,7 +385,7 @@ test("6. ProficiencyQuestionnaireModal renders VACANCY/ROLE badge, options, disc
   );
 
   assert.match(html, /Self-Reported Proficiency Check/);
-  assert.match(html, /Job Ad/);
+  assert.match(html, /Vacancy/);
   assert.match(html, /Python/);
   assert.match(html, /How would you describe your experience working with Python\?/);
   assert.match(html, /Tutorial-guided practice/);
@@ -514,7 +515,7 @@ test("10. RecentAnalysisHistory renders ROLE/VACANCY badges, persisted scores, a
       loading: false,
     }),
   );
-  assert.match(emptyHtml, /No analyses found/);
+  assert.match(emptyHtml, /No matching analyses found/);
 
   const errorHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(RecentAnalysisHistory, {
@@ -544,7 +545,7 @@ test("10. RecentAnalysisHistory renders ROLE/VACANCY badges, persisted scores, a
     }),
   );
   assert.match(listHtml, /DevOps Vacancy/);
-  assert.match(listHtml, /Job Ad/);
+  assert.match(listHtml, /Vacancy/);
   assert.match(listHtml, /78%/);
 });
 
@@ -652,10 +653,10 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
   const cleanFullHtml = fullHtml.replace(/<!-- -->/g, "");
   assert.match(cleanFullHtml, /76%/);
   assert.match(cleanFullHtml, /Skill Readiness/);
-  assert.match(cleanFullHtml, /Job Ad/);
-  assert.match(cleanFullHtml, /Education Comparison \(Separate\)/);
-  assert.match(cleanFullHtml, /Student qualification: BACHELOR/);
-  assert.match(cleanFullHtml, /Experience Comparison \(Separate\)/);
+  assert.match(cleanFullHtml, /Vacancy/);
+  assert.match(cleanFullHtml, /Education Assessment/);
+  assert.match(cleanFullHtml, /Your qualification: BACHELOR/);
+  assert.match(cleanFullHtml, /Experience Assessment/);
   assert.match(cleanFullHtml, /14 mo qualifying/);
   assert.match(cleanFullHtml, /Junior Backend Engineer/);
   assert.match(cleanFullHtml, /14 mo counted/);

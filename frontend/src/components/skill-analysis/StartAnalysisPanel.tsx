@@ -33,6 +33,12 @@ import {
   type DetailedAnalysisResult,
 } from "./types";
 import {
+  STUDENT_CARD,
+  STUDENT_PRIMARY_BUTTON,
+  STUDENT_SELECT,
+  STUDENT_SUBTLE_PANEL,
+} from "@/components/student/ui";
+import {
   profileApi,
   type SkillProfile,
   type SkillProficiencyUpdateItem,
@@ -533,18 +539,25 @@ export function StartAnalysisPanel({
   };
 
   return (
-    <div className="bg-white border-2 border-ink rounded-2xl p-5 sm:p-6 shadow-[4px_4px_0px_#000]">
+    <div className={`${STUDENT_CARD} p-5 sm:p-7`}>
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
-        <div className="flex items-center gap-2">
-          <BarChart3 className="size-5 text-ink" />
-          <h2 className="font-extrabold text-lg sm:text-xl text-ink">
-            Start Career Role Analysis
-          </h2>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-9 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+            <BarChart3 className="size-4" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[#141413] sm:text-xl">
+              Start Career Role Analysis
+            </h2>
+            <p className="text-xs text-[#5f5f5f]">
+              Choose a domain, canonical role, and career level to evaluate your readiness.
+            </p>
+          </div>
         </div>
         <a
           href="/jobs"
-          className="text-xs font-bold text-ink underline hover:text-indigo-700"
+          className="text-xs font-semibold text-[#4a2fd0] underline-offset-4 hover:underline"
         >
           Looking for a specific vacancy? Analyse from Jobs →
         </a>
@@ -553,20 +566,21 @@ export function StartAnalysisPanel({
       {/* Submission feedback banner with safe Retry */}
       {submitFeedback && (
         <div
-          className={`mb-4 rounded-xl p-3.5 flex items-start justify-between gap-3 border-2 ${
+          className={`mb-5 flex items-start justify-between gap-3 rounded-2xl border p-4 ${
             submitFeedback.variant === "warning"
-              ? "bg-amber-50 border-amber-500 text-amber-900 shadow-[2px_2px_0px_#d97706]"
-              : "bg-red-50 border-red-500 text-red-800 shadow-[2px_2px_0px_#ef4444]"
+              ? "border-[#f2d48f] bg-[#ffefc7]/60 text-[#6e4500]"
+              : "border-[#eabebe] bg-[#fdf2f2] text-[#842a2a]"
           }`}
         >
-          <div className="flex items-start gap-2.5 text-xs sm:text-sm font-semibold">
+          <div className="flex items-start gap-2.5 text-xs font-medium sm:text-sm">
             <AlertCircle
-              className={`size-5 shrink-0 mt-0.5 ${
-                submitFeedback.variant === "warning" ? "text-amber-600" : "text-red-600"
+              className={`mt-0.5 size-5 shrink-0 ${
+                submitFeedback.variant === "warning" ? "text-[#a65a0b]" : "text-[#c62828]"
               }`}
+              aria-hidden="true"
             />
             <div>
-              <p className="font-bold">{submitFeedback.title}</p>
+              <p className="font-semibold">{submitFeedback.title}</p>
               <p className="mt-0.5">{submitFeedback.message}</p>
             </div>
           </div>
@@ -574,7 +588,7 @@ export function StartAnalysisPanel({
             <button
               type="button"
               onClick={pendingAnalysisId ? launchAnalysis : handlePrepareAnalysis}
-              className="px-3 py-1.5 rounded-lg border-2 border-ink bg-white hover:bg-cream text-xs font-black text-ink shrink-0 cursor-pointer"
+              className="shrink-0 cursor-pointer rounded-xl border border-[#d9d3c6] bg-white px-3 py-1.5 text-xs font-semibold text-[#141413] hover:bg-[#f4f2ee]"
             >
               Retry
             </button>
@@ -584,39 +598,39 @@ export function StartAnalysisPanel({
 
       {/* Guided 3-step ROLE selection: Domain -> Canonical Role -> Career Level */}
       {rolesLoading ? (
-        <div className="w-full bg-white border-2 border-ink rounded-xl px-4 py-3 flex items-center gap-2.5 text-muted text-sm font-semibold shadow-[2px_2px_0px_#000]">
-          <Loader2 className="size-4 animate-spin text-ink" />
+        <div className="flex w-full items-center gap-2.5 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-3.5 text-sm font-medium text-[#5f5f5f]">
+          <Loader2 className="size-4 animate-spin text-[#5b3df5]" aria-hidden="true" />
           <span>Loading available domains and career roles...</span>
         </div>
       ) : rolesError ? (
-        <div className="w-full bg-red-50 border-2 border-red-400 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 shadow-[2px_2px_0px_#ef4444]">
-          <span className="text-xs font-bold text-red-700">{rolesError}</span>
+        <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-[#eabebe] bg-[#fdf2f2] px-4 py-3">
+          <span className="text-xs font-semibold text-[#842a2a] sm:text-sm">{rolesError}</span>
           <button
             type="button"
             onClick={reloadRoles}
-            className="text-xs font-black text-ink underline flex items-center gap-1 shrink-0 cursor-pointer"
+            className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[#d9d3c6] bg-white px-3 py-1.5 text-xs font-semibold text-[#141413] hover:bg-[#f4f2ee]"
           >
-            <RefreshCw className="size-3" />
+            <RefreshCw className="size-3" aria-hidden="true" />
             Retry
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {/* Step 1: Domain */}
           <div>
             <label
               htmlFor="role-domain-select"
-              className="block text-xs font-bold uppercase tracking-wider text-ink mb-1.5"
+              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#5f5f5f]"
             >
               1. Domain
             </label>
             <div className="relative flex items-center">
-              <Monitor className="size-4 text-ink/70 absolute left-3 pointer-events-none" />
+              <Monitor className="pointer-events-none absolute left-3 size-4 text-[#5f5f5f]" aria-hidden="true" />
               <select
                 id="role-domain-select"
                 value={selectedDomainId}
                 onChange={(e) => handleDomainChange(e.target.value)}
-                className="w-full bg-white border-2 border-ink rounded-xl pl-9 pr-3 py-3 text-sm font-bold text-ink shadow-[2px_2px_0px_#000] cursor-pointer"
+                className={`${STUDENT_SELECT} cursor-pointer`}
               >
                 <option value="">Select domain...</option>
                 {availableDomains.map((d) => (
@@ -632,18 +646,18 @@ export function StartAnalysisPanel({
           <div>
             <label
               htmlFor="role-canonical-select"
-              className="block text-xs font-bold uppercase tracking-wider text-ink mb-1.5"
+              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#5f5f5f]"
             >
               2. Career Role
             </label>
             <div className="relative flex items-center">
-              <Briefcase className="size-4 text-ink/70 absolute left-3 pointer-events-none" />
+              <Briefcase className="pointer-events-none absolute left-3 size-4 text-[#5f5f5f]" aria-hidden="true" />
               <select
                 id="role-canonical-select"
                 value={selectedCanonicalRoleId}
                 disabled={!selectedDomainId || availableRoles.length === 0}
                 onChange={(e) => handleRoleChange(e.target.value)}
-                className="w-full bg-white border-2 border-ink rounded-xl pl-9 pr-3 py-3 text-sm font-bold text-ink shadow-[2px_2px_0px_#000] cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
+                className={`${STUDENT_SELECT} cursor-pointer`}
               >
                 <option value="">
                   {!selectedDomainId
@@ -665,18 +679,18 @@ export function StartAnalysisPanel({
           <div>
             <label
               htmlFor="role-career-level-select"
-              className="block text-xs font-bold uppercase tracking-wider text-ink mb-1.5"
+              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#5f5f5f]"
             >
               3. Career Level
             </label>
             <div className="relative flex items-center">
-              <Layers className="size-4 text-ink/70 absolute left-3 pointer-events-none" />
+              <Layers className="pointer-events-none absolute left-3 size-4 text-[#5f5f5f]" aria-hidden="true" />
               <select
                 id="role-career-level-select"
                 value={selectedCareerLevel}
                 disabled={!selectedCanonicalRoleId || availableCareerLevels.length === 0}
                 onChange={(e) => handleCareerLevelChange(e.target.value)}
-                className="w-full bg-white border-2 border-ink rounded-xl pl-9 pr-3 py-3 text-sm font-bold text-ink shadow-[2px_2px_0px_#000] cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
+                className={`${STUDENT_SELECT} cursor-pointer`}
               >
                 <option value="">
                   {!selectedCanonicalRoleId
@@ -696,6 +710,21 @@ export function StartAnalysisPanel({
         </div>
       )}
 
+      {/* Selected Target Summary */}
+      {resolvedProfile && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#e4dfd5] bg-[#faf8ff] px-4 py-3 text-xs sm:text-sm">
+          <div>
+            <span className="font-medium text-[#5f5f5f]">Selected target: </span>
+            <span className="font-semibold text-[#141413]">
+              {resolvedProfile.role_name} · {formatCareerLevel(resolvedProfile.career_level)}
+            </span>
+          </div>
+          <span className="rounded-full bg-[#efe8ff] px-2.5 py-0.5 text-xs font-semibold text-[#4a2fd0]">
+            {resolvedProfile.domain_name || resolvedProfile.domain || "Published Industry Role"}
+          </span>
+        </div>
+      )}
+
       {/* Full-width Preview & Analyze Button */}
       <button
         type="button"
@@ -703,16 +732,11 @@ export function StartAnalysisPanel({
           isLoadingModalOpen || isPreparing || rolesLoading || !resolvedProfile
         }
         onClick={handlePrepareAnalysis}
-        className={`mt-4 w-full bg-sun hover:bg-butter border-2 border-ink shadow-[3px_3px_0px_#000] rounded-xl py-3.5 px-6 font-black text-base sm:text-lg text-ink flex items-center justify-center gap-2.5 transition-all ${
-          isLoadingModalOpen || isPreparing || rolesLoading || !resolvedProfile
-            ? "opacity-60 cursor-not-allowed"
-            : "cursor-pointer hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-[2px_2px_0px_#000] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
-        }`}
+        className={`${STUDENT_PRIMARY_BUTTON} mt-4 w-full py-3.5 text-base`}
       >
         <Zap
-          className={`size-5 fill-ink text-ink ${
-            isLoadingModalOpen || isPreparing ? "animate-pulse" : ""
-          }`}
+          className={`size-4 ${isLoadingModalOpen || isPreparing ? "animate-pulse" : ""}`}
+          aria-hidden="true"
         />
         <span>
           {isPreparing
@@ -723,53 +747,55 @@ export function StartAnalysisPanel({
         </span>
       </button>
 
-      {/* Instructions Panel */}
-      <div className="mt-5 bg-lime border-2 border-ink rounded-xl p-5 sm:p-6 relative overflow-hidden shadow-[2px_2px_0px_#000]">
-        <div className="flex items-center gap-2.5 mb-4">
-          <span className="size-8 rounded-full bg-white border-2 border-ink flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0">
-            <Lightbulb className="size-4 text-ink fill-sun" />
+      {/* How Your Analysis Works */}
+      <div className={`${STUDENT_SUBTLE_PANEL} mt-5 p-5`}>
+        <div className="mb-3.5 flex items-center gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+            <Lightbulb className="size-4" aria-hidden="true" />
           </span>
-          <h3 className="font-extrabold text-base sm:text-lg text-ink">How your analysis works</h3>
+          <h3 className="font-display text-base font-semibold text-[#141413]">
+            How your analysis works
+          </h3>
         </div>
 
-        <div className="flex flex-col gap-3.5 w-full">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="flex items-start gap-3">
-            <span className="size-7 rounded-full bg-[#edddfc] border-2 border-ink font-black text-xs flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0 mt-0.5">
+            <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-[#efe8ff] text-xs font-bold text-[#4a2fd0]">
               1
             </span>
             <div>
-              <p className="font-bold text-xs sm:text-sm text-ink leading-tight">
+              <p className="text-xs font-semibold text-[#141413] sm:text-sm">
                 Select Domain, Role, and Career Level
               </p>
-              <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
+              <p className="mt-0.5 text-xs leading-relaxed text-[#5f5f5f]">
                 Resolves the exact published industry profile for your chosen role and seniority.
               </p>
             </div>
           </div>
 
           <div className="flex items-start gap-3">
-            <span className="size-7 rounded-full bg-[#edddfc] border-2 border-ink font-black text-xs flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0 mt-0.5">
+            <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-[#efe8ff] text-xs font-semibold text-[#4a2fd0]">
               2
             </span>
             <div>
-              <p className="font-bold text-xs sm:text-sm text-ink leading-tight">
-                Answer experience-oriented proficiency questions &amp; review preview
+              <p className="text-xs font-semibold text-[#141413] sm:text-sm">
+                Answer proficiency questions &amp; review preview
               </p>
-              <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
+              <p className="mt-0.5 text-xs leading-relaxed text-[#5f5f5f]">
                 Only core skills needing input are asked, and you can inspect exact comparison inputs before starting.
               </p>
             </div>
           </div>
 
           <div className="flex items-start gap-3">
-            <span className="size-7 rounded-full bg-[#edddfc] border-2 border-ink font-black text-xs flex items-center justify-center shadow-[1px_1px_0px_#000] shrink-0 mt-0.5">
+            <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-[#efe8ff] text-xs font-semibold text-[#4a2fd0]">
               3
             </span>
             <div>
-              <p className="font-bold text-xs sm:text-sm text-ink leading-tight">
-                Receive deterministic readiness, core gaps, and extended skill insights
+              <p className="text-xs font-semibold text-[#141413] sm:text-sm">
+                Receive deterministic readiness &amp; gap insights
               </p>
-              <p className="text-[11px] sm:text-xs text-ink/80 mt-0.5 leading-relaxed">
+              <p className="mt-0.5 text-xs leading-relaxed text-[#5f5f5f]">
                 Core high-demand skills drive your primary score; extended skills remain visible without diluting it.
               </p>
             </div>
