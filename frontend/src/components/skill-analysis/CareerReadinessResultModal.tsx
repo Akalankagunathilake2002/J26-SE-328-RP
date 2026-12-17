@@ -13,6 +13,7 @@ import {
   type DetailedAnalysisResult,
 } from "./types";
 import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
+import { readinessApi, type RagExplanationResponse } from "@/lib/readinessApi";
 
 const emptySubscribe = () => () => { };
 
@@ -80,6 +81,12 @@ export function CareerReadinessResultContent({
   const [showAllPriorities, setShowAllPriorities] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [ragExplanation, setRagExplanation] = useState<RagExplanationResponse | null>(null);
+  const [ragLoading, setRagLoading] = useState(false);
+  const [ragError, setRagError] = useState<string | null>(null);
+  const [ragContextType, setRagContextType] = useState<"OVERALL" | "EDUCATION" | "EXPERIENCE">(
+    "OVERALL",
+  );
 
   const currentKey = `${data.analysisId}-${data.roleName}`;
   if (currentKey !== activeDataKey) {
@@ -88,7 +95,38 @@ export function CareerReadinessResultContent({
     setShowAllMissing(false);
     setShowAllPriorities(false);
     setDownloadError(null);
+    setRagExplanation(null);
+    setRagError(null);
   }
+
+  const handleLoadRagExplanation = async (
+    nextType: "OVERALL" | "EDUCATION" | "EXPERIENCE" = ragContextType,
+    regenerate = false,
+  ) => {
+    if (!data?.analysisId || data.status !== "COMPLETED" || ragLoading) return;
+    setRagContextType(nextType);
+    setRagLoading(true);
+    setRagError(null);
+    try {
+      const resp = regenerate
+        ? await readinessApi.generateStudentRagExplanation(data.analysisId, {
+            explanation_type: nextType,
+            regenerate: true,
+          })
+        : await readinessApi.getStudentRagExplanation(data.analysisId, {
+            explanation_type: nextType,
+          });
+      setRagExplanation(resp);
+    } catch (err) {
+      setRagError(
+        err instanceof Error
+          ? err.message
+          : "AI explanation is currently unavailable. Deterministic results above remain valid.",
+      );
+    } finally {
+      setRagLoading(false);
+    }
+  };
 
   // Filter skills into matched, missing, and unassessed lists without collapsing unassessed into missing
   const { matchedList, missingList, unassessedList } = useMemo(() => {
@@ -698,6 +736,96 @@ export function CareerReadinessResultContent({
           {(data.unassessedCount > 0 || unassessedList.length > 0) && (
             <div className="p-2.5 bg-slate-50 border border-ink/30 rounded-xl text-[11px] font-semibold text-ink/80">
               {data.unassessedCount || unassessedList.length} requirement(s) marked unassessed (missing canonical skill mapping) and excluded from readiness scoring rather than counted as skill gaps.
+            </div>
+          )}
+
+          {/* Progressive Evidence-Grounded AI Explanation (non-blocking) */}
+          {data.status === "COMPLETED" && (
+            <div className="p-3.5 bg-white border-2 border-ink rounded-xl space-y-2.5 shadow-[2px_2px_0px_#000]">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-ink">
+                    Evidence-Grounded Explanation
+                  </span>
+                  {ragExplanation && (
+                    <span
+                      className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border border-ink ${
+                        ragExplanation.is_fallback ? "bg-sand" : "bg-lime"
+                      }`}
+                    >
+                      {ragExplanation.is_fallback ? "Deterministic Fallback" : "AI Grounded"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(["OVERALL", "EDUCATION", "EXPERIENCE"] as const).map((ctx) => (
+                    <button
+                      key={ctx}
+                      type="button"
+                      disabled={ragLoading}
+                      onClick={() => handleLoadRagExplanation(ctx, false)}
+                      className={`text-[10px] font-extrabold px-2 py-1 rounded-md border border-ink cursor-pointer disabled:opacity-50 ${
+                        ragContextType === ctx && ragExplanation
+                          ? "bg-sun text-ink"
+                          : "bg-cream hover:bg-sand text-ink"
+                      }`}
+                    >
+                      {ctx === "OVERALL" ? "Overall" : ctx === "EDUCATION" ? "Education" : "Experience"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {ragLoading && (
+                <div className="flex items-center gap-2 text-xs font-semibold text-muted">
+                  <Loader2 className="size-3.5 animate-spin text-ink" />
+                  <span>Retrieving snapshot evidence and generating explanation...</span>
+                </div>
+              )}
+
+              {ragError && (
+                <div className="p-2 bg-red-50 border border-red-200 rounded-lg text-[11px] font-semibold text-red-700">
+                  {ragError}
+                </div>
+              )}
+
+              {ragExplanation && !ragLoading && (
+                <div className="space-y-2 text-xs">
+                  <p className="font-bold text-ink">{ragExplanation.summary}</p>
+                  <p className="text-ink/85 leading-relaxed">{ragExplanation.explanation}</p>
+                  {ragExplanation.supporting_evidence.length > 0 && (
+                    <div className="bg-cream/60 border border-ink/30 rounded-lg p-2 space-y-1">
+                      <p className="text-[10px] font-black uppercase text-ink/70">
+                        Retrieved Evidence &amp; Provenance
+                      </p>
+                      <ul className="space-y-0.5 text-[11px] text-ink/85">
+                        {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
+                          <li key={`${ev.source_id}-${i}`}>
+                            • <span className="font-bold">[{ev.provenance}]</span> {ev.fact}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {ragExplanation.practical_next_steps.length > 0 && (
+                    <div className="bg-[#f0f9ff] border border-ink/30 rounded-lg p-2 space-y-1">
+                      <p className="text-[10px] font-black uppercase text-blue-900">
+                        Suggested Next Steps (AI Recommendations)
+                      </p>
+                      <ul className="space-y-0.5 text-[11px] text-ink/85">
+                        {ragExplanation.practical_next_steps.map((step, i) => (
+                          <li key={i}>• {step}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {ragExplanation.evidence_limitations.length > 0 && (
+                    <p className="text-[11px] text-muted">
+                      Limitations: {ragExplanation.evidence_limitations.join(" ")}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

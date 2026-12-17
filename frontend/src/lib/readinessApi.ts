@@ -777,7 +777,58 @@ export const readinessApi = {
       `Failed to retrieve analysis explanation report for ${analysisId}`,
     );
   },
+
+  async getStudentRagExplanation(
+    analysisId: string,
+    params?: { explanation_type?: string; target_id?: string },
+  ): Promise<RagExplanationResponse> {
+    const query = new URLSearchParams();
+    if (params?.explanation_type) query.set("explanation_type", params.explanation_type);
+    if (params?.target_id) query.set("target_id", params.target_id);
+    const qs = query.toString();
+    return fetchReadinessJson<RagExplanationResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/rag-explanation${qs ? `?${qs}` : ""}`,
+      `Failed to retrieve AI explanation for ${analysisId}`,
+    );
+  },
+
+  async generateStudentRagExplanation(
+    analysisId: string,
+    payload: { explanation_type: string; target_id?: string; regenerate?: boolean },
+  ): Promise<RagExplanationResponse> {
+    return fetchReadinessJson<RagExplanationResponse>(
+      `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/rag-explanation`,
+      `Failed to generate AI explanation for ${analysisId}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
 };
+
+export interface RagSupportingEvidenceItem {
+  source_id: string;
+  source_type: string;
+  provenance: string;
+  fact: string;
+}
+
+export interface RagExplanationResponse {
+  summary: string;
+  explanation: string;
+  supporting_evidence: RagSupportingEvidenceItem[];
+  evidence_limitations: string[];
+  practical_next_steps: string[];
+  source_references: string[];
+  facts_vs_recommendations_separated: boolean;
+  generated_at: string;
+  model_version: string;
+  prompt_version: string;
+  is_fallback: boolean;
+  fallback_reason?: string | null;
+}
 
 // Formatted role or vacancy option for the target selector
 export interface TargetRoleOption {

@@ -15,6 +15,8 @@ from fastapi import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pydantic import BaseModel
+
 from app.api.dependencies import (
     AuthenticatedUser,
     ensure_analysis_access,
@@ -41,10 +43,26 @@ from app.services.analysis_service import (
     UnassessableAnalysisError,
 )
 
+from app.services.rag_explanation_service import RagExplanationService
+from app.services.rag_retrieval import (
+    RagAnalysisNotCompletedError,
+    RagAnalysisNotFoundError,
+    RagRetrievalError,
+    RagTargetNotFoundError,
+)
+from app.services.rag_validator import RagStructuredResponse
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
 analysis_service = AnalysisService()
+rag_explanation_service = RagExplanationService()
+
+
+class RagExplanationRequest(BaseModel):
+    explanation_type: str = "OVERALL"
+    target_id: str | None = None
+    regenerate: bool = False
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 
@@ -618,6 +636,86 @@ async def get_analysis_report(
         )
 
     return report_response
+
+
+async def _handle_rag_explanation(
+    *,
+    analysis_id: uuid.UUID,
+    session: AsyncSession,
+    current_user: AuthenticatedUser,
+    explanation_type: str,
+    target_id: str | None,
+    regenerate: bool,
+) -> RagStructuredResponse:
+    analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID '{analysis_id}' not found",
+        )
+    ensure_analysis_access(analysis.user_id, current_user)
+    try:
+        _uid, rag_resp = await rag_explanation_service.get_or_generate_explanation(
+            session,
+            analysis_id=analysis_id,
+            explanation_type=explanation_type,
+            target_id=target_id,
+            regenerate=regenerate,
+        )
+        return rag_resp
+    except (RagAnalysisNotFoundError, RagTargetNotFoundError) as not_found_err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(not_found_err),
+        ) from not_found_err
+    except (RagAnalysisNotCompletedError, RagRetrievalError) as bad_req_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(bad_req_err),
+        ) from bad_req_err
+
+
+@router.get(
+    "/{analysis_id}/rag-explanation",
+    response_model=RagStructuredResponse,
+    summary="Get or generate an evidence-grounded RAG explanation",
+)
+async def get_rag_explanation(
+    analysis_id: uuid.UUID,
+    session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    explanation_type: Annotated[str, Query()] = "OVERALL",
+    target_id: Annotated[str | None, Query()] = None,
+) -> Any:
+    return await _handle_rag_explanation(
+        analysis_id=analysis_id,
+        session=session,
+        current_user=current_user,
+        explanation_type=explanation_type,
+        target_id=target_id,
+        regenerate=False,
+    )
+
+
+@router.post(
+    "/{analysis_id}/rag-explanation",
+    response_model=RagStructuredResponse,
+    summary="Generate or explicitly regenerate an evidence-grounded RAG explanation",
+)
+async def create_rag_explanation(
+    analysis_id: uuid.UUID,
+    request: RagExplanationRequest,
+    session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+) -> Any:
+    return await _handle_rag_explanation(
+        analysis_id=analysis_id,
+        session=session,
+        current_user=current_user,
+        explanation_type=request.explanation_type,
+        target_id=request.target_id,
+        regenerate=request.regenerate,
+    )
 
 
 # Retrieve candidate discovery executions for an analysis

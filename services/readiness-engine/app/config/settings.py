@@ -25,6 +25,17 @@ class Settings(BaseSettings):
     candidate_discovery_timeout_seconds: float = 10.0
     candidate_discovery_max_retries: int = 3
 
+    # RAG explanation settings (Gemini)
+    gemini_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("GEMINI_API_KEY"),
+    )
+    gemini_model: str = Field(
+        default="gemini-3.5-flash-lite",
+        validation_alias=AliasChoices("GEMINI_MODEL"),
+    )
+    gemini_timeout_seconds: float = 15.0
+
 
 @lru_cache
 def get_settings() -> Settings:
