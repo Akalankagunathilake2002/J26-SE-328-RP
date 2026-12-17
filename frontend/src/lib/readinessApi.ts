@@ -147,6 +147,7 @@ export interface IndustryProfileDetailResponse extends IndustryProfileItem {
   snapshot_profile_status?: string | null;
   eligibility_reason?: string | null;
   requirements?: IndustryProfileRequirementItem[];
+  core_requirement_ids?: string[];
   education_requirements?: IndustryProfileEducationItem[];
   experience_requirements?: IndustryProfileExperienceItem[];
   version_history?: IndustryProfileVersionItem[];
@@ -243,10 +244,14 @@ export interface AnalysisCreatePayload {
   user_id?: string;
   user_skill_profile_id?: string;
   role_id?: string;
+  career_level?: string;
+  domain_id?: string;
+  target_type?: "ROLE" | "VACANCY";
   industry_profile_id?: string;
   matching_method?: string;
   scoring_config_version?: string;
   snapshot_id?: string;
+  questionnaire_responses?: Array<Record<string, unknown>>;
 }
 
 export interface PrioritySkillItem {

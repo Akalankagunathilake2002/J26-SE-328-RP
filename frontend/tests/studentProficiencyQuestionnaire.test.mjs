@@ -385,10 +385,12 @@ test("6. ProficiencyQuestionnaireModal renders VACANCY/ROLE badge, options, disc
   assert.match(html, /Self-Reported Proficiency Check/);
   assert.match(html, /Job Ad/);
   assert.match(html, /Python/);
-  assert.match(html, /Beginner/);
-  assert.match(html, /Intermediate/);
-  assert.match(html, /Advanced/);
-  assert.match(html, /Not Sure \/ Skip/);
+  assert.match(html, /How would you describe your experience working with Python\?/);
+  assert.match(html, /Tutorial-guided practice/);
+  assert.match(html, /Building applications or features/);
+  assert.match(html, /Complex engineering decisions/);
+  assert.match(html, /Have not used this skill/);
+  assert.match(html, /Not sure \/ cannot assess/);
   assert.match(html, /self-reported/);
   assert.match(html, /Profile version conflict detected/);
 });
@@ -689,4 +691,80 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
 
   assert.match(emptyHtml, /No education requirements specified for this target/);
   assert.match(emptyHtml, /No experience requirements specified for this target/);
+});
+
+test("12. Experience-oriented questionnaire rubric maps every option cleanly and preserves verified evidence", () => {
+  const {
+    buildProficiencyUpdatePayload,
+    buildQuestionnaireQuestionPrompt,
+    buildQuestionnaireSnapshot,
+    extractSkillsNeedingProficiency,
+  } = mods.questionnaire;
+
+  assert.equal(
+    buildQuestionnaireQuestionPrompt("React"),
+    "How would you describe your experience working with React?",
+  );
+
+  // Independently assessed (ASSESSMENT / INFERRED) skills are NEVER prompted or overwritten
+  const needing = extractSkillsNeedingProficiency(
+    [
+      { skill_id: "SK-1", standard_name: "React" },
+      { skill_id: "SK-2", standard_name: "Python" },
+      { skill_id: "SK-3", standard_name: "Docker" },
+      { skill_id: "SK-4", standard_name: "SQL" },
+      { skill_id: "SK-5", standard_name: "Git" },
+      { skill_id: "SK-6", standard_name: "AWS" },
+      { skill_id: "SK-ASSESSED", standard_name: "Java" },
+    ],
+    [
+      { skill_id: "SK-1", name: "React", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-2", name: "Python", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-3", name: "Docker", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-4", name: "SQL", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-5", name: "Git", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-6", name: "AWS", proficiency_level: null, proficiency_source: null },
+      { skill_id: "SK-ASSESSED", name: "Java", proficiency_level: "INTERMEDIATE", proficiency_source: "ASSESSMENT" },
+    ],
+  );
+  assert.equal(needing.some((s) => s.skillId === "SK-ASSESSED"), false);
+
+  const answers = {
+    "SK-1": "TUTORIAL_GUIDED",
+    "SK-2": "INDEPENDENT_SMALL",
+    "SK-3": "INTEGRATED_APPS",
+    "SK-4": "COMPLEX_ENGINEERING",
+    "SK-5": "NOT_USED",
+    "SK-6": "NOT_SURE",
+  };
+  const payload = buildProficiencyUpdatePayload(needing, answers);
+  const byId = Object.fromEntries(payload.map((p) => [p.skill_id, p]));
+
+  assert.deepEqual(byId["SK-1"], { skill_id: "SK-1", proficiency_level: "BEGINNER", proficiency_source: "SELF_REPORTED" });
+  assert.deepEqual(byId["SK-2"], { skill_id: "SK-2", proficiency_level: "BEGINNER", proficiency_source: "SELF_REPORTED" });
+  assert.deepEqual(byId["SK-3"], { skill_id: "SK-3", proficiency_level: "INTERMEDIATE", proficiency_source: "SELF_REPORTED" });
+  assert.deepEqual(byId["SK-4"], { skill_id: "SK-4", proficiency_level: "ADVANCED", proficiency_source: "SELF_REPORTED" });
+  assert.deepEqual(byId["SK-5"], { skill_id: "SK-5", proficiency_level: null, proficiency_source: "NOT_ASSESSED" });
+  assert.deepEqual(byId["SK-6"], { skill_id: "SK-6", proficiency_level: null, proficiency_source: "NOT_ASSESSED" });
+
+  // Snapshot preserves distinction between NOT_USED and NOT_SURE
+  const snapshot = buildQuestionnaireSnapshot(needing, answers);
+  const snapById = Object.fromEntries(snapshot.map((s) => [s.skill_id, s]));
+  assert.equal(snapById["SK-5"].selected_option_id, "NOT_USED");
+  assert.equal(snapById["SK-6"].selected_option_id, "NOT_SURE");
+});
+
+test("13. filterRequirementsForQuestionnaire scopes ROLE to core requirements and preserves all VACANCY requirements", () => {
+  const { filterRequirementsForQuestionnaire } = mods.questionnaire;
+  const reqs = [
+    { id: "r1", skill_id: "SK-1", standard_name: "Python" },
+    { id: "r2", skill_id: "SK-2", standard_name: "Docker" },
+    { id: "r3", skill_id: "SK-3", standard_name: "Legacy" },
+  ];
+
+  const roleFiltered = filterRequirementsForQuestionnaire(reqs, "ROLE", ["r1", "r2"]);
+  assert.deepEqual(roleFiltered.map((r) => r.id), ["r1", "r2"]);
+
+  const vacFiltered = filterRequirementsForQuestionnaire(reqs, "VACANCY", ["r1"]);
+  assert.deepEqual(vacFiltered.map((r) => r.id), ["r1", "r2", "r3"]);
 });

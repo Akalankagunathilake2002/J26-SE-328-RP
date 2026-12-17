@@ -1011,6 +1011,7 @@ class AnalysisService:
                 user_exps_by_id=user_exps_by_id,
                 evidence_by_result_id=exp_evidence_by_result_id,
                 selection_result=selection_result,
+                questionnaire_responses=request.questionnaire_responses,
             )
             explanation_report = AnalysisReport(
                 id=uuid.uuid4(),

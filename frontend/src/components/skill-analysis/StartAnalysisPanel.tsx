@@ -19,7 +19,9 @@ import { CareerReadinessResultModal } from "./CareerReadinessResultModal";
 import {
   ProficiencyQuestionnaireModal,
   extractSkillsNeedingProficiency,
+  filterRequirementsForQuestionnaire,
   type ProficiencyQuestionnaireSkill,
+  type QuestionnaireResponseSnapshotItem,
 } from "./ProficiencyQuestionnaireModal";
 import {
   fetchDetailedAnalysisResult,
@@ -170,7 +172,10 @@ export function StartAnalysisPanel({
 
   const selectedRole = filteredTargets.find((r) => r.id === selectedRoleId);
 
-  const launchAnalysis = async (profileIdOverride?: string) => {
+  const launchAnalysis = async (
+    profileIdOverride?: string,
+    questionnaireResponses?: QuestionnaireResponseSnapshotItem[],
+  ) => {
     if (!selectedRoleId) {
       return;
     }
@@ -185,6 +190,9 @@ export function StartAnalysisPanel({
         user_id: userId,
         industry_profile_id: selectedRoleId,
         ...(profileIdOverride ? { user_skill_profile_id: profileIdOverride } : {}),
+        ...(questionnaireResponses && questionnaireResponses.length > 0
+          ? { questionnaire_responses: questionnaireResponses as unknown as Array<Record<string, unknown>> }
+          : {}),
       });
 
       const analysisId = response.analysisId;
@@ -257,8 +265,13 @@ export function StartAnalysisPanel({
         readinessApi.getIndustryProfile(selectedRoleId),
       ]);
 
-      const needingInput = extractSkillsNeedingProficiency(
+      const scopedRequirements = filterRequirementsForQuestionnaire(
         targetDetail.requirements || [],
+        selectedRole?.profileType || targetTypeFilter,
+        targetDetail.core_requirement_ids,
+      );
+      const needingInput = extractSkillsNeedingProficiency(
+        scopedRequirements,
         savedProfile?.skills || [],
         latestProficiency?.skills || [],
       );
@@ -284,13 +297,16 @@ export function StartAnalysisPanel({
     }
   };
 
-  const handlePersistProficiencyAndRun = async (items: SkillProficiencyUpdateItem[]) => {
+  const handlePersistProficiencyAndRun = async (
+    items: SkillProficiencyUpdateItem[],
+    snapshot?: QuestionnaireResponseSnapshotItem[],
+  ) => {
     setQuestionnaireSubmitting(true);
     setQuestionnaireError(null);
     try {
       const updated = await profileApi.saveProficiency(items);
       setIsQuestionnaireOpen(false);
-      await launchAnalysis(updated.profile_id);
+      await launchAnalysis(updated.profile_id, snapshot);
     } catch (err) {
       setQuestionnaireError(
         err instanceof Error

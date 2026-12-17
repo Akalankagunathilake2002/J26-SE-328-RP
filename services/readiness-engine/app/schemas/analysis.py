@@ -57,6 +57,11 @@ class AnalysisCreateRequest(BaseModel):
         validation_alias=AliasChoices("snapshot_id", "snapshotId"),
         description="Deprecated optional field retained for request compatibility; v1.2 queries live SSKS",
     )
+    questionnaire_responses: list[dict[str, Any]] | None = Field(
+        None,
+        validation_alias=AliasChoices("questionnaire_responses", "questionnaireResponses"),
+        description="Optional experience-oriented questionnaire responses captured for snapshot reproducibility",
+    )
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
@@ -233,6 +238,7 @@ class AnalysisDetailResponse(BaseModel):
     c04_payload: dict[str, Any] | None = None
     selection_diagnostics: dict[str, Any] | None = None
     extended_requirements: list[dict[str, Any]] = Field(default_factory=list)
+    questionnaire_summary: dict[str, Any] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

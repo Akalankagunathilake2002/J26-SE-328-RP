@@ -707,6 +707,7 @@ def build_analysis_explanation_report(
     user_exps_by_id: dict[str, Any] | None = None,
     evidence_by_result_id: dict[str, list[AnalysisExperienceEvidence]] | None = None,
     selection_result: Any | None = None,
+    questionnaire_responses: list[dict[str, Any]] | None = None,
 ) -> AnalysisReportResponse:
     ind_prof = industry_profile_override or analysis.industry_profile
     skill_results = (
@@ -870,6 +871,18 @@ def build_analysis_explanation_report(
             if d.scope == "EXTENDED"
         ]
 
+    questionnaire_summary_payload: dict[str, Any] | None = None
+    if questionnaire_responses is not None:
+        questionnaire_summary_payload = {
+            "rubricVersion": "experience-exposure-v1.0",
+            "selfReportedDisclaimer": (
+                "Questionnaire responses reflect self-reported practical exposure, "
+                "not independently verified assessments."
+            ),
+            "responseCount": len(questionnaire_responses),
+            "responses": list(questionnaire_responses),
+        }
+
     return AnalysisReportResponse(
         analysisId=str(analysis.analysis_id),
         user_id=str(analysis.user_id),
@@ -888,4 +901,5 @@ def build_analysis_explanation_report(
         experienceAssessments=experience_assessments,
         selectionDiagnostics=selection_diagnostics_payload,
         extendedRequirements=extended_requirements_payload,
+        questionnaireSummary=questionnaire_summary_payload,
     )

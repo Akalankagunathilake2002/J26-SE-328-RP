@@ -274,5 +274,9 @@ class AnalysisReportResponse(BaseModel):
         default_factory=list,
         description="Lower-demand or supplementary industry requirements excluded from core scoring",
     )
+    questionnaireSummary: dict[str, Any] | None = Field(
+        None,
+        description="Persisted questionnaire questions, submitted answers, and self-reported provenance",
+    )
 
     model_config = ConfigDict(populate_by_name=True)

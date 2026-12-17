@@ -8,7 +8,9 @@ import {
   CareerReadinessResultModal,
   ProficiencyQuestionnaireModal,
   extractSkillsNeedingProficiency,
+  filterRequirementsForQuestionnaire,
   type ProficiencyQuestionnaireSkill,
+  type QuestionnaireResponseSnapshotItem,
 } from "@/components/skill-analysis";
 import { profileApi, type SkillProficiencyUpdateItem } from "@/lib/profileApi";
 import {
@@ -99,7 +101,10 @@ export function JobReadinessAction({
 
   const busy = isCheckingProficiency || isLoadingModalOpen || questionnaireSubmitting;
 
-  const launchVacancyAnalysis = async (profileIdOverride?: string) => {
+  const launchVacancyAnalysis = async (
+    profileIdOverride?: string,
+    questionnaireResponses?: QuestionnaireResponseSnapshotItem[],
+  ) => {
     setErrorMessage(null);
     setIsApiDone(false);
     setAnalysisResult(null);
@@ -109,6 +114,9 @@ export function JobReadinessAction({
       const response = await readinessApi.createStudentAnalysis({
         industry_profile_id: eligibleVacancy.industry_profile_id,
         ...(profileIdOverride ? { user_skill_profile_id: profileIdOverride } : {}),
+        ...(questionnaireResponses && questionnaireResponses.length > 0
+          ? { questionnaire_responses: questionnaireResponses as unknown as Array<Record<string, unknown>> }
+          : {}),
       });
 
       const analysisId = response.analysisId;
@@ -152,8 +160,13 @@ export function JobReadinessAction({
         readinessApi.getIndustryProfile(eligibleVacancy.industry_profile_id),
       ]);
 
-      const needingInput = extractSkillsNeedingProficiency(
+      const scopedRequirements = filterRequirementsForQuestionnaire(
         targetDetail.requirements || [],
+        "VACANCY",
+        targetDetail.core_requirement_ids,
+      );
+      const needingInput = extractSkillsNeedingProficiency(
+        scopedRequirements,
         savedProfile?.skills || [],
         latestProficiency?.skills || [],
       );
@@ -176,7 +189,10 @@ export function JobReadinessAction({
     }
   };
 
-  const handlePersistProficiencyAndRun = async (items: SkillProficiencyUpdateItem[]) => {
+  const handlePersistProficiencyAndRun = async (
+    items: SkillProficiencyUpdateItem[],
+    snapshot?: QuestionnaireResponseSnapshotItem[],
+  ) => {
     if (questionnaireSubmitting) {
       return;
     }
@@ -185,7 +201,7 @@ export function JobReadinessAction({
     try {
       const updated = await profileApi.saveProficiency(items);
       setIsQuestionnaireOpen(false);
-      await launchVacancyAnalysis(updated.profile_id);
+      await launchVacancyAnalysis(updated.profile_id, snapshot);
     } catch (err) {
       setQuestionnaireError(
         err instanceof Error

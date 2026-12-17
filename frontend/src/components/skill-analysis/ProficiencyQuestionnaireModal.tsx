@@ -19,7 +19,15 @@ import type {
 } from "@/lib/profileApi";
 import type { IndustryProfileRequirementItem } from "@/lib/readinessApi";
 
-export type QuestionnaireChoice = ProficiencyLevel | "SKIP";
+export type ExperienceExposureChoice =
+  | "TUTORIAL_GUIDED"
+  | "INDEPENDENT_SMALL"
+  | "INTEGRATED_APPS"
+  | "COMPLEX_ENGINEERING"
+  | "NOT_USED"
+  | "NOT_SURE";
+
+export type QuestionnaireChoice = ExperienceExposureChoice | ProficiencyLevel | "SKIP";
 
 export interface ProficiencyQuestionnaireSkill {
   skillId: string;
@@ -28,32 +36,87 @@ export interface ProficiencyQuestionnaireSkill {
   existingProficiencySource: string | null;
 }
 
-const PROFICIENCY_OPTIONS: Array<{
-  value: QuestionnaireChoice;
+export interface QuestionnaireResponseSnapshotItem {
+  skill_id: string;
+  skill_name: string;
+  question_prompt: string;
+  selected_option_id: string;
+  selected_option_label: string;
+  mapped_proficiency_level: ProficiencyLevel | null;
+  proficiency_source: "SELF_REPORTED" | "NOT_ASSESSED";
+}
+
+export const PROFICIENCY_OPTIONS: Array<{
+  value: ExperienceExposureChoice;
   label: string;
   description: string;
+  mappedLevel: ProficiencyLevel | null;
 }> = [
   {
-    value: "BEGINNER",
-    label: "Beginner",
-    description: "Foundational understanding; can apply core concepts with guidance.",
+    value: "TUTORIAL_GUIDED",
+    label: "Tutorial-guided practice",
+    description: "I have only followed tutorials or guided exercises.",
+    mappedLevel: "BEGINNER",
   },
   {
-    value: "INTERMEDIATE",
-    label: "Intermediate",
-    description: "Works independently on standard tasks and solves common problems.",
+    value: "INDEPENDENT_SMALL",
+    label: "Independent small exercises",
+    description: "I have completed small tasks or exercises independently.",
+    mappedLevel: "BEGINNER",
   },
   {
-    value: "ADVANCED",
-    label: "Advanced",
-    description: "Deep practical mastery; can architect solutions and guide others.",
+    value: "INTEGRATED_APPS",
+    label: "Building applications or features",
+    description:
+      "I have built an application or feature independently, or integrated it with APIs, state, or other components.",
+    mappedLevel: "INTERMEDIATE",
   },
   {
-    value: "SKIP",
-    label: "Not Sure / Skip",
-    description: "Leave this skill unassessed for now (recorded as NOT_ASSESSED).",
+    value: "COMPLEX_ENGINEERING",
+    label: "Complex engineering decisions",
+    description:
+      "I have made complex architectural or engineering decisions involving this skill.",
+    mappedLevel: "ADVANCED",
+  },
+  {
+    value: "NOT_USED",
+    label: "Have not used this skill",
+    description: "I have not used this skill in practice (recorded as NOT_ASSESSED).",
+    mappedLevel: null,
+  },
+  {
+    value: "NOT_SURE",
+    label: "Not sure / cannot assess",
+    description: "I am not sure or cannot assess my practical exposure yet (recorded as NOT_ASSESSED).",
+    mappedLevel: null,
   },
 ];
+
+export function buildQuestionnaireQuestionPrompt(skillName: string): string {
+  return `How would you describe your experience working with ${skillName}?`;
+}
+
+/**
+ * Filters target requirements to core requirements for ROLE analyses while preserving
+ * all supplied requirements for VACANCY analyses.
+ */
+export function filterRequirementsForQuestionnaire<
+  T extends Pick<IndustryProfileRequirementItem, "id" | "skill_id" | "standard_name">,
+>(
+  requirements: T[],
+  targetType: "ROLE" | "VACANCY",
+  coreRequirementIds?: string[] | null,
+): T[] {
+  if (targetType === "VACANCY") {
+    return requirements;
+  }
+  if (!coreRequirementIds || coreRequirementIds.length === 0) {
+    return requirements;
+  }
+  const coreSet = new Set(coreRequirementIds);
+  const filtered = requirements.filter((r) => r.id && coreSet.has(r.id));
+  return filtered.length > 0 ? filtered : requirements;
+}
 
 /**
  * Identifies canonical target requirements that exist in the student's C02 profile
@@ -125,6 +188,37 @@ export function extractSkillsNeedingProficiency(
   return needingInput;
 }
 
+function resolveChoiceMapping(choice: QuestionnaireChoice | undefined): {
+  level: ProficiencyLevel | null;
+  source: "SELF_REPORTED" | "NOT_ASSESSED";
+  optionId: string;
+  optionLabel: string;
+} {
+  if (choice === "BEGINNER" || choice === "INTERMEDIATE" || choice === "ADVANCED") {
+    return {
+      level: choice,
+      source: "SELF_REPORTED",
+      optionId: choice,
+      optionLabel: choice,
+    };
+  }
+  const matched = PROFICIENCY_OPTIONS.find((opt) => opt.value === choice);
+  if (matched) {
+    return {
+      level: matched.mappedLevel,
+      source: matched.mappedLevel ? "SELF_REPORTED" : "NOT_ASSESSED",
+      optionId: matched.value,
+      optionLabel: matched.label,
+    };
+  }
+  return {
+    level: null,
+    source: "NOT_ASSESSED",
+    optionId: choice === "SKIP" ? "NOT_SURE" : "SKIPPED",
+    optionLabel: choice === "SKIP" ? "Not sure / cannot assess" : "Skipped",
+  };
+}
+
 /**
  * Maps questionnaire selections into the exact C02 PUT /proficiency payload contract.
  */
@@ -133,11 +227,11 @@ export function buildProficiencyUpdatePayload(
   answers: Record<string, QuestionnaireChoice>,
 ): SkillProficiencyUpdateItem[] {
   return skills.map((skill) => {
-    const choice = answers[skill.skillId];
-    if (choice === "BEGINNER" || choice === "INTERMEDIATE" || choice === "ADVANCED") {
+    const mapped = resolveChoiceMapping(answers[skill.skillId]);
+    if (mapped.level) {
       return {
         skill_id: skill.skillId,
-        proficiency_level: choice,
+        proficiency_level: mapped.level,
         proficiency_source: "SELF_REPORTED",
       };
     }
@@ -145,6 +239,24 @@ export function buildProficiencyUpdatePayload(
       skill_id: skill.skillId,
       proficiency_level: null,
       proficiency_source: "NOT_ASSESSED",
+    };
+  });
+}
+
+export function buildQuestionnaireSnapshot(
+  skills: Pick<ProficiencyQuestionnaireSkill, "skillId" | "skillName">[],
+  answers: Record<string, QuestionnaireChoice>,
+): QuestionnaireResponseSnapshotItem[] {
+  return skills.map((skill) => {
+    const mapped = resolveChoiceMapping(answers[skill.skillId]);
+    return {
+      skill_id: skill.skillId,
+      skill_name: skill.skillName,
+      question_prompt: buildQuestionnaireQuestionPrompt(skill.skillName),
+      selected_option_id: mapped.optionId,
+      selected_option_label: mapped.optionLabel,
+      mapped_proficiency_level: mapped.level,
+      proficiency_source: mapped.source,
     };
   });
 }
@@ -157,8 +269,14 @@ interface ProficiencyQuestionnaireModalProps {
   submitting: boolean;
   errorMessage: string | null;
   onClose: () => void;
-  onSubmit: (items: SkillProficiencyUpdateItem[]) => Promise<void> | void;
-  onSkipAll: (items: SkillProficiencyUpdateItem[]) => Promise<void> | void;
+  onSubmit: (
+    items: SkillProficiencyUpdateItem[],
+    snapshot?: QuestionnaireResponseSnapshotItem[],
+  ) => Promise<void> | void;
+  onSkipAll: (
+    items: SkillProficiencyUpdateItem[],
+    snapshot?: QuestionnaireResponseSnapshotItem[],
+  ) => Promise<void> | void;
 }
 
 export function ProficiencyQuestionnaireModal({
@@ -194,10 +312,13 @@ export function ProficiencyQuestionnaireModal({
   const selectedChoice = answers[activeSkill.skillId];
 
   const answeredCount = skills.filter((s) => {
-    const val = answers[s.skillId];
-    return val === "BEGINNER" || val === "INTERMEDIATE" || val === "ADVANCED";
+    const mapped = resolveChoiceMapping(answers[s.skillId]);
+    return mapped.level !== null;
   }).length;
-  const skippedCount = skills.filter((s) => answers[s.skillId] === "SKIP").length;
+  const skippedCount = skills.filter((s) => {
+    const val = answers[s.skillId];
+    return val === "NOT_USED" || val === "NOT_SURE" || val === "SKIP";
+  }).length;
   const completedCount = answeredCount + skippedCount;
   const progressPct = Math.round((completedCount / skills.length) * 100);
 
@@ -209,15 +330,21 @@ export function ProficiencyQuestionnaireModal({
   };
 
   const handleSubmit = () => {
-    void onSubmit(buildProficiencyUpdatePayload(skills, answers));
+    void onSubmit(
+      buildProficiencyUpdatePayload(skills, answers),
+      buildQuestionnaireSnapshot(skills, answers),
+    );
   };
 
   const handleSkipAll = () => {
     const allSkipped: Record<string, QuestionnaireChoice> = {};
     for (const s of skills) {
-      allSkipped[s.skillId] = "SKIP";
+      allSkipped[s.skillId] = "NOT_SURE";
     }
-    void onSkipAll(buildProficiencyUpdatePayload(skills, allSkipped));
+    void onSkipAll(
+      buildProficiencyUpdatePayload(skills, allSkipped),
+      buildQuestionnaireSnapshot(skills, allSkipped),
+    );
   };
 
   return (
@@ -296,7 +423,12 @@ export function ProficiencyQuestionnaireModal({
           {/* Active skill question */}
           <div className="bg-cream/60 border-2 border-ink rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="font-black text-base text-ink">{activeSkill.skillName}</h3>
+              <div>
+                <h3 className="font-black text-base text-ink">{activeSkill.skillName}</h3>
+                <p className="text-xs font-semibold text-ink/80 mt-0.5">
+                  {buildQuestionnaireQuestionPrompt(activeSkill.skillName)}
+                </p>
+              </div>
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-ink/40 bg-white text-muted">
                 Current:{" "}
                 {activeSkill.existingProficiencySource === "NOT_ASSESSED"
@@ -308,6 +440,7 @@ export function ProficiencyQuestionnaireModal({
             <div className="grid grid-cols-1 gap-2">
               {PROFICIENCY_OPTIONS.map((option) => {
                 const isSelected = selectedChoice === option.value;
+                const isNeutral = option.value === "NOT_USED" || option.value === "NOT_SURE";
                 return (
                   <button
                     key={option.value}
@@ -316,7 +449,7 @@ export function ProficiencyQuestionnaireModal({
                     onClick={() => handleSelect(option.value)}
                     className={`w-full text-left p-3 rounded-xl border-2 border-ink transition-all cursor-pointer flex items-start justify-between gap-3 ${
                       isSelected
-                        ? option.value === "SKIP"
+                        ? isNeutral
                           ? "bg-sand shadow-[2px_2px_0px_#000]"
                           : "bg-lime shadow-[2px_2px_0px_#000]"
                         : "bg-white hover:bg-cream"

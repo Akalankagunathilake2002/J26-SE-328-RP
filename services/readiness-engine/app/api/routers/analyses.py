@@ -457,6 +457,7 @@ async def get_analysis(
 
     selection_diagnostics_out: dict[str, Any] | None = None
     extended_requirements_out: list[dict[str, Any]] = []
+    questionnaire_summary_out: dict[str, Any] | None = None
     for rep in getattr(analysis, "reports", []) or []:
         if (
             rep.report_type == "EXPLANATION"
@@ -469,6 +470,9 @@ async def get_analysis(
             raw_ext = rep.report_payload.get("extendedRequirements")
             if isinstance(raw_ext, list):
                 extended_requirements_out = raw_ext
+            raw_q = rep.report_payload.get("questionnaireSummary")
+            if isinstance(raw_q, dict):
+                questionnaire_summary_out = raw_q
             break
 
     return AnalysisDetailResponse(
@@ -504,6 +508,7 @@ async def get_analysis(
         c04_payload=c04_payload,
         selection_diagnostics=selection_diagnostics_out,
         extended_requirements=extended_requirements_out,
+        questionnaire_summary=questionnaire_summary_out,
     )
 
 

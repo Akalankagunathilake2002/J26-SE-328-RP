@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.algorithms.core_selection import select_analysis_requirements
 from app.api.dependencies import AdminPrincipal, get_db_session, require_admin_user
 from app.models.profiles import IndustryProfile
 from app.repositories.common import SyncStorageUnavailableError
@@ -407,6 +408,11 @@ async def get_industry_profile(
             )
         )
 
+    selection_res = select_analysis_requirements(
+        profile.requirements,
+        profile_type=profile.profile_type,
+    )
+
     return IndustryProfileDetailResponse(
         **base_item.model_dump(),
         description=description,
@@ -414,6 +420,7 @@ async def get_industry_profile(
         snapshot_profile_status=profile.profile_status,
         eligibility_reason=eligibility_reason,
         requirements=requirements_out,
+        core_requirement_ids=sorted(selection_res.core_requirement_ids),
         education_requirements=education_out,
         experience_requirements=experience_out,
         version_history=version_history_out,
