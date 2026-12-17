@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from decimal import Decimal
 from typing import Annotated, Any
@@ -10,6 +11,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Response,
     status,
 )
 from sqlalchemy import select
@@ -42,11 +44,13 @@ from app.services.analysis_service import (
     AnalysisService,
     UnassessableAnalysisError,
 )
+from app.services.pdf_report import generate_career_readiness_pdf
 
 from app.services.rag_explanation_service import RagExplanationService
 from app.services.rag_retrieval import (
     RagAnalysisNotCompletedError,
     RagAnalysisNotFoundError,
+    RagExplanationNotFoundError,
     RagRetrievalError,
     RagTargetNotFoundError,
 )
@@ -480,6 +484,7 @@ async def get_analysis(
         if (
             rep.report_type == "EXPLANATION"
             and rep.status == "GENERATED"
+            and not str(getattr(rep, "report_version", "") or "").startswith("rag:")
             and isinstance(rep.report_payload, dict)
         ):
             raw_diag = rep.report_payload.get("selectionDiagnostics")
@@ -638,6 +643,103 @@ async def get_analysis_report(
     return report_response
 
 
+def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
+    """Collect already-persisted AI explanation reports without invoking Gemini."""
+    label_by_prefix = [
+        ("rag:ovr", "Overall Assessment"),
+        ("rag:vac", "Vacancy Assessment"),
+        ("rag:edu", "Education Context"),
+        ("rag:exp", "Experience Context"),
+    ]
+    reports = [
+        r for r in (getattr(analysis, "reports", None) or [])
+        if getattr(r, "report_type", None) == "EXPLANATION"
+        and getattr(r, "status", None) == "GENERATED"
+        and isinstance(getattr(r, "report_payload", None), dict)
+        and str(getattr(r, "report_version", "")).startswith("rag:")
+    ]
+    reports.sort(
+        key=lambda r: getattr(r, "created_at", None).timestamp() if getattr(r, "created_at", None) else 0.0,
+        reverse=True,
+    )
+    sections: list[dict[str, Any]] = []
+    for prefix, label in label_by_prefix:
+        match = next(
+            (r for r in reports if str(getattr(r, "report_version", "")).startswith(prefix)),
+            None,
+        )
+        if match and isinstance(match.report_payload, dict):
+            sections.append({"label": label, **match.report_payload})
+    return sections
+
+
+@router.get(
+    "/{analysis_id}/report/pdf",
+    summary="Download or view genuine Career Readiness PDF report",
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+async def get_analysis_report_pdf(
+    analysis_id: uuid.UUID,
+    session: DbSession,
+    current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    disposition: Annotated[str, Query()] = "inline",
+    student_name: Annotated[str | None, Query()] = None,
+) -> Response:
+    norm_disp = disposition.strip().lower()
+    if norm_disp not in ("inline", "attachment"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="disposition must be 'inline' or 'attachment'.",
+        )
+
+    analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID '{analysis_id}' not found",
+        )
+    ensure_analysis_access(analysis.user_id, current_user)
+
+    if analysis.status != "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_build_incomplete_analysis_detail(analysis),
+        )
+
+    detail_out = await get_analysis(analysis_id, session, current_user)
+    loaded_analysis, report_out = await analysis_service.get_or_generate_explanation_report(
+        session, analysis_id
+    )
+    if report_out is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve explanation report for completed analysis",
+        )
+
+    saved_rag = _extract_saved_rag_sections(loaded_analysis or analysis)
+    resolved_student = (student_name or "").strip() or (current_user.full_name or "").strip() or None
+    pdf_bytes = generate_career_readiness_pdf(
+        detail_out,
+        report_out,
+        student_name=resolved_student,
+        saved_rag_insights=saved_rag,
+    )
+
+    safe_role = re.sub(r"[^\w\s-]", "", detail_out.role_name or "Report").strip()
+    safe_role = re.sub(r"\s+", "_", safe_role) or "Target_Role"
+    short_id = str(analysis_id)[:8]
+    filename = f"Skillaro_Career_Readiness_Report_{safe_role}_{short_id}.pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{norm_disp}; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 async def _handle_rag_explanation(
     *,
     analysis_id: uuid.UUID,
@@ -646,12 +748,16 @@ async def _handle_rag_explanation(
     explanation_type: str,
     target_id: str | None,
     regenerate: bool,
+    saved_only: bool = False,
 ) -> RagStructuredResponse:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Analysis with ID '{analysis_id}' not found",
+            detail={
+                "error_code": "ANALYSIS_NOT_FOUND",
+                "message": f"Analysis with ID '{analysis_id}' not found.",
+            },
         )
     ensure_analysis_access(analysis.user_id, current_user)
     try:
@@ -661,17 +767,39 @@ async def _handle_rag_explanation(
             explanation_type=explanation_type,
             target_id=target_id,
             regenerate=regenerate,
+            saved_only=saved_only,
         )
         return rag_resp
-    except (RagAnalysisNotFoundError, RagTargetNotFoundError) as not_found_err:
+    except RagExplanationNotFoundError as exp_not_found:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(not_found_err),
-        ) from not_found_err
-    except (RagAnalysisNotCompletedError, RagRetrievalError) as bad_req_err:
+            detail={"error_code": "EXPLANATION_NOT_FOUND", "message": str(exp_not_found)},
+        ) from exp_not_found
+    except RagAnalysisNotFoundError as ana_not_found:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error_code": "ANALYSIS_NOT_FOUND", "message": str(ana_not_found)},
+        ) from ana_not_found
+    except RagTargetNotFoundError as tgt_not_found:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error_code": "TARGET_NOT_FOUND", "message": str(tgt_not_found)},
+        ) from tgt_not_found
+    except RagAnalysisNotCompletedError as not_done_err:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(bad_req_err),
+            detail={"error_code": "ANALYSIS_NOT_COMPLETED", "message": str(not_done_err)},
+        ) from not_done_err
+    except RagRetrievalError as bad_req_err:
+        msg = str(bad_req_err)
+        err_code = (
+            "UNSUPPORTED_EXPLANATION_TYPE"
+            if "Unsupported explanation_type" in msg
+            else "RAG_RETRIEVAL_ERROR"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error_code": err_code, "message": msg},
         ) from bad_req_err
 
 
@@ -686,6 +814,7 @@ async def get_rag_explanation(
     current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
     explanation_type: Annotated[str, Query()] = "OVERALL",
     target_id: Annotated[str | None, Query()] = None,
+    saved_only: Annotated[bool, Query()] = False,
 ) -> Any:
     return await _handle_rag_explanation(
         analysis_id=analysis_id,
@@ -694,6 +823,7 @@ async def get_rag_explanation(
         explanation_type=explanation_type,
         target_id=target_id,
         regenerate=False,
+        saved_only=saved_only,
     )
 
 

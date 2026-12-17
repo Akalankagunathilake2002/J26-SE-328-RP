@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertCircle,
   AlertTriangle,
   BarChart3,
   Briefcase,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  ExternalLink,
   Info,
   Loader2,
   MinusCircle,
@@ -32,12 +36,25 @@ import {
   STUDENT_PRIMARY_BUTTON,
   STUDENT_SECONDARY_BUTTON,
   StudentBadge,
-  humanizeEducationOutcome,
-  humanizeExperienceOutcome,
   humanizeSkillStatus,
 } from "@/components/student/ui";
-import { downloadCareerReadinessReport } from "@/lib/reportGenerator";
-import { readinessApi, type RagExplanationResponse } from "@/lib/readinessApi";
+import {
+  humanizeRagProvenance,
+  humanizeSkillProficiency,
+  humanizeStudentFacingText,
+  scopeCoreAssessmentResults,
+  summarizeEducationForModal,
+  summarizeExperienceForModal,
+} from "@/lib/assessmentPresentation";
+import {
+  downloadCareerReadinessReport,
+  viewCareerReadinessReport,
+} from "@/lib/reportGenerator";
+import {
+  ReadinessApiError,
+  readinessApi,
+  type RagExplanationResponse,
+} from "@/lib/readinessApi";
 
 const emptySubscribe = () => () => {};
 
@@ -47,8 +64,7 @@ type RagContextType =
   | "EDUCATION"
   | "EXPERIENCE"
   | "SKILL"
-  | "PRIORITY"
-  | "EXTENDED_ROLE";
+  | "PRIORITY";
 
 interface CareerReadinessResultModalProps {
   isOpen: boolean;
@@ -97,28 +113,35 @@ export function CareerReadinessResultModal({
   );
 }
 
-function formatCompletionStatusLabel(status?: string | null): string | null {
-  if (!status) return null;
-  const upper = status.trim().toUpperCase();
-  if (upper === "COMPLETED") return "Completed";
-  if (upper === "IN_PROGRESS" || upper === "ONGOING") return "In progress";
-  if (upper === "INCOMPLETE" || upper === "NOT_COMPLETED") return "Not completed";
-  return status;
+interface RagErrorState {
+  message: string;
+  errorCode: string | null;
+  canGenerate: boolean;
 }
 
-function formatStudentQualificationLabel(
-  level?: string | null,
-  field?: string | null,
-  completion?: string | null,
-): string {
-  const safeLevel =
-    level && !/^SLQF[_\s-]*\d+$/i.test(level.trim()) ? level.trim() : null;
-  const parts = [
-    safeLevel,
-    field?.trim() || null,
-    formatCompletionStatusLabel(completion),
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : "No matching student qualification recorded";
+export function classifyRagError(err: unknown): RagErrorState {
+  if (err instanceof ReadinessApiError) {
+    if (err.errorCode === "EXPLANATION_NOT_FOUND") {
+      return {
+        message: "No saved explanation has been generated yet for this overview.",
+        errorCode: "EXPLANATION_NOT_FOUND",
+        canGenerate: true,
+      };
+    }
+    return {
+      message: err.message,
+      errorCode: err.errorCode,
+      canGenerate: false,
+    };
+  }
+  return {
+    message:
+      err instanceof Error
+        ? err.message
+        : "Unable to retrieve AI explanation right now.",
+    errorCode: null,
+    canGenerate: false,
+  };
 }
 
 export function CareerReadinessResultContent({
@@ -130,17 +153,25 @@ export function CareerReadinessResultContent({
   studentName?: string;
   onClose: () => void;
 }) {
+  const isVacancy = data.profileType === "VACANCY";
+  const defaultRagType: RagContextType = isVacancy ? "VACANCY" : "OVERALL";
+
   const [activeDataKey, setActiveDataKey] = useState<string>("");
   const [showAllMatched, setShowAllMatched] = useState(false);
   const [showAllMissing, setShowAllMissing] = useState(false);
   const [showAllPriorities, setShowAllPriorities] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isViewingReport, setIsViewingReport] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [lastReportDisposition, setLastReportDisposition] = useState<"inline" | "attachment" | null>(null);
+
   const [ragExplanation, setRagExplanation] = useState<RagExplanationResponse | null>(null);
   const [ragLoading, setRagLoading] = useState(false);
-  const [ragError, setRagError] = useState<string | null>(null);
-  const [ragContextType, setRagContextType] = useState<RagContextType>("OVERALL");
+  const [ragError, setRagError] = useState<RagErrorState | null>(null);
+  const [ragContextType, setRagContextType] = useState<RagContextType>(defaultRagType);
+  const [ragTargetId, setRagTargetId] = useState<string | undefined>(undefined);
   const [ragTargetLabel, setRagTargetLabel] = useState<string | null>(null);
+  const [ragDetailsExpanded, setRagDetailsExpanded] = useState(false);
 
   const currentKey = `${data.analysisId}-${data.roleName}`;
   if (currentKey !== activeDataKey) {
@@ -149,85 +180,148 @@ export function CareerReadinessResultContent({
     setShowAllMissing(false);
     setShowAllPriorities(false);
     setDownloadError(null);
+    setLastReportDisposition(null);
     setRagExplanation(null);
     setRagError(null);
-    setRagContextType("OVERALL");
+    setRagContextType(defaultRagType);
+    setRagTargetId(undefined);
     setRagTargetLabel(null);
+    setRagDetailsExpanded(false);
   }
 
-  const handleLoadRagExplanation = async (
-    nextType: RagContextType = ragContextType,
-    regenerate = false,
-    targetId?: string,
-    targetLabel?: string,
-  ) => {
-    if (!data?.analysisId || data.status !== "COMPLETED" || ragLoading) return;
-    setRagContextType(nextType);
-    setRagTargetLabel(targetLabel || null);
-    setRagLoading(true);
-    setRagError(null);
-    try {
-      const resp = regenerate
-        ? await readinessApi.generateStudentRagExplanation(data.analysisId, {
-            explanation_type: nextType,
-            target_id: targetId,
-            regenerate: true,
-          })
-        : await readinessApi.getStudentRagExplanation(data.analysisId, {
-            explanation_type: nextType,
-            target_id: targetId,
-          });
-      setRagExplanation(resp);
-    } catch (err) {
-      setRagError(
-        err instanceof Error
-          ? err.message
-          : "AI explanation is currently unavailable. Deterministic results above remain valid.",
-      );
-    } finally {
-      setRagLoading(false);
+  // Non-blocking check for any previously saved overview explanation when opening a completed analysis
+  useEffect(() => {
+    if (!data?.analysisId || data.status !== "COMPLETED") {
+      return;
     }
-  };
+    let cancelled = false;
+    readinessApi
+      .getStudentRagExplanation(data.analysisId, {
+        explanation_type: defaultRagType,
+        saved_only: true,
+      })
+      .then((resp) => {
+        if (cancelled) return;
+        setRagExplanation(resp);
+        setRagError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRagExplanation(null);
+        setRagError(classifyRagError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.analysisId, data?.status, defaultRagType]);
 
-  const { matchedList, missingList, unassessedList } = useMemo(() => {
-    if (!data?.skills) {
-      return { matchedList: [], missingList: [], unassessedList: [] };
-    }
-    const matched = data.skills.filter((s) => isMatchedSkillResult(s));
-    const missing = data.skills.filter((s) => isMissingSkillResult(s));
-    const unassessed = data.skills.filter((s) => isUnassessedSkillResult(s));
-    return { matchedList: matched, missingList: missing, unassessedList: unassessed };
-  }, [data]);
+  const handleLoadRagExplanation = useCallback(
+    async (
+      nextType: RagContextType = defaultRagType,
+      usePostGenerate = false,
+      targetId?: string,
+      targetLabel?: string,
+      regenerate = false,
+    ) => {
+      if (!data?.analysisId || data.status !== "COMPLETED" || ragLoading) return;
+      setRagContextType(nextType);
+      setRagTargetId(targetId);
+      setRagTargetLabel(targetLabel || null);
+      setRagLoading(true);
+      setRagError(null);
+      try {
+        const resp = usePostGenerate
+          ? await readinessApi.generateStudentRagExplanation(data.analysisId, {
+              explanation_type: nextType,
+              target_id: targetId,
+              regenerate,
+            })
+          : await readinessApi.getStudentRagExplanation(data.analysisId, {
+              explanation_type: nextType,
+              target_id: targetId,
+            });
+        setRagExplanation(resp);
+      } catch (err) {
+        setRagExplanation(null);
+        setRagError(classifyRagError(err));
+      } finally {
+        setRagLoading(false);
+      }
+    },
+    [data?.analysisId, data?.status, defaultRagType, ragLoading],
+  );
+
+  // Scope modal counts & skill lists strictly to selected CORE requirements (never extended/excluded)
+  const coreScope = useMemo(
+    () =>
+      scopeCoreAssessmentResults({
+        profileType: data.profileType,
+        skills: data.skills || [],
+        selectionDiagnostics: data.selectionDiagnostics,
+        extendedRequirements: data.extendedRequirements,
+        totalRequirementsFallback: data.totalRequirements,
+        unassessedCountFallback: data.unassessedCount,
+      }),
+    [data],
+  );
+
+  const { matchedList, missingList, unassessedCoreList } = useMemo(() => {
+    const matched = coreScope.coreSkills.filter((s) => isMatchedSkillResult(s));
+    const missing = coreScope.coreSkills.filter((s) => isMissingSkillResult(s));
+    const unassessed = coreScope.coreSkills.filter((s) => isUnassessedSkillResult(s));
+    return {
+      matchedList: matched,
+      missingList: missing,
+      unassessedCoreList: unassessed,
+    };
+  }, [coreScope.coreSkills]);
 
   const hasConfidenceImpact = useMemo(() => {
     if (!data || data.readinessScore === null) return false;
     const score = Math.round(data.readinessScore);
     if (score >= 100) return false;
-    const hasPartialEvidence = data.skills?.some(
+    const hasPartialEvidence = coreScope.coreSkills.some(
       (s) =>
         s.evidenceConfidence === undefined ||
         s.evidenceConfidence === null ||
         s.evidenceConfidence < 0.999,
     );
-    return Boolean(hasPartialEvidence || (data.missingCount === 0 && score < 100));
-  }, [data]);
+    return Boolean(hasPartialEvidence || (coreScope.coreMissingCount === 0 && score < 100));
+  }, [data, coreScope]);
+
+  const handleViewReport = async () => {
+    if (isViewingReport || isDownloading || !data?.analysisId) return;
+    setIsViewingReport(true);
+    setDownloadError(null);
+    setLastReportDisposition("inline");
+    try {
+      await viewCareerReadinessReport(data.analysisId, data.roleName, studentName);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "Failed to open PDF report. Please try again.",
+      );
+    } finally {
+      setIsViewingReport(false);
+    }
+  };
 
   const handleDownload = async () => {
-    if (isDownloading || !data?.analysisId) return;
+    if (isDownloading || isViewingReport || !data?.analysisId) return;
     setIsDownloading(true);
     setDownloadError(null);
+    setLastReportDisposition("attachment");
     try {
       await downloadCareerReadinessReport(data.analysisId, data.roleName, studentName);
     } catch (err) {
       setDownloadError(
-        err instanceof Error ? err.message : "Failed to generate report. Please try again.",
+        err instanceof Error ? err.message : "Failed to generate PDF report. Please try again.",
       );
     } finally {
       setIsDownloading(false);
     }
   };
 
-  const radius = 44;
+  const radius = 58;
   const circumference = 2 * Math.PI * radius;
   const roundedScore =
     data.readinessScore !== null && Number.isFinite(data.readinessScore)
@@ -245,7 +339,10 @@ export function CareerReadinessResultContent({
   const visibleMissing = showAllMissing ? missingList : missingList.slice(0, 4);
   const visiblePriorities = showAllPriorities ? data.prioritySkills : data.prioritySkills.slice(0, 4);
 
-  const isVacancy = data.profileType === "VACANCY";
+  const educationSummary = summarizeEducationForModal(data.educationResults);
+  const experienceSummary = summarizeExperienceForModal(data.experienceResults);
+
+  const isTargetExplanation = ragContextType === "SKILL" || ragContextType === "PRIORITY";
 
   return (
     <div
@@ -259,9 +356,9 @@ export function CareerReadinessResultContent({
         className={`${STUDENT_MODAL_CARD} relative flex max-h-[90vh] max-w-4xl flex-col`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* 1. Result Header and Target Information */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e4dfd5] bg-[#faf8f4] px-5 py-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
               <BarChart3 className="size-5" aria-hidden="true" />
             </span>
@@ -285,9 +382,7 @@ export function CareerReadinessResultContent({
                   {data.roleName}{" "}
                   {data.careerLevel ? `— ${formatCareerLevel(data.careerLevel)}` : ""}
                 </span>
-                {data.analysisDate && (
-                  <span>· {formatAnalysisDate(data.analysisDate)}</span>
-                )}
+                {data.analysisDate && <span>· {formatAnalysisDate(data.analysisDate)}</span>}
               </div>
             </div>
           </div>
@@ -302,21 +397,21 @@ export function CareerReadinessResultContent({
           </button>
         </div>
 
-        {/* Scrollable Body */}
+        {/* Scrollable Compact Modal Body */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 sm:p-6">
-          {/* Readiness Overview */}
-          <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-[210px_1fr]">
-            <div className={`${STUDENT_CARD} flex flex-col items-center justify-center p-5 text-center`}>
-              <div className="relative flex size-28 items-center justify-center sm:size-32">
-                <svg className="size-full -rotate-90" viewBox="0 0 110 110">
-                  <circle cx="55" cy="55" r={radius} fill="none" stroke="#ebe9e3" strokeWidth="9" />
+          {/* 2. Readiness Overview */}
+          <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-[220px_1fr]">
+            <div className={`${STUDENT_CARD} flex flex-col items-center justify-center p-4 text-center`}>
+              <div className="relative flex size-32 items-center justify-center sm:size-36">
+                <svg className="size-full -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
+                  <circle cx="70" cy="70" r={radius} fill="none" stroke="#ebe9e3" strokeWidth="11" />
                   <circle
-                    cx="55"
-                    cy="55"
+                    cx="70"
+                    cy="70"
                     r={radius}
                     fill="none"
                     stroke="#5b3df5"
-                    strokeWidth="9"
+                    strokeWidth="11"
                     strokeDasharray={circumference}
                     strokeDashoffset={strokeDashoffset}
                     strokeLinecap="round"
@@ -324,84 +419,281 @@ export function CareerReadinessResultContent({
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="font-display text-3xl font-semibold leading-none text-[#141413]">
+                  <span className="font-display text-3xl font-semibold leading-none text-[#141413] sm:text-4xl">
                     {scoreDisplay}
                   </span>
-                  <span className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
+                  <span className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
                     Skill Readiness
                   </span>
                 </div>
               </div>
 
-              <StudentBadge tone="purple" className="mt-3">
+              <StudentBadge tone="purple" className="mt-2.5">
                 {tierLabel}
               </StudentBadge>
 
               {data.baselineReadinessScore !== null && data.baselineReadinessScore !== undefined && (
-                <span className="mt-2 text-[11px] font-medium text-[#5f5f5f]">
-                  Baseline: {data.baselineReadinessScore}% (exact matches)
+                <span className="mt-1.5 text-[11px] font-medium text-[#5f5f5f]">
+                  Baseline: {data.baselineReadinessScore}%
                 </span>
               )}
             </div>
 
-            <div className="flex flex-col gap-3">
-              <div className="rounded-2xl border border-[#d8c7ff] bg-[#faf8ff] p-4">
-                <div className="mb-1.5 flex items-center gap-2">
+            <div className="flex flex-col justify-between gap-3">
+              <div className="rounded-2xl border border-[#d8c7ff] bg-[#faf8ff] p-3.5">
+                <div className="mb-1 flex items-center gap-2">
                   <Info className="size-4 shrink-0 text-[#5b3df5]" aria-hidden="true" />
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-[#4a2fd0]">
                     Readiness Overview
                   </h3>
                 </div>
-                <p className="text-sm leading-relaxed text-[#141413]">{data.explanation}</p>
+                <p className="text-sm leading-relaxed text-[#141413]">
+                  {humanizeStudentFacingText(data.explanation)}
+                </p>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div className="flex items-center gap-2.5 rounded-2xl border border-[#b7e4c4] bg-[#f4fbf6] p-3">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#dcf5e3] text-[#14592f]">
-                    <CheckCircle2 className="size-4" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
-                      Matched
-                    </span>
-                    <span className="text-sm font-semibold text-[#141413]">
-                      {data.matchedCount ?? matchedList.length} Skills
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 rounded-2xl border border-[#f2d48f] bg-[#fffbf0] p-3">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#ffefc7] text-[#6e4500]">
-                    <AlertTriangle className="size-4" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
-                      Skill Gaps
-                    </span>
-                    <span className="text-sm font-semibold text-[#141413]">
-                      {data.missingCount} Missing
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-3">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="flex items-center gap-2 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-3">
                   <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
                     <Settings className="size-4" aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
                     <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
-                      Assessed
+                      {isVacancy ? "Vacancy requirements" : "Core requirements"}
                     </span>
                     <span className="text-sm font-semibold text-[#141413]">
-                      {data.totalRequirements} Total
+                      {coreScope.coreRequirementsSelected}
+                    </span>
+                    <span className="block truncate text-[10px] text-[#5f5f5f]">
+                      {coreScope.coreUnassessedCount > 0
+                        ? `Scored: ${coreScope.coreIncludedInScore} · Unassessed: ${coreScope.coreUnassessedCount}`
+                        : `Included in score: ${coreScope.coreIncludedInScore}`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 rounded-2xl border border-[#b7e4c4] bg-[#f4fbf6] p-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#dcf5e3] text-[#14592f]">
+                    <CheckCircle2 className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
+                      {coreScope.corePartiallyMatchedCount > 0 &&
+                      coreScope.corePartiallyMatchedCount === coreScope.coreMatchedCount
+                        ? "Partially matched"
+                        : "Matched"}
+                    </span>
+                    <span className="text-sm font-semibold text-[#141413]">
+                      {coreScope.coreMatchedCount}
+                    </span>
+                    {coreScope.corePartiallyMatchedCount > 0 &&
+                      coreScope.corePartiallyMatchedCount < coreScope.coreMatchedCount && (
+                        <span className="block truncate text-[10px] text-[#14592f]">
+                          {coreScope.corePartiallyMatchedCount} partial
+                        </span>
+                      )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 rounded-2xl border border-[#f2d48f] bg-[#fffbf0] p-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[#ffefc7] text-[#6e4500]">
+                    <AlertTriangle className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] font-medium text-[#5f5f5f]">
+                      Missing
+                    </span>
+                    <span className="text-sm font-semibold text-[#141413]">
+                      {coreScope.coreMissingCount}
                     </span>
                   </div>
                 </div>
               </div>
+
+              {!isVacancy && (coreScope.extendedCount > 0 || coreScope.excludedUnmappedCount > 0) && (
+                <p className="text-[11px] text-[#5f5f5f]">
+                  {coreScope.extendedCount > 0
+                    ? `${coreScope.extendedCount} additional lower-demand industry skill(s) `
+                    : ""}
+                  {coreScope.extendedCount > 0 && coreScope.excludedUnmappedCount > 0 ? "and " : ""}
+                  {coreScope.excludedUnmappedCount > 0
+                    ? `${coreScope.excludedUnmappedCount} unmapped/excluded requirement(s) `
+                    : ""}
+                  were not included in your primary score. Download the PDF report to view the complete list.
+                </p>
+              )}
+
+              {/* Compact Evidence-Grounded Explanation embedded inside the Readiness Overview region */}
+              {data.status === "COMPLETED" && (
+                <div className="space-y-2 rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Sparkles className="size-3.5 text-[#5b3df5]" aria-hidden="true" />
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+                        Evidence-Grounded Explanation
+                        {ragTargetLabel ? ` · ${ragTargetLabel}` : ""}
+                      </h4>
+                      {ragExplanation && (
+                        <StudentBadge tone={ragExplanation.is_fallback ? "grey" : "purple"}>
+                          {ragExplanation.is_fallback ? "Deterministic Fallback" : "AI Grounded"}
+                        </StudentBadge>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isTargetExplanation && (
+                        <button
+                          type="button"
+                          disabled={ragLoading}
+                          onClick={() => handleLoadRagExplanation(defaultRagType, false)}
+                          className="cursor-pointer rounded-full border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#5f5f5f] hover:bg-[#f4f2ee] hover:text-[#141413]"
+                        >
+                          Back to Overview
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          handleLoadRagExplanation(
+                            ragContextType,
+                            true,
+                            ragTargetId,
+                            ragTargetLabel || undefined,
+                            Boolean(ragExplanation),
+                          )
+                        }
+                        className="cursor-pointer rounded-full border border-[#d8c7ff] bg-[#efe8ff] px-3 py-1 text-[11px] font-semibold text-[#4a2fd0] hover:bg-[#e5d9ff] disabled:opacity-50"
+                      >
+                        {ragExplanation
+                          ? ragExplanation.is_fallback
+                            ? "Retry AI Explanation"
+                            : "Regenerate AI Explanation"
+                          : "Generate Detailed AI Explanation"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {ragLoading && (
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#5f5f5f]">
+                      <Loader2 className="size-3.5 animate-spin text-[#5b3df5]" aria-hidden="true" />
+                      <span>Generating grounded explanation from saved snapshot...</span>
+                    </div>
+                  )}
+
+                  {!ragLoading && !ragExplanation && (!ragError || ragError.canGenerate) && (
+                    <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
+                      The summary above reflects your skills, education, and experience from this snapshot. Request a detailed AI explanation anytime without changing your score.
+                    </p>
+                  )}
+
+                  {ragError && !ragLoading && !ragError.canGenerate && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eabebe] bg-[#fdf2f2] px-3 py-2 text-xs text-[#842a2a]">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{ragError.message}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          handleLoadRagExplanation(
+                            ragContextType,
+                            false,
+                            ragTargetId,
+                            ragTargetLabel || undefined,
+                          )
+                        }
+                        className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {ragExplanation && !ragLoading && (
+                    <div className="space-y-1.5 text-xs">
+                      <p className="font-semibold text-[#141413]">
+                        {humanizeStudentFacingText(ragExplanation.summary)}
+                      </p>
+                      <p className="leading-relaxed text-[#46433c]">
+                        {humanizeStudentFacingText(ragExplanation.explanation)}
+                      </p>
+
+                      {(ragExplanation.supporting_evidence.length > 0 ||
+                        ragExplanation.practical_next_steps.length > 0 ||
+                        ragExplanation.evidence_limitations.length > 0) && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setRagDetailsExpanded((prev) => !prev)}
+                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#4a2fd0] hover:underline"
+                          >
+                            <span>
+                              {ragDetailsExpanded
+                                ? "Hide evidence & next steps"
+                                : "View evidence & next steps"}
+                            </span>
+                            {ragDetailsExpanded ? (
+                              <ChevronUp className="size-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="size-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          {ragDetailsExpanded && (
+                            <div className="mt-2 space-y-2">
+                              {ragExplanation.supporting_evidence.length > 0 && (
+                                <div className="space-y-1 rounded-xl border border-[#e4dfd5] bg-white p-2.5">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
+                                    Supporting Evidence
+                                  </p>
+                                  <ul className="space-y-0.5 text-[11px] text-[#46433c]">
+                                    {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
+                                      <li key={`${ev.source_id}-${i}`}>
+                                        • <span className="font-semibold">{humanizeRagProvenance(ev.provenance)}:</span>{" "}
+                                        {humanizeStudentFacingText(ev.fact)}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {ragExplanation.practical_next_steps.length > 0 && (
+                                <div className="space-y-1 rounded-xl border border-[#d8c7ff] bg-[#faf8ff] p-2.5">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#4a2fd0]">
+                                    Suggested Next Steps
+                                  </p>
+                                  <ul className="space-y-0.5 text-[11px] text-[#46433c]">
+                                    {ragExplanation.practical_next_steps.map((step, i) => (
+                                      <li key={i}>• {step}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {ragExplanation.evidence_limitations.length > 0 && (
+                                <p className="text-[11px] text-[#5f5f5f]">
+                                  Limitations: {ragExplanation.evidence_limitations.join(" ")}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Skill Analysis: Matched / Missing & Deficient / Learning Priorities */}
+          {/* Unassessed core requirement notice if any selected core skill remained unassessed */}
+          {(coreScope.coreUnassessedCount > 0 || unassessedCoreList.length > 0) && (
+            <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-2.5 text-xs font-medium text-[#5f5f5f]">
+              Not included in score ({coreScope.coreUnassessedCount || unassessedCoreList.length}): We couldn&apos;t reliably compare these requirements with the information currently available, so they were excluded from your readiness score and are not counted as missing skills.
+            </div>
+          )}
+
+          {/* 4-6. Core Skill Results: Matched / Missing & Deficient / Learning Priorities */}
           <div className="grid grid-cols-1 items-stretch gap-3.5 md:grid-cols-3">
             {/* Matched Skills */}
             <div className={`${STUDENT_CARD} flex flex-col justify-between p-4`}>
@@ -410,12 +702,10 @@ export function CareerReadinessResultContent({
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
                     Matched Skills
                   </h4>
-                  <StudentBadge tone="green">
-                    {data.matchedCount ?? matchedList.length}
-                  </StudentBadge>
+                  <StudentBadge tone="green">{matchedList.length}</StudentBadge>
                 </div>
                 <p className="mb-3 text-xs text-[#5f5f5f]">
-                  Requirements covered by your profile:
+                  Core skills covered by your profile:
                 </p>
 
                 <div className="flex flex-col gap-2">
@@ -427,6 +717,9 @@ export function CareerReadinessResultContent({
                         skill.matchedSkillName &&
                         skill.matchedSkillName.toLowerCase() !==
                           skill.requiredSkillName.toLowerCase();
+                      const explainTarget = skill.industryRequirementId || skill.id;
+                      const userProfLabel = humanizeSkillProficiency(skill.userProficiency);
+                      const reqProfLabel = humanizeSkillProficiency(skill.requiredProficiency);
                       return (
                         <div
                           key={skill.id}
@@ -447,7 +740,7 @@ export function CareerReadinessResultContent({
                                   handleLoadRagExplanation(
                                     "SKILL",
                                     false,
-                                    skill.id,
+                                    explainTarget,
                                     skill.requiredSkillName,
                                   )
                                 }
@@ -462,16 +755,16 @@ export function CareerReadinessResultContent({
                               Matched via {skill.matchedSkillName}
                             </p>
                           )}
-                          {(skill.userProficiency ||
-                            skill.requiredProficiency ||
+                          {(userProfLabel ||
+                            reqProfLabel ||
                             typeof skill.evidenceConfidence === "number") && (
                             <div className="mt-1 flex flex-wrap gap-x-2 pl-5 text-[11px] text-[#5f5f5f]">
-                              {skill.userProficiency && <span>You: {skill.userProficiency}</span>}
-                              {skill.requiredProficiency && (
-                                <span>Req: {skill.requiredProficiency}</span>
-                              )}
+                              {userProfLabel && <span>You: {userProfLabel}</span>}
+                              {reqProfLabel && <span>Target: {reqProfLabel}</span>}
                               {typeof skill.evidenceConfidence === "number" && (
-                                <span>Conf: {Math.round(skill.evidenceConfidence * 100)}%</span>
+                                <span>
+                                  Confidence: {Math.round(skill.evidenceConfidence * 100)}%
+                                </span>
                               )}
                             </div>
                           )}
@@ -498,20 +791,22 @@ export function CareerReadinessResultContent({
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                    Missing &amp; Gap Skills
+                    Missing &amp; Deficient Skills
                   </h4>
-                  <StudentBadge tone="amber">{data.missingCount}</StudentBadge>
+                  <StudentBadge tone="amber">{missingList.length}</StudentBadge>
                 </div>
-                <p className="mb-3 text-xs text-[#5f5f5f]">Skills requiring development:</p>
+                <p className="mb-3 text-xs text-[#5f5f5f]">Core skills requiring development:</p>
 
                 <div className="flex flex-col gap-2">
                   {visibleMissing.length === 0 ? (
                     <span className="text-xs font-semibold text-[#14592f]">
-                      All scored skills are covered.
+                      All scored core skills are covered.
                     </span>
                   ) : (
                     visibleMissing.map((skill) => {
                       const statusInfo = humanizeSkillStatus(skill.resultStatus);
+                      const explainTarget = skill.industryRequirementId || skill.id;
+                      const reqProfLabel = humanizeSkillProficiency(skill.requiredProficiency);
                       return (
                         <div
                           key={skill.id}
@@ -533,9 +828,7 @@ export function CareerReadinessResultContent({
                           </div>
                           <div className="mt-1 flex items-center justify-between pl-5 text-[11px] text-[#5f5f5f]">
                             <span>
-                              {skill.requiredProficiency
-                                ? `Target: ${skill.requiredProficiency}`
-                                : "Required skill"}
+                              {reqProfLabel ? `Target: ${reqProfLabel}` : "Core skill"}
                             </span>
                             {data.status === "COMPLETED" && (
                               <button
@@ -544,7 +837,7 @@ export function CareerReadinessResultContent({
                                   handleLoadRagExplanation(
                                     "SKILL",
                                     false,
-                                    skill.id,
+                                    explainTarget,
                                     skill.requiredSkillName,
                                   )
                                 }
@@ -572,12 +865,12 @@ export function CareerReadinessResultContent({
               )}
             </div>
 
-            {/* Priority to Improve */}
+            {/* Learning Priorities */}
             <div className={`${STUDENT_CARD} flex flex-col justify-between p-4`}>
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                    Priority to Improve
+                    Learning Priorities
                   </h4>
                   <StudentBadge tone="purple">
                     {data.prioritySkills.length > 0 ? "Top" : "None"}
@@ -585,7 +878,7 @@ export function CareerReadinessResultContent({
                 </div>
                 <p className="mb-3 text-xs text-[#5f5f5f]">
                   {data.prioritySkills.length > 0
-                    ? "Highest-impact areas to focus on:"
+                    ? "Highest-impact skills to focus on:"
                     : "Priority recommendations:"}
                 </p>
 
@@ -620,9 +913,9 @@ export function CareerReadinessResultContent({
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          {item.requiredProficiency && (
-                            <span className="text-[10px] font-medium uppercase text-[#5f5f5f]">
-                              {item.requiredProficiency}
+                          {humanizeSkillProficiency(item.requiredProficiency) && (
+                            <span className="text-[10px] font-medium text-[#5f5f5f]">
+                              {humanizeSkillProficiency(item.requiredProficiency)}
                             </span>
                           )}
                           {data.status === "COMPLETED" && (
@@ -662,349 +955,113 @@ export function CareerReadinessResultContent({
             </div>
           </div>
 
-          {/* Separate Non-Skill Dimensions: Education & Experience */}
+          {/* 7-8. Short Education & Experience Summaries */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {/* Education Assessment */}
             <div className={`${STUDENT_CARD} p-4`}>
-              <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
                   Education Assessment
                 </h4>
-                <span className="text-[11px] font-medium text-[#5f5f5f]">
-                  Evaluated separately
-                </span>
+                <StudentBadge tone={educationSummary.tone}>
+                  {educationSummary.statusLabel}
+                </StudentBadge>
               </div>
-              {(data.educationResults?.length ?? 0) === 0 ? (
-                <p className="text-xs text-[#5f5f5f]">
-                  No education requirements specified for this target.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-2.5">
-                  {data.educationResults?.map((edu) => {
-                    const humanized = humanizeEducationOutcome(
-                      edu.assessmentStatus,
-                      edu.notes,
-                    );
-                    const reqLevelLabel =
-                      edu.requiredQualificationLevel &&
-                      !/^SLQF[_\s-]*\d+$/i.test(edu.requiredQualificationLevel.trim())
-                        ? edu.requiredQualificationLevel
-                        : "Target Qualification Requirement";
-                    return (
-                      <div
-                        key={edu.id}
-                        className="space-y-1.5 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-3 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[#141413]">
-                            {reqLevelLabel}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <StudentBadge tone="grey">
-                              {edu.isMandatory === true
-                                ? "Mandatory"
-                                : edu.isMandatory === false
-                                  ? "Preferred"
-                                  : "Unspecified"}
-                            </StudentBadge>
-                            <StudentBadge tone={humanized.tone}>
-                              {humanized.label}
-                            </StudentBadge>
-                          </div>
-                        </div>
-                        {(edu.acceptedFields.length > 0 || edu.completionRequirement) && (
-                          <p className="text-[11px] text-[#5f5f5f]">
-                            {edu.acceptedFields.length > 0
-                              ? `Accepted fields: ${edu.acceptedFields.join(", ")}`
-                              : ""}
-                            {edu.acceptedFields.length > 0 && edu.completionRequirement
-                              ? " · "
-                              : ""}
-                            {edu.completionRequirement
-                              ? `Required status: ${formatCompletionStatusLabel(edu.completionRequirement)}`
-                              : ""}
-                          </p>
-                        )}
-                        <p className="text-[11px] font-medium text-[#141413]">
-                          Your qualification:{" "}
-                          {formatStudentQualificationLabel(
-                            edu.studentQualificationLevel,
-                            edu.studentFieldOfStudy,
-                            edu.studentCompletionStatus,
-                          )}
-                        </p>
-                        <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
-                          {humanized.description}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <p className="text-sm leading-relaxed text-[#141413]">
+                {educationSummary.summarySentence}
+              </p>
             </div>
 
-            {/* Experience Assessment */}
             <div className={`${STUDENT_CARD} p-4`}>
-              <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
                   Experience Assessment
                 </h4>
-                <span className="text-[11px] font-medium text-[#5f5f5f]">
-                  Evaluated separately
-                </span>
+                <StudentBadge tone={experienceSummary.tone}>
+                  {experienceSummary.statusLabel}
+                </StudentBadge>
               </div>
-              {(data.experienceResults?.length ?? 0) === 0 ? (
-                <p className="text-xs text-[#5f5f5f]">
-                  No experience requirements specified for this target.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-2.5">
-                  {data.experienceResults?.map((exp) => {
-                    const humanized = humanizeExperienceOutcome(
-                      exp.assessmentStatus,
-                      exp.notes,
-                    );
-                    return (
-                      <div
-                        key={exp.id}
-                        className="space-y-1.5 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-3 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[#141413]">
-                            {exp.requiredMonths !== null
-                              ? `Min ${exp.requiredMonths} mo required`
-                              : exp.minimumYears !== null
-                                ? `Min ${exp.minimumYears} yr required`
-                                : "Experience Requirement"}
-                            {exp.qualifyingMonths !== null
-                              ? ` · ${exp.qualifyingMonths} mo qualifying`
-                              : ""}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <StudentBadge tone="grey">
-                              {exp.relevantExperienceRequired === true
-                                ? "Relevant Role Required"
-                                : exp.relevantExperienceRequired === false
-                                  ? "General Experience"
-                                  : "Relevance Unspecified"}
-                            </StudentBadge>
-                            <StudentBadge tone={humanized.tone}>
-                              {humanized.label}
-                            </StudentBadge>
-                          </div>
-                        </div>
-                        {exp.evidence && exp.evidence.length > 0 && (
-                          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[#5f5f5f]">
-                            {exp.evidence.map((ev) => (
-                              <li key={ev.id}>
-                                <span className="font-medium text-[#141413]">
-                                  {ev.position || ev.experienceType || "Experience record"}
-                                </span>
-                                {ev.isExcluded
-                                  ? ` — Excluded (${ev.exclusionReason || "not counted"})`
-                                  : ` — ${ev.countedMonths} mo counted`}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        <p className="text-[11px] leading-relaxed text-[#5f5f5f]">
-                          {humanized.description}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <p className="text-sm leading-relaxed text-[#141413]">
+                {experienceSummary.summarySentence}
+              </p>
             </div>
           </div>
 
-          {/* Extended Industry Requirements (ROLE only, never included in score) */}
-          {!isVacancy &&
-            data.extendedRequirements &&
-            data.extendedRequirements.length > 0 && (
-              <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] p-4">
-                <p className="text-xs font-semibold text-[#141413]">
-                  Additional Industry Skills — Not Included in Readiness Score (
-                  {data.extendedRequirements.length})
-                </p>
-                <p className="mt-0.5 text-xs text-[#5f5f5f]">
-                  These lower-demand industry skills are shown for reference and do not affect your primary readiness score.
-                </p>
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {data.extendedRequirements.map((ext, idx) => {
-                    const label = ext.standardName || ext.skillId || "Extended Skill";
-                    const targetId = ext.requirementId || ext.skillId;
-                    return (
-                      <button
-                        key={targetId || idx}
-                        type="button"
-                        onClick={() => {
-                          if (data.status === "COMPLETED" && targetId) {
-                            handleLoadRagExplanation("EXTENDED_ROLE", false, targetId, label);
-                          }
-                        }}
-                        className="cursor-pointer rounded-full border border-[#d9d3c6] bg-white px-2.5 py-0.5 text-xs font-medium text-[#46433c] transition-colors hover:border-[#5b3df5] hover:text-[#4a2fd0]"
-                        title="Click for context on this additional industry skill"
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-          {/* Self-Reported Questionnaire Provenance Notice */}
           {data.questionnaireSummary && (data.questionnaireSummary.responseCount || 0) > 0 && (
-            <div className="rounded-2xl border border-[#f2d48f] bg-[#ffefc7]/40 px-4 py-3 text-xs font-medium text-[#6e4500]">
+            <div className="rounded-2xl border border-[#f2d48f] bg-[#ffefc7]/40 px-4 py-2.5 text-xs font-medium text-[#6e4500]">
               Includes {data.questionnaireSummary.responseCount} self-reported practical-exposure questionnaire response(s). Self-reported answers are distinguished from independently verified evidence.
             </div>
           )}
 
-          {/* Unassessed Requirements Notice */}
-          {(data.unassessedCount > 0 || unassessedList.length > 0) && (
-            <div className="rounded-2xl border border-[#e4dfd5] bg-[#faf8f4] px-4 py-3 text-xs font-medium text-[#5f5f5f]">
-              {data.unassessedCount || unassessedList.length} requirement(s) marked not assessed due to missing canonical skill mapping and excluded from readiness scoring rather than counted as skill gaps.
-            </div>
-          )}
-
-          {/* Progressive Evidence-Grounded AI Explanation */}
-          {data.status === "COMPLETED" && (
-            <div className={`${STUDENT_CARD} space-y-3 p-4`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="size-4 text-[#5b3df5]" aria-hidden="true" />
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#141413]">
-                    Evidence-Grounded Explanation
-                    {ragTargetLabel ? ` · ${ragTargetLabel}` : ""}
-                  </span>
-                  {ragExplanation && (
-                    <StudentBadge tone={ragExplanation.is_fallback ? "grey" : "purple"}>
-                      {ragExplanation.is_fallback ? "Deterministic Fallback" : "AI Grounded"}
-                    </StudentBadge>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      {
-                        type: isVacancy ? ("VACANCY" as const) : ("OVERALL" as const),
-                        label: isVacancy ? "Vacancy" : "Overall",
-                      },
-                      { type: "EDUCATION" as const, label: "Education" },
-                      { type: "EXPERIENCE" as const, label: "Experience" },
-                    ] as const
-                  ).map((ctx) => (
-                    <button
-                      key={ctx.type}
-                      type="button"
-                      disabled={ragLoading}
-                      onClick={() => handleLoadRagExplanation(ctx.type, false)}
-                      className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-colors disabled:opacity-50 ${
-                        ragContextType === ctx.type && ragExplanation
-                          ? "border-[#5b3df5] bg-[#efe8ff] text-[#4a2fd0]"
-                          : "border-[#d9d3c6] bg-white text-[#5f5f5f] hover:bg-[#faf8f4] hover:text-[#141413]"
-                      }`}
-                    >
-                      {ctx.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {!ragExplanation && !ragLoading && !ragError && (
-                <p className="text-xs text-[#5f5f5f]">
-                  Select Overall{isVacancy ? "/Vacancy" : ""}, Education, Experience, or click{" "}
-                  <span className="font-semibold text-[#4a2fd0]">Explain</span> on any skill above to view an evidence-grounded explanation from this saved snapshot.
-                </p>
-              )}
-
-              {ragLoading && (
-                <div className="flex items-center gap-2 text-xs font-medium text-[#5f5f5f]">
-                  <Loader2 className="size-3.5 animate-spin text-[#5b3df5]" aria-hidden="true" />
-                  <span>Retrieving snapshot evidence and generating explanation...</span>
-                </div>
-              )}
-
-              {ragError && (
-                <div className="rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
-                  {ragError}
-                </div>
-              )}
-
-              {ragExplanation && !ragLoading && (
-                <div className="space-y-2.5 text-xs">
-                  <p className="font-semibold text-[#141413]">{ragExplanation.summary}</p>
-                  <p className="leading-relaxed text-[#46433c]">{ragExplanation.explanation}</p>
-                  {ragExplanation.supporting_evidence.length > 0 && (
-                    <div className="space-y-1 rounded-xl border border-[#e4dfd5] bg-[#faf8f4] p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
-                        Retrieved Evidence &amp; Provenance
-                      </p>
-                      <ul className="space-y-1 text-xs text-[#46433c]">
-                        {ragExplanation.supporting_evidence.slice(0, 4).map((ev, i) => (
-                          <li key={`${ev.source_id}-${i}`}>
-                            • <span className="font-semibold">[{ev.provenance}]</span> {ev.fact}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {ragExplanation.practical_next_steps.length > 0 && (
-                    <div className="space-y-1 rounded-xl border border-[#d8c7ff] bg-[#faf8ff] p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#4a2fd0]">
-                        Suggested Next Steps (AI Recommendations)
-                      </p>
-                      <ul className="space-y-1 text-xs text-[#46433c]">
-                        {ragExplanation.practical_next_steps.map((step, i) => (
-                          <li key={i}>• {step}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {ragExplanation.evidence_limitations.length > 0 && (
-                    <p className="text-[11px] text-[#5f5f5f]">
-                      Limitations: {ragExplanation.evidence_limitations.join(" ")}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
           {downloadError && (
-            <div className="rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
-              {downloadError}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-3 text-xs font-medium text-[#842a2a]">
+              <span>{downloadError}</span>
+              {lastReportDisposition && (
+                <button
+                  type="button"
+                  disabled={isViewingReport || isDownloading}
+                  onClick={() =>
+                    lastReportDisposition === "inline" ? handleViewReport() : handleDownload()
+                  }
+                  className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#f4f2ee] disabled:opacity-50"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#e4dfd5] bg-[#faf8f4] px-5 py-3.5 sm:px-6">
-          <button
-            type="button"
-            disabled={isDownloading || data.status !== "COMPLETED"}
-            onClick={handleDownload}
-            className={STUDENT_PRIMARY_BUTTON}
-            title={
-              data.status === "COMPLETED"
-                ? "Download printable two-page Career Readiness Report"
-                : "Report download is only available for completed analyses"
-            }
-          >
-            {isDownloading ? (
-              <>
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                <span>Generating Report...</span>
-              </>
-            ) : (
-              <>
-                <Download className="size-4" aria-hidden="true" />
-                <span>Download Report</span>
-              </>
-            )}
-          </button>
+        {/* 9. View & Download PDF Report Actions */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#e4dfd5] bg-[#faf8f4] px-5 py-3.5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={isViewingReport || isDownloading || data.status !== "COMPLETED"}
+              onClick={handleViewReport}
+              className={STUDENT_SECONDARY_BUTTON}
+              title={
+                data.status === "COMPLETED"
+                  ? "Open PDF report inline in a new browser tab"
+                  : "PDF report is only available for completed analyses"
+              }
+            >
+              {isViewingReport ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <span>Opening PDF...</span>
+                </>
+              ) : (
+                <>
+                  <ExternalLink className="size-4" aria-hidden="true" />
+                  <span>View Report</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloading || isViewingReport || data.status !== "COMPLETED"}
+              onClick={handleDownload}
+              className={STUDENT_PRIMARY_BUTTON}
+              title={
+                data.status === "COMPLETED"
+                  ? "Download complete Career Readiness PDF report"
+                  : "PDF report is only available for completed analyses"
+              }
+            >
+              {isDownloading ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <span>Downloading PDF...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="size-4" aria-hidden="true" />
+                  <span>Download PDF</span>
+                </>
+              )}
+            </button>
+          </div>
 
           <button type="button" onClick={onClose} className={STUDENT_SECONDARY_BUTTON}>
             Close

@@ -15,14 +15,13 @@ export default async function SkillAnalysisHistoryPage() {
   const studentName = user.full_name.trim() || undefined;
 
   return (
-    <div className="min-h-screen bg-page text-[#141413]">
+    <div className="min-h-screen bg-[#f4f2ee] text-[#141413]">
       <Navbar currentPath="/skill-analysis" />
 
-      <main className="mx-auto flex max-w-[980px] flex-col gap-6 px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto flex max-w-[1180px] flex-col gap-6 px-4 py-7 sm:px-6 sm:py-9">
         <HeroSection
           firstName={firstName}
           activeTab="history"
-          title="Analysis History"
           subtitle="Reopen any completed role or vacancy readiness snapshot or download its saved PDF report."
         />
 

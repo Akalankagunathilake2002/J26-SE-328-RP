@@ -13,7 +13,7 @@ import {
   fetchDetailedAnalysisResult,
   type DetailedAnalysisResult,
 } from "./types";
-import { STUDENT_CARD, STUDENT_SECONDARY_BUTTON } from "@/components/student/ui";
+import { STUDENT_SECONDARY_BUTTON } from "@/components/student/ui";
 import { readinessApi, type AnalysisHistoryItem } from "@/lib/readinessApi";
 
 interface SkillAnalysisDashboardProps {
@@ -172,18 +172,16 @@ export function SkillAnalysisDashboard({
         onViewDetails={handleViewResult}
       />
 
-      <section
-        className={`${STUDENT_CARD} flex flex-col items-start justify-between gap-4 p-5 sm:flex-row sm:items-center`}
-      >
+      <section className="flex flex-col items-start justify-between gap-4 rounded-[20px] border border-[#e6e2da] bg-[#f8f6f2] p-5 sm:flex-row sm:items-center">
         <div className="flex items-start gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#17161d] text-[#d0ffa4]">
             <Clock className="size-5" aria-hidden="true" />
           </span>
           <div>
-            <h2 className="font-display text-base font-semibold text-[#141413]">
+            <h2 className="font-editorial text-base font-semibold text-[#141413]">
               Saved Analysis History &amp; Reports
             </h2>
-            <p className="mt-0.5 text-sm text-[#5f5f5f]">
+            <p className="mt-0.5 text-sm text-[#5c5a55]">
               Review past role and vacancy assessments, filter by status, or download immutable PDF reports.
             </p>
           </div>

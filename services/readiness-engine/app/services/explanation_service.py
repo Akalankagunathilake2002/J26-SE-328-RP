@@ -20,6 +20,10 @@ from app.schemas.report import (
     RelationshipExplanationOut,
     SkillExplanationOut,
 )
+from app.services.presentation import (
+    format_education_explanation,
+    format_experience_explanation,
+)
 
 
 def _as_float(value: Any) -> float | None:
@@ -61,6 +65,79 @@ def _skill_matched_name(
     if stu is not None and getattr(stu, "standard_name", None):
         return str(stu.standard_name)
     return None
+
+
+def _format_proficiency_natural(level: str | None) -> str | None:
+    if not level or not isinstance(level, str):
+        return None
+    norm = level.strip().upper()
+    if norm in ("", "NONE", "NOT_ASSESSED", "UNSPECIFIED", "NULL"):
+        return None
+    mapping = {
+        "BEGINNER": "Beginner",
+        "BASIC": "Beginner",
+        "INTERMEDIATE": "Intermediate",
+        "PROFICIENT": "Proficient",
+        "ADVANCED": "Advanced",
+        "EXPERT": "Expert",
+    }
+    if norm in mapping:
+        return mapping[norm]
+    return norm.replace("_", " ").title()
+
+
+def _describe_provenance_phrase(
+    stu_obj: Any | None,
+    evidence_conf: float | None,
+    provenance: dict[str, Any] | None,
+) -> str:
+    source_raw = (
+        (provenance or {}).get("proficiency_source")
+        or (getattr(stu_obj, "proficiency_source", None) if stu_obj is not None else None)
+        or ""
+    ).strip().upper()
+    conf_pct = f"{evidence_conf * 100:.0f}% confidence" if evidence_conf is not None else None
+
+    if evidence_conf is None or evidence_conf <= 1e-6:
+        if source_raw == "SELF_REPORTED":
+            return "supported only by unverified self-reported input (0% evidence confidence applied)"
+        return "missing supporting confidence evidence (conservative 0% factor applied)"
+    if source_raw == "SELF_REPORTED":
+        return f"based on self-reported profile or questionnaire exposure ({conf_pct})"
+    if source_raw in ("ASSESSMENT", "VERIFIED_PROJECT", "PROJECT", "CERTIFICATE", "GITHUB", "VERIFIED"):
+        source_labels = {
+            "ASSESSMENT": "verified assessment",
+            "VERIFIED_PROJECT": "verified project",
+            "PROJECT": "project",
+            "CERTIFICATE": "verified certificate",
+            "GITHUB": "GitHub repository",
+            "VERIFIED": "verified",
+        }
+        label = source_labels.get(source_raw, source_raw.replace("_", " ").lower())
+        return f"backed by {label} evidence ({conf_pct})"
+    if source_raw == "INFERRED":
+        return f"inferred from related evidence ({conf_pct})"
+    if conf_pct:
+        return f"supported at {conf_pct}"
+    return "with available profile evidence"
+
+
+def _describe_requirement_scope(
+    req_obj: Any | None,
+    *,
+    profile_type: str | None = None,
+    is_extended: bool = False,
+) -> str:
+    if is_extended:
+        return "supplementary extended role requirement outside primary scoring"
+    importance = (getattr(req_obj, "importance", None) or "").strip().upper() if req_obj is not None else ""
+    if profile_type == "VACANCY":
+        if importance == "REQUIRED":
+            return "mandatory vacancy requirement"
+        if importance == "PREFERRED":
+            return "preferred vacancy requirement"
+        return "vacancy requirement"
+    return "core role requirement"
 
 
 def _skill_user_prof_label(
@@ -245,7 +322,12 @@ def build_skill_explanation(
     provenance: dict[str, Any] | None = None,
     req_override: Any | None = None,
     stu_override: Any | None = None,
+    *,
+    profile_type: str | None = None,
+    is_extended: bool = False,
 ) -> SkillExplanationOut:
+    req_obj = req_override or getattr(sr, "industry_requirement", None)
+    stu_obj = stu_override or getattr(sr, "user_skill_profile_skill", None)
     is_unassessed = sr.result_status == "UNASSESSED"
     weight = _as_float(sr.industry_weight) or 0.0
     satisfaction_raw = _as_float(sr.readiness_satisfaction)
@@ -269,7 +351,14 @@ def build_skill_explanation(
         )
     )
 
-    if is_unassessed or total_assessable_weight <= 0.0:
+    if is_extended:
+        contribution = 0.0
+        max_potential = 0.0
+        contribution_expl = (
+            "Retained as a supplementary extended industry requirement and excluded from "
+            "the primary scored core readiness calculation."
+        )
+    elif is_unassessed or total_assessable_weight <= 0.0:
         contribution = 0.0
         max_potential = 0.0
         contribution_expl = (
@@ -313,25 +402,49 @@ def build_skill_explanation(
                 f"({weight_share:.1f}% role weight share) due to zero demonstrated coverage."
             )
 
-    req_name = _skill_req_name(sr, req_override)
-    req_prof = _skill_req_prof_label(sr, req_override)
-    matched_name = _skill_matched_name(sr, stu_override)
-    user_prof = _skill_user_prof_label(sr, stu_override)
+    req_name = _skill_req_name(sr, req_obj)
+    req_prof = _skill_req_prof_label(sr, req_obj)
+    matched_name = _skill_matched_name(sr, stu_obj)
+    user_prof = _skill_user_prof_label(sr, stu_obj)
     matched_via_alias = _is_alias_exact_match(
-        sr, provenance, req_override=req_override, stu_override=stu_override
+        sr, provenance, req_override=req_obj, stu_override=stu_obj
+    )
+    req_prof_natural = _format_proficiency_natural(req_prof)
+    user_prof_natural = _format_proficiency_natural(user_prof)
+    prov_phrase = _describe_provenance_phrase(stu_obj, evidence_conf, provenance)
+    scope_phrase = _describe_requirement_scope(
+        req_obj, profile_type=profile_type, is_extended=is_extended
+    )
+    target_clause = (
+        f"at the {req_prof_natural} target level"
+        if req_prof_natural
+        else "where no fixed proficiency tier is specified by this profile"
     )
 
     if is_unassessed:
-        match_expl = (
-            f"Skill requirement '{req_name}' is UNASSESSED because required proficiency, "
-            f"student proficiency assessment, or canonical taxonomy mapping is unavailable. "
-            f"It is excluded from readiness scoring and learning priorities."
-        )
+        if is_extended:
+            match_expl = (
+                f"'{req_name}' is a supplementary extended industry skill (weight {weight:.2f}) retained "
+                f"outside the primary scored core set so lower-frequency skills do not dilute your score."
+            )
+        else:
+            match_expl = (
+                f"Skill requirement '{req_name}' is UNASSESSED because a verified canonical mapping "
+                f"or assessable comparison basis was unavailable in this snapshot; "
+                f"it is excluded from readiness scoring and learning priorities."
+            )
     elif sr.result_status == "MISSING" or sr.match_type == "NONE":
-        match_expl = (
-            f"No demonstrated skill found matching required skill '{req_name}' "
-            f"(Required: {req_prof or 'UNSPECIFIED'}). Leaves a full capability gap of {gap_val:.2f}."
-        )
+        if req_prof_natural:
+            match_expl = (
+                f"No demonstrated skill found in your profile matching {scope_phrase} '{req_name}' "
+                f"(expects {req_prof_natural} proficiency), leaving a full capability gap of {gap_val:.2f}."
+            )
+        else:
+            match_expl = (
+                f"No demonstrated skill found in your profile matching {scope_phrase} '{req_name}'. "
+                f"Because this target does not specify a fixed proficiency tier, presence and evidence "
+                f"proof determine readiness, leaving a capability gap of {gap_val:.2f}."
+            )
     elif sr.match_type == "EXACT":
         if matched_via_alias:
             alias_term = (provenance or {}).get("matched_alias_text")
@@ -345,38 +458,36 @@ def build_skill_explanation(
             or _as_float(sr.user_proficiency_score) is None
         )
         if is_coverage_mode:
-            conf_str = (
-                f"{evidence_conf * 100:.0f}% evidence confidence"
-                if evidence_conf is not None
-                else "unspecified evidence confidence"
+            user_desc = (
+                f"with {user_prof_natural} level stated"
+                if user_prof_natural
+                else "without a stated proficiency level"
             )
             match_expl = (
-                f"{match_prefix} for '{req_name}'. Evaluated in coverage-based mode "
-                f"(Required: {req_prof or 'UNSPECIFIED'}, Demonstrated: {user_prof or 'NOT_ASSESSED'}) "
-                f"with {conf_str}, resulting in {satisfaction * 100:.0f}% readiness satisfaction."
+                f"{match_prefix} for {scope_phrase} '{req_name}' evaluated in coverage-based mode ({target_clause}), "
+                f"{user_desc} and {prov_phrase}, yielding {satisfaction * 100:.0f}% readiness satisfaction."
             )
         elif is_fully_satisfied:
+            user_desc = user_prof_natural or "Demonstrated"
+            req_desc = req_prof_natural or "expected"
             match_expl = (
-                f"{match_prefix} for '{req_name}'. Demonstrated proficiency "
-                f"({user_prof or 'UNSPECIFIED'}) meets or exceeds required proficiency "
-                f"({req_prof or 'UNSPECIFIED'}) with full coverage credit (1.00)."
+                f"{match_prefix} for {scope_phrase} '{req_name}'. Your {user_desc} proficiency "
+                f"meets or exceeds the {req_desc} target with full coverage credit (1.00), {prov_phrase}."
             )
         elif gap_raw is not None and gap_raw <= 1e-6:
-            conf_str = (
-                f" with {evidence_conf * 100:.0f}% evidence confidence"
-                if evidence_conf is not None
-                else " with unavailable evidence confidence (conservative 0% factor)"
-            )
+            user_desc = user_prof_natural or "Demonstrated"
+            req_desc = req_prof_natural or "expected"
             match_expl = (
-                f"{match_prefix} for '{req_name}'. Demonstrated proficiency "
-                f"({user_prof or 'UNSPECIFIED'}) meets required proficiency ({req_prof or 'UNSPECIFIED'}) "
-                f"with full coverage credit (1.00){conf_str}, resulting in {satisfaction * 100:.0f}% readiness satisfaction."
+                f"{match_prefix} for {scope_phrase} '{req_name}'. Your {user_desc} proficiency "
+                f"matches the {req_desc} target with full coverage credit (1.00), {prov_phrase}, "
+                f"resulting in {satisfaction * 100:.0f}% readiness satisfaction."
             )
         else:
+            user_desc = user_prof_natural or "current unassessed"
+            req_desc = req_prof_natural or "target"
             match_expl = (
-                f"{match_prefix} for '{req_name}'. Demonstrated proficiency "
-                f"({user_prof or 'None'}) leaves a capability gap of {gap_val:.2f} "
-                f"against required proficiency ({req_prof or 'UNSPECIFIED'})."
+                f"{match_prefix} for {scope_phrase} '{req_name}'. Your {user_desc} level leaves a "
+                f"capability gap of {gap_val:.2f} below the {req_desc} target ({prov_phrase})."
             )
     elif sr.match_type in ("EQUIVALENT", "PARTIAL_RELATIONSHIP") or rel_id_str:
         rel_desc = sr.relationship_type or sr.match_type
@@ -390,40 +501,32 @@ def build_skill_explanation(
         )
 
         if is_coverage_mode:
-            conf_str = (
-                f" and {evidence_conf * 100:.0f}% evidence confidence"
-                if evidence_conf is not None
-                else " and unavailable evidence confidence (conservative 0% factor)"
-            )
             match_expl = (
-                f"Matched via verified semantic relationship {rel_label} from demonstrated skill "
-                f"'{matched_label}' in coverage-based mode ({coverage_coeff * 100:.0f}% coverage credit"
-                f"{conf_str}; Required: {req_prof or 'UNSPECIFIED'}, Demonstrated: {user_prof or 'NOT_ASSESSED'}), "
-                f"resulting in {satisfaction * 100:.0f}% readiness satisfaction and capability gap {gap_val:.2f}."
+                f"Matched {scope_phrase} '{req_name}' via verified semantic relationship {rel_label} "
+                f"from your '{matched_label}' skill in coverage-based mode ({coverage_coeff * 100:.0f}% coverage credit, "
+                f"{prov_phrase}; {target_clause}), resulting in {satisfaction * 100:.0f}% satisfaction "
+                f"and capability gap {gap_val:.2f}."
             )
         elif is_fully_satisfied:
+            req_desc = req_prof_natural or "target"
             match_expl = (
-                f"Satisfied via verified semantic relationship {rel_label} from demonstrated skill "
-                f"'{matched_label}'. Full coverage credit ({coverage_coeff:.2f}) achieved "
-                f"against required proficiency ({req_prof or 'UNSPECIFIED'})."
+                f"Satisfied {scope_phrase} '{req_name}' via verified semantic relationship {rel_label} "
+                f"from '{matched_label}' with {coverage_coeff * 100:.0f}% coverage credit against the "
+                f"{req_desc} level ({prov_phrase})."
             )
         elif gap_raw is not None and gap_raw <= 1e-6:
-            conf_str = (
-                f" with {evidence_conf * 100:.0f}% evidence confidence"
-                if evidence_conf is not None
-                else " with unavailable evidence confidence (conservative 0% factor)"
-            )
             match_expl = (
-                f"Matched via verified semantic relationship {rel_label} from demonstrated skill "
-                f"'{matched_label}' with {coverage_coeff * 100:.0f}% coverage credit{conf_str}, "
+                f"Matched {scope_phrase} '{req_name}' via verified semantic relationship {rel_label} "
+                f"from '{matched_label}' with {coverage_coeff * 100:.0f}% coverage credit ({prov_phrase}), "
                 f"resulting in {satisfaction * 100:.0f}% readiness satisfaction."
             )
         else:
+            user_desc = user_prof_natural or "current"
+            req_desc = req_prof_natural or "target"
             match_expl = (
-                f"Matched via verified semantic relationship {rel_label} from demonstrated skill "
-                f"'{matched_label}' with {coverage_coeff * 100:.0f}% coverage credit. "
-                f"Demonstrated proficiency ({user_prof or 'None'}) leaves a capability gap of "
-                f"{gap_val:.2f} against required proficiency ({req_prof or 'UNSPECIFIED'})."
+                f"Matched {scope_phrase} '{req_name}' via verified semantic relationship {rel_label} "
+                f"from '{matched_label}' with {coverage_coeff * 100:.0f}% coverage credit. "
+                f"Your {user_desc} level leaves a capability gap of {gap_val:.2f} below {req_desc} ({prov_phrase})."
             )
     else:
         match_expl = f"Evaluated skill requirement '{req_name}' with status '{sr.result_status}'."
@@ -455,31 +558,71 @@ def build_skill_explanation(
     )
 
 
-# Build deterministic learning priority explanation grounded in gap and demand weight
+# Build deterministic learning priority explanation grounded in gap, evidence provenance, and demand weight
 def build_priority_explanation(
     ps: AnalysisPrioritySkill,
     demand_weight_map: dict[str, float],
     user_prof_map: dict[str, str | None] | None = None,
+    *,
+    skill_context_map: dict[str, dict[str, Any]] | None = None,
+    profile_type: str | None = None,
 ) -> PriorityExplanationOut:
     demand_weight = demand_weight_map.get(ps.skill_name)
     lp_val = _as_float(ps.learning_priority) or 0.0
     gap_val = _as_float(ps.gap) or 0.0
-    user_prof = (user_prof_map or {}).get(ps.skill_id)
-    user_prof_str = user_prof if user_prof else "None"
-    req_prof_str = ps.required_proficiency_level or "UNSPECIFIED"
+    ctx = (skill_context_map or {}).get(ps.skill_name) or {}
+    user_prof = (user_prof_map or {}).get(ps.skill_id) or ctx.get("user_prof")
+    req_prof_natural = _format_proficiency_natural(ps.required_proficiency_level)
+    user_prof_natural = _format_proficiency_natural(user_prof)
+    match_type = str(ctx.get("match_type") or "").upper()
+    result_status = str(ctx.get("result_status") or "").upper()
+    matched_skill = ctx.get("matched_skill_name")
+    importance = str(ctx.get("importance") or "").upper()
+    prof_source = str(ctx.get("proficiency_source") or "").upper()
+    evidence_conf = ctx.get("evidence_confidence")
 
-    if demand_weight is not None:
-        expl = (
-            f"Ranked #{ps.priority_rank} learning priority with score {lp_val:.4f}. "
-            f"Driven by a capability gap of {gap_val:.2f} (Required: {req_prof_str}, "
-            f"Demonstrated: {user_prof_str}) and an industry demand weight of {demand_weight:.2f}."
+    if result_status == "MISSING" or match_type == "NONE":
+        if req_prof_natural:
+            gap_summary = (
+                f"No profile evidence was found for {ps.skill_name}, leaving a full {gap_val:.2f} gap "
+                f"against the {req_prof_natural} requirement."
+            )
+        else:
+            gap_summary = (
+                f"No profile evidence was found for {ps.skill_name} (capability gap {gap_val:.2f}); "
+                f"adding verifiable project or coursework proof will directly raise readiness."
+            )
+    elif matched_skill and match_type in ("EQUIVALENT", "PARTIAL_RELATIONSHIP"):
+        target_part = f" toward the {req_prof_natural} target" if req_prof_natural else ""
+        gap_summary = (
+            f"Only partially covered via your related skill '{matched_skill}'{target_part} "
+            f"(remaining capability gap {gap_val:.2f}); building direct {ps.skill_name} evidence will close the gap."
+        )
+    elif user_prof_natural and req_prof_natural:
+        gap_summary = (
+            f"Demonstrated {user_prof_natural} level falls short of the expected {req_prof_natural} target "
+            f"for {ps.skill_name} (capability gap {gap_val:.2f})."
+        )
+    elif prof_source == "SELF_REPORTED" or (evidence_conf is not None and evidence_conf < 0.99):
+        conf_note = f"{evidence_conf * 100:.0f}% evidence confidence" if evidence_conf is not None else "limited evidence confidence"
+        gap_summary = (
+            f"Matched at {conf_note} (capability gap {gap_val:.2f}); supporting {ps.skill_name} with verified "
+            f"projects or assessments will strengthen readiness."
         )
     else:
-        expl = (
-            f"Ranked #{ps.priority_rank} learning priority with score {lp_val:.4f}. "
-            f"Driven by a capability gap of {gap_val:.2f} (Required: {req_prof_str}, "
-            f"Demonstrated: {user_prof_str})."
-        )
+        gap_summary = f"Identified a capability gap of {gap_val:.2f} in {ps.skill_name}."
+
+    scope_suffix = ""
+    if profile_type == "VACANCY" and importance in ("REQUIRED", "PREFERRED"):
+        scope_suffix = f" Marked as {importance.title()} in this job vacancy"
+        if demand_weight is not None:
+            scope_suffix += f" with demand weight {demand_weight:.2f}."
+        else:
+            scope_suffix += "."
+    elif demand_weight is not None:
+        scope_suffix = f" Driven by an industry demand weight of {demand_weight:.2f}."
+
+    expl = f"Ranked #{ps.priority_rank} learning priority (priority score {lp_val:.4f}). {gap_summary}{scope_suffix}"
 
     return PriorityExplanationOut(
         skillId=ps.skill_id,
@@ -612,8 +755,42 @@ def build_education_assessments(
                 qualificationMatch=er.qualification_match,
                 fieldMatch=er.field_match,
                 completionMatch=er.completion_match,
-                explanation=er.assessment_notes
-                or f"Education requirement evaluated as '{er.assessment_status}'.",
+                explanation=format_education_explanation(
+                    assessment_status=er.assessment_status,
+                    required_qualification_level=(
+                        getattr(req_obj, "qualification_level", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                    accepted_fields=(
+                        list(getattr(req_obj, "accepted_fields", []) or [])
+                        if req_obj is not None
+                        else []
+                    ),
+                    completion_requirement=(
+                        getattr(req_obj, "completion_requirement", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                    student_qualification_level=(
+                        getattr(stu_obj, "qualification_level", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    student_field_of_study=(
+                        getattr(stu_obj, "field_of_study", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    student_completion_status=(
+                        getattr(stu_obj, "completion_status", None)
+                        if stu_obj is not None
+                        else None
+                    ),
+                    qualification_match=er.qualification_match,
+                    field_match=er.field_match,
+                    completion_match=er.completion_match,
+                ),
             )
         )
     return outputs
@@ -678,8 +855,22 @@ def build_experience_assessments(
                 experienceTypeMatch=xr.experience_type_match,
                 relevanceMatch=xr.relevance_match,
                 assessmentStatus=xr.assessment_status,
-                explanation=xr.assessment_notes
-                or f"Experience requirement evaluated as '{xr.assessment_status}'.",
+                explanation=format_experience_explanation(
+                    assessment_status=xr.assessment_status,
+                    required_months=xr.required_months,
+                    minimum_years=(
+                        _as_float(getattr(req_obj, "minimum_years", None))
+                        if req_obj is not None
+                        else None
+                    ),
+                    qualifying_months=xr.qualifying_months,
+                    has_evidence=len(ev_out) > 0,
+                    relevant_experience_required=(
+                        getattr(req_obj, "relevant_experience_required", None)
+                        if req_obj is not None
+                        else None
+                    ),
+                ),
                 evidence=ev_out,
             )
         )
@@ -766,19 +957,41 @@ def build_analysis_explanation_report(
         if sr.result_status != "UNASSESSED"
     )
 
+    profile_type_str = str(getattr(ind_prof, "profile_type", "") or "").upper() or None
+    extended_req_ids: set[str] = set()
+    if selection_result is not None:
+        extended_req_ids = {
+            str(d.requirement_id)
+            for d in getattr(selection_result, "decisions", []) or []
+            if getattr(d, "scope", None) == "EXTENDED"
+        }
+
     demand_weight_map: dict[str, float] = {}
     user_prof_map: dict[str, str | None] = {}
+    skill_context_map: dict[str, dict[str, Any]] = {}
     for sr in skill_results:
         req_obj = req_map.get(str(sr.industry_requirement_id)) or getattr(
             sr, "industry_requirement", None
         )
-        stu_obj = stu_map.get(str(sr.user_skill_profile_skill_id))
+        stu_obj = stu_map.get(str(sr.user_skill_profile_skill_id)) or getattr(
+            sr, "user_skill_profile_skill", None
+        )
         req_name = _skill_req_name(sr, req_obj)
         weight_val = _as_float(sr.industry_weight)
         if weight_val is not None:
             demand_weight_map[req_name] = weight_val
+        u_prof = _skill_user_prof_label(sr, stu_obj)
         if req_obj is not None and getattr(req_obj, "skill_id", None):
-            user_prof_map[str(req_obj.skill_id)] = _skill_user_prof_label(sr, stu_obj)
+            user_prof_map[str(req_obj.skill_id)] = u_prof
+        skill_context_map[req_name] = {
+            "user_prof": u_prof,
+            "match_type": sr.match_type,
+            "result_status": sr.result_status,
+            "matched_skill_name": _skill_matched_name(sr, stu_obj),
+            "importance": getattr(req_obj, "importance", None) if req_obj is not None else None,
+            "proficiency_source": getattr(stu_obj, "proficiency_source", None) if stu_obj is not None else None,
+            "evidence_confidence": _as_float(sr.evidence_confidence),
+        }
 
     readiness_summary = build_readiness_summary(
         readiness_score=readiness_pct,
@@ -794,6 +1007,8 @@ def build_analysis_explanation_report(
             provenance=prov_map.get(str(sr.industry_requirement_id)),
             req_override=req_map.get(str(sr.industry_requirement_id)),
             stu_override=stu_map.get(str(sr.user_skill_profile_skill_id)),
+            profile_type=profile_type_str,
+            is_extended=str(sr.industry_requirement_id) in extended_req_ids,
         )
         for sr in sorted(
             skill_results,
@@ -802,7 +1017,13 @@ def build_analysis_explanation_report(
     ]
 
     priority_explanations = [
-        build_priority_explanation(ps, demand_weight_map, user_prof_map=user_prof_map)
+        build_priority_explanation(
+            ps,
+            demand_weight_map,
+            user_prof_map=user_prof_map,
+            skill_context_map=skill_context_map,
+            profile_type=profile_type_str,
+        )
         for ps in sorted(priority_skills, key=lambda p: p.priority_rank)
     ]
 

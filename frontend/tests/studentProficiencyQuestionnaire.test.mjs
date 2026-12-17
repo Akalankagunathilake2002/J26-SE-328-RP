@@ -72,6 +72,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "lib/studentProxy.ts",
     "app/api/profile/proficiency/route.ts",
     "app/api/readiness/student/analyses/route.ts",
@@ -406,7 +407,7 @@ test("7. ProgressAndMatches removes fake bars and shows honest empty state or re
       loading: false,
     }),
   );
-  assert.match(emptyHtml, /No completed analyses yet/);
+  assert.match(emptyHtml, /No completed role analyses yet/);
   assert.match(emptyHtml, /No evaluated targets yet/);
   assert.doesNotMatch(emptyHtml, /COMING SOON/);
 
@@ -432,7 +433,7 @@ test("7. ProgressAndMatches removes fake bars and shows honest empty state or re
   assert.match(populatedHtml, /74%/);
 });
 
-test("8. StartAnalysisPanel renders explicit ROLE and VACANCY target-type selector", () => {
+test("8. StartAnalysisPanel separates ROLE target selector from Explore Job Market vacancy CTA", () => {
   const { StartAnalysisPanel } = mods.startPanel;
   const html = ReactDOMServer.renderToStaticMarkup(
     React.createElement(StartAnalysisPanel, {
@@ -441,7 +442,10 @@ test("8. StartAnalysisPanel renders explicit ROLE and VACANCY target-type select
     }),
   );
   assert.match(html, /Start Career Role Analysis/);
-  assert.match(html, /Looking for a specific vacancy\? Analyse from Jobs/);
+  assert.match(html, /Analysing a specific/);
+  assert.match(html, /Explore Job Market/);
+  assert.match(html, /href="\/jobs"/);
+  assert.doesNotMatch(html, /1\. Domain/);
   assert.doesNotMatch(html, /Job Ad \(0\)/);
   assert.match(html, /Preview &amp; Analyze Readiness/);
 });
@@ -655,13 +659,12 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
   assert.match(cleanFullHtml, /Skill Readiness/);
   assert.match(cleanFullHtml, /Vacancy/);
   assert.match(cleanFullHtml, /Education Assessment/);
-  assert.match(cleanFullHtml, /Your qualification: BACHELOR/);
+  assert.match(cleanFullHtml, /Meets requirement/);
+  assert.match(cleanFullHtml, /Your qualification in Computer Science meets the education requirement/);
   assert.match(cleanFullHtml, /Experience Assessment/);
-  assert.match(cleanFullHtml, /14 mo qualifying/);
-  assert.match(cleanFullHtml, /Junior Backend Engineer/);
-  assert.match(cleanFullHtml, /14 mo counted/);
-  assert.match(cleanFullHtml, /Retail Assistant/);
-  assert.match(cleanFullHtml, /Excluded \(unrelated role\)/);
+  assert.match(cleanFullHtml, /1 year and 2 months of relevant experience meeting the 1 year requested/);
+  assert.match(cleanFullHtml, /View Report/);
+  assert.match(cleanFullHtml, /Download PDF/);
 
   const emptyHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(CareerReadinessResultContent, {
@@ -692,8 +695,8 @@ test("11. CareerReadinessResultContent renders Skill Readiness, ROLE/VACANCY bad
     }),
   );
 
-  assert.match(emptyHtml, /No education requirements specified for this target/);
-  assert.match(emptyHtml, /No experience requirements specified for this target/);
+  assert.match(emptyHtml, /No education requirement was specified for this target/);
+  assert.match(emptyHtml, /No experience requirement was specified for this target/);
 });
 
 test("12. Experience-oriented questionnaire rubric maps every option cleanly and preserves verified evidence", () => {

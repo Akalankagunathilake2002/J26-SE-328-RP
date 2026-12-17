@@ -21,10 +21,10 @@ import {
   type DetailedAnalysisResult,
 } from "./types";
 import {
-  STUDENT_CARD,
   STUDENT_PRIMARY_BUTTON,
   STUDENT_SECONDARY_BUTTON,
   StudentBadge,
+  StudentSelect,
 } from "@/components/student/ui";
 import {
   extractHistoryReadinessPercentage,
@@ -164,7 +164,7 @@ export function RecentAnalysisHistory({
       await downloadCareerReadinessReport(analysisId, roleName, studentName);
     } catch (err) {
       setDownloadError(
-        err instanceof Error ? err.message : "Failed to generate report. Please try again.",
+        err instanceof Error ? err.message : "Failed to download PDF report. Please try again.",
       );
     } finally {
       setDownloadingId(null);
@@ -175,18 +175,18 @@ export function RecentAnalysisHistory({
 
   return (
     <>
-      <section className={`${STUDENT_CARD} overflow-hidden`}>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e4dfd5] bg-[#faf8f4] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <span className="grid size-9 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
-              <Clock className="size-4" aria-hidden="true" />
+      <section className="rounded-[24px] border border-[#e6e2da] bg-white shadow-[0_24px_52px_-32px_rgba(40,30,10,0.45)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-[23px] border-b border-[#e6e2da] bg-[#f8f6f2] px-5 py-4 sm:px-7">
+          <div className="flex items-center gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#17161d] text-[#d0ffa4]">
+              <Clock className="size-4.5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-display text-lg font-semibold text-[#141413]">
+              <h2 className="font-editorial text-[21px] font-semibold leading-[1.15] tracking-[-0.01em] text-[#141413]">
                 Saved Analysis History
               </h2>
-              <p className="text-xs text-[#5f5f5f]">
-                Reopen immutable snapshots or download two-page readiness reports
+              <p className="mt-0.5 text-xs text-[#5c5a55] sm:text-sm">
+                Reopen immutable snapshots or download readiness PDF reports
               </p>
             </div>
           </div>
@@ -194,7 +194,7 @@ export function RecentAnalysisHistory({
             type="button"
             onClick={handleRefresh}
             disabled={loading}
-            className={`${STUDENT_SECONDARY_BUTTON} px-3.5 py-2 text-xs`}
+            className={`${STUDENT_SECONDARY_BUTTON} px-4 py-2 text-xs`}
             title="Refresh history records"
           >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -203,10 +203,10 @@ export function RecentAnalysisHistory({
         </div>
 
         {/* Search & Filter Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e4dfd5] bg-white px-5 py-3.5">
-          <div className="relative min-w-[220px] flex-1 max-w-sm">
+        <div className="flex flex-col gap-3 border-b border-[#e6e2da] bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
+          <div className="relative min-w-0 flex-1 sm:max-w-md">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#5f5f5f]"
+              className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#5c5a55]"
               aria-hidden="true"
             />
             <input
@@ -215,36 +215,45 @@ export function RecentAnalysisHistory({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by role, vacancy, or level..."
               aria-label="Search analysis history"
-              className="w-full rounded-xl border border-[#d9d3c6] bg-[#faf8f4] py-2 pl-9 pr-3 text-sm text-[#141413] placeholder:text-[#8b867d] focus:border-[#5b3df5] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#5b3df5]/15"
+              className="min-h-[40px] w-full rounded-[14px] border border-[#ddd7cb] bg-[#faf8f4] py-2 pl-10 pr-3.5 text-sm font-medium text-[#141413] placeholder:text-[#8b867d] focus:border-[#5b3df5] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#5b3df5]/15"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Filter by analysis type"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as "ALL" | "ROLE" | "VACANCY")}
-              className="rounded-xl border border-[#d9d3c6] bg-white px-3 py-2 text-xs font-semibold text-[#141413] focus:border-[#5b3df5] focus:outline-none"
-            >
-              <option value="ALL">All types</option>
-              <option value="ROLE">Role analyses</option>
-              <option value="VACANCY">Vacancy analyses</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="w-[172px]">
+              <StudentSelect
+                id="history-type-filter"
+                ariaLabel="Filter by analysis type"
+                value={typeFilter}
+                compact
+                onChange={(val) => setTypeFilter(val as "ALL" | "ROLE" | "VACANCY")}
+                options={[
+                  { value: "ALL", label: "All types" },
+                  { value: "ROLE", label: "Role analyses" },
+                  { value: "VACANCY", label: "Vacancy analyses" },
+                ]}
+              />
+            </div>
 
-            <select
-              aria-label="Filter by analysis status"
-              value={statusFilter}
-              onChange={(e) => {
-                setPageIndex(0);
-                setStatusFilter(e.target.value as "ALL" | "COMPLETED" | "FAILED" | "PENDING");
-              }}
-              className="rounded-xl border border-[#d9d3c6] bg-white px-3 py-2 text-xs font-semibold text-[#141413] focus:border-[#5b3df5] focus:outline-none"
-            >
-              <option value="ALL">All statuses</option>
-              <option value="COMPLETED">Completed</option>
-              <option value="FAILED">Failed</option>
-              <option value="PENDING">Pending</option>
-            </select>
+            <div className="w-[164px]">
+              <StudentSelect
+                id="history-status-filter"
+                ariaLabel="Filter by analysis status"
+                value={statusFilter}
+                compact
+                menuAlign="right"
+                onChange={(val) => {
+                  setPageIndex(0);
+                  setStatusFilter(val as "ALL" | "COMPLETED" | "FAILED" | "PENDING");
+                }}
+                options={[
+                  { value: "ALL", label: "All statuses" },
+                  { value: "COMPLETED", label: "Completed" },
+                  { value: "FAILED", label: "Failed" },
+                  { value: "PENDING", label: "Pending" },
+                ]}
+              />
+            </div>
           </div>
         </div>
 
@@ -280,29 +289,29 @@ export function RecentAnalysisHistory({
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[740px] border-collapse text-left">
-            <thead>
-              <tr className="border-b border-[#e4dfd5] bg-[#faf8f4] text-[11px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
-                <th scope="col" className="w-[36%] min-w-[210px] px-5 py-3.5 text-left">
+        <div>
+          <table className="w-full border-collapse text-left">
+            <thead className="hidden md:table-header-group">
+              <tr className="border-b border-[#e6e2da] bg-[#faf8f4] text-[11px] font-bold uppercase tracking-[0.06em] text-[#5c5a55]">
+                <th scope="col" className="px-5 py-3.5 text-left sm:pl-7">
                   Target Role / Vacancy
                 </th>
-                <th scope="col" className="w-[26%] min-w-[170px] px-4 py-3.5 text-center">
+                <th scope="col" className="w-[23%] px-4 py-3.5 text-center">
                   Readiness / Status
                 </th>
-                <th scope="col" className="w-[16%] min-w-[120px] px-4 py-3.5 text-center">
+                <th scope="col" className="w-[16%] px-4 py-3.5 text-center">
                   Date
                 </th>
-                <th scope="col" className="w-[22%] min-w-[190px] px-5 py-3.5 text-center">
+                <th scope="col" className="w-[22%] px-5 py-3.5 text-right sm:pr-7">
                   Actions
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#efebe3] text-sm">
+            <tbody className="block divide-y divide-[#efebe3] text-sm md:table-row-group">
               {loading && filteredItems.length === 0 ? (
                 [1, 2, 3].map((idx) => (
-                  <tr key={`skeleton-${idx}`} className="animate-pulse">
-                    <td className="px-5 py-4">
+                  <tr key={`skeleton-${idx}`} className="block animate-pulse p-4 md:table-row md:p-0">
+                    <td className="block md:table-cell md:px-5 md:py-4">
                       <div className="flex items-center gap-3">
                         <div className="size-9 rounded-xl bg-[#ebe9e3]" />
                         <div className="space-y-1.5">
@@ -311,20 +320,20 @@ export function RecentAnalysisHistory({
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-4 text-center">
-                      <div className="mx-auto h-3 w-32 rounded-full bg-[#ebe9e3]" />
+                    <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
+                      <div className="h-3 w-32 rounded-full bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="px-4 py-4 text-center">
-                      <div className="mx-auto h-3 w-24 rounded bg-[#ebe9e3]" />
+                    <td className="block pt-2 md:table-cell md:px-4 md:py-4 md:text-center">
+                      <div className="h-3 w-24 rounded bg-[#ebe9e3] md:mx-auto" />
                     </td>
-                    <td className="px-5 py-4 text-center">
-                      <div className="mx-auto h-8 w-32 rounded-xl bg-[#ebe9e3]" />
+                    <td className="block pt-3 md:table-cell md:px-5 md:py-4 md:text-right">
+                      <div className="h-8 w-32 rounded-xl bg-[#ebe9e3] md:ml-auto" />
                     </td>
                   </tr>
                 ))
               ) : filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-5 py-12 text-center">
+                <tr className="block md:table-row">
+                  <td colSpan={4} className="block px-5 py-12 text-center md:table-cell">
                     <Briefcase className="mx-auto mb-2.5 size-8 text-[#8b867d]" aria-hidden="true" />
                     <p className="text-sm font-semibold text-[#141413]">No matching analyses found</p>
                     <p className="mx-auto mt-1 max-w-sm text-xs text-[#5f5f5f]">
@@ -345,15 +354,24 @@ export function RecentAnalysisHistory({
                   const isRowDownloading = downloadingId === analysisId;
 
                   return (
-                    <tr key={analysisId} className="transition-colors hover:bg-[#faf8f4]">
-                      <td className="px-5 py-4 text-left">
+                    <tr
+                      key={analysisId}
+                      className="block p-4 transition-colors hover:bg-[#faf8f4] md:table-row md:p-0"
+                    >
+                      <td className="block text-left md:table-cell md:py-4 md:pl-7 md:pr-4">
                         <div className="flex items-center gap-3">
-                          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#efe8ff] text-[#4a2fd0]">
+                          <span
+                            className={`grid size-9 shrink-0 place-items-center rounded-xl border ${
+                              item.profile_type === "VACANCY"
+                                ? "border-[#c4d6fc] bg-[#e3ecff]/60 text-[#1e3a8a]"
+                                : "border-[#e6e2da] bg-[#f8f6f2] text-[#17161d]"
+                            }`}
+                          >
                             <Briefcase className="size-4" aria-hidden="true" />
                           </span>
                           <div className="flex min-w-0 flex-col">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-sm font-semibold text-[#141413]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-[15px] font-semibold text-[#141413]">
                                 {roleName}
                               </span>
                               {item.profile_type && (
@@ -364,12 +382,14 @@ export function RecentAnalysisHistory({
                                 </StudentBadge>
                               )}
                             </div>
-                            <span className="mt-0.5 text-xs text-[#5f5f5f]">{careerLevel}</span>
+                            <span className="mt-0.5 text-xs font-medium text-[#5c5a55]">
+                              {careerLevel}
+                            </span>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-4 py-4 text-center">
+                      <td className="block pt-3 md:table-cell md:px-4 md:py-4 md:text-center">
                         {isFailed ? (
                           <div
                             className="inline-flex flex-col items-center"
@@ -386,9 +406,9 @@ export function RecentAnalysisHistory({
                             {item.status === "PROCESSING" ? "Processing" : "Pending"}
                           </StudentBadge>
                         ) : score === null ? (
-                          <span className="text-xs font-medium text-[#5f5f5f]">Unavailable</span>
+                          <span className="text-xs font-medium text-[#5c5a55]">Unavailable</span>
                         ) : (
-                          <div className="mx-auto flex max-w-[180px] items-center justify-center gap-2.5">
+                          <div className="flex max-w-[190px] items-center gap-2.5 md:mx-auto md:justify-center">
                             <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#ebe9e3]">
                               <div
                                 className="h-full rounded-full bg-[#5b3df5] transition-all duration-500"
@@ -397,19 +417,19 @@ export function RecentAnalysisHistory({
                                 }}
                               />
                             </div>
-                            <span className="w-10 text-right text-xs font-semibold tabular-nums text-[#4a2fd0] sm:text-sm">
+                            <span className="w-10 text-right text-sm font-bold tabular-nums text-[#141413]">
                               {Math.round(score)}%
                             </span>
                           </div>
                         )}
                       </td>
 
-                      <td className="whitespace-nowrap px-4 py-4 text-center text-xs text-[#5f5f5f]">
+                      <td className="block pt-2 text-xs font-medium text-[#5c5a55] md:table-cell md:whitespace-nowrap md:px-4 md:py-4 md:text-center">
                         {formatAnalysisDate(item.started_at || item.createdAt)}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-center">
-                        <div className="inline-flex items-center justify-center gap-2">
+                      <td className="block pt-3 md:table-cell md:whitespace-nowrap md:py-4 md:pl-4 md:pr-7 md:text-right">
+                        <div className="flex flex-wrap items-center gap-2 md:inline-flex md:justify-end">
                           <button
                             type="button"
                             disabled={isRowLoading || isRowDownloading}
@@ -428,13 +448,13 @@ export function RecentAnalysisHistory({
                           </button>
                           <button
                             type="button"
-                            disabled={!isCompleted || isRowDownloading}
+                            disabled={!isCompleted || isRowDownloading || isRowLoading}
                             onClick={() => handleDownloadReport(analysisId, roleName)}
                             className={`${STUDENT_SECONDARY_BUTTON} px-3 py-1.5 text-xs`}
                             title={
                               isCompleted
-                                ? "Download saved Career Readiness Report"
-                                : "Report download is only available for completed analyses"
+                                ? "Download Career Readiness PDF report"
+                                : "PDF report is only available for completed analyses"
                             }
                           >
                             {isRowDownloading ? (
@@ -445,7 +465,7 @@ export function RecentAnalysisHistory({
                             ) : (
                               <>
                                 <Download className="size-3" aria-hidden="true" />
-                                <span>Report</span>
+                                <span>Download PDF</span>
                               </>
                             )}
                           </button>
@@ -461,7 +481,7 @@ export function RecentAnalysisHistory({
 
         {/* Pagination footer for standalone history route */}
         {!isControlled && totalCount > PAGE_SIZE && (
-          <div className="flex items-center justify-between border-t border-[#e4dfd5] bg-[#faf8f4] px-5 py-3 text-xs text-[#5f5f5f]">
+          <div className="flex items-center justify-between rounded-b-[23px] border-t border-[#e6e2da] bg-[#f8f6f2] px-5 py-3.5 text-xs font-medium text-[#5c5a55] sm:px-7">
             <span>
               Page {pageIndex + 1} of {totalPages} ({totalCount} total)
             </span>

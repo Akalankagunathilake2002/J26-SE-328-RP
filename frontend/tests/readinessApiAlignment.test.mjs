@@ -23,7 +23,7 @@ function compileModules() {
   tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), "readiness-phase4a-test-"));
   fs.writeFileSync(path.join(tmpBuildDir, "package.json"), JSON.stringify({ type: "commonjs" }));
 
-  for (const relFile of ["lib/readinessApi.ts", "lib/reportGenerator.ts", "lib/readinessSyncProxy.ts"]) {
+  for (const relFile of ["lib/profileApi.ts", "lib/assessmentPresentation.ts", "lib/readinessApi.ts", "lib/reportGenerator.ts", "lib/readinessSyncProxy.ts"]) {
     const absInput = path.join(SRC_DIR, relFile);
     const sourceText = fs.readFileSync(absInput, "utf8");
     const result = ts.transpileModule(sourceText, {
@@ -679,7 +679,7 @@ test("11. deriveOverviewStats handles scored items and null/failed-only history 
   // FAILED + PROCESSING runs must NOT be counted as completed
   assert.equal(onlyFailedAndProcessing.analysesCompleted, 0);
   assert.equal(onlyFailedAndProcessing.rolesExplored, 2);
-  assert.equal(onlyFailedAndProcessing.readinessTrend, "No scored evaluations yet");
+  assert.equal(onlyFailedAndProcessing.readinessTrend, "No scored role evaluations yet");
 
   const scoredStats = deriveOverviewStats(
     [
@@ -710,7 +710,7 @@ test("11. deriveOverviewStats handles scored items and null/failed-only history 
   );
   assert.equal(scoredStats.overallReadiness, 75);
   assert.equal(scoredStats.matchPercentage, 83);
-  assert.equal(scoredStats.readinessTrend, "+15% vs previous");
+  assert.equal(scoredStats.readinessTrend, "+15% vs previous role run");
   assert.equal(scoredStats.topMatchingRole, "Software Engineer");
 });
 
@@ -755,7 +755,7 @@ test("12. fetchDetailedAnalysisResult does not call /report for FAILED analysis 
 });
 
 test("13. reportGenerator handles v1.2 readiness_percentage, null proficiency, and rejects incomplete analyses", async () => {
-  const { downloadCareerReadinessReport, generateCareerReadinessReportHtml } =
+  const { buildCareerReadinessReportHtml, generateCareerReadinessReportHtml } =
     mods.reportGeneratorModule;
 
   const html = generateCareerReadinessReportHtml({
@@ -809,25 +809,11 @@ test("13. reportGenerator handles v1.2 readiness_percentage, null proficiency, a
   };
 
   await assert.rejects(
-    () => downloadCareerReadinessReport("ana-proc"),
+    () => buildCareerReadinessReportHtml("ana-proc"),
     /PROCESSING/i,
   );
 
   // Verify completed detail fallback renders readiness_percentage and skips UNASSESSED skills
-  let capturedBlob = null;
-  let openedUrl = "";
-  const prevWindow = globalThis.window;
-  const prevCreateObjectURL = globalThis.URL.createObjectURL;
-  globalThis.URL.createObjectURL = (blob) => {
-    capturedBlob = blob;
-    return "blob:mock-readiness-report";
-  };
-  globalThis.window = {
-    open(url) {
-      openedUrl = url;
-      return { focus() {} };
-    },
-  };
   globalThis.fetch = async (url) => {
     if (String(url).endsWith("/report")) {
       return Response.json({ detail: "Report unavailable" }, { status: 500 });
@@ -916,14 +902,7 @@ test("13. reportGenerator handles v1.2 readiness_percentage, null proficiency, a
       ],
     });
   };
-  try {
-    await downloadCareerReadinessReport("ana-comp-1234");
-  } finally {
-    globalThis.window = prevWindow;
-    globalThis.URL.createObjectURL = prevCreateObjectURL;
-  }
-  assert.equal(openedUrl, "blob:mock-readiness-report");
-  const openedHtml = await capturedBlob.text();
+  const openedHtml = await buildCareerReadinessReportHtml("ana-comp-1234");
   assert.equal(openedHtml.includes(">84%<"), true);
   assert.equal(openedHtml.includes("Linux"), true);
   assert.equal(openedHtml.includes("Unmapped Legacy"), false);
@@ -1254,18 +1233,7 @@ test("19. Fix 1 & Fix 2: zero-confidence MATCHED stays matched (never missing) a
 });
 
 test("20. Fix 4: reportGenerator renders Education, Experience, UNASSESSED count, and zero-confidence MATCHED correctly", async () => {
-  const { downloadCareerReadinessReport } = mods.reportGeneratorModule;
-  let capturedBlob = null;
-  const prevWindow = globalThis.window;
-  const prevCreateObjectURL = globalThis.URL.createObjectURL;
-
-  globalThis.window = {
-    open: () => ({}),
-  };
-  globalThis.URL.createObjectURL = (blob) => {
-    capturedBlob = blob;
-    return "blob:phase5e-report";
-  };
+  const { buildCareerReadinessReportHtml } = mods.reportGeneratorModule;
 
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -1390,60 +1358,71 @@ test("20. Fix 4: reportGenerator renders Education, Experience, UNASSESSED count
     });
   };
 
-  try {
-    await downloadCareerReadinessReport("ana-5e-rpt");
-  } finally {
-    globalThis.window = prevWindow;
-    globalThis.URL.createObjectURL = prevCreateObjectURL;
-  }
-
-  const html = await capturedBlob.text();
+  const html = await buildCareerReadinessReportHtml("ana-5e-rpt");
   // Zero undefined/NaN leaks
   assert.equal(/\bundefined\b|\bNaN\b/.test(html), false);
   // Missing count stays 1 (deficientCount not added)
   assert.equal(html.includes(">1 Missing<"), true);
   // Zero-confidence MATCHED skill Apache Spark appears in Matched/Partial, NOT Missing
   assert.equal(html.includes("Apache Spark"), true);
-  // UNASSESSED count & notice rendered separately from Missing without listing unassessed names in skill lists
-  assert.equal(html.includes("2 assessable · 1 unassessed"), true);
-  assert.equal(html.includes("Unassessed Requirements (1):"), true);
+  // Readiness counts & not-scored notice rendered accurately without listing unassessed names in skill lists
+  assert.equal(html.includes("Requirements reviewed"), true);
+  assert.equal(html.includes("Included in readiness assessment: 2 · Not scored: 1"), true);
+  assert.equal(html.includes("Not scored (1):"), true);
   assert.equal(html.includes("Legacy Proprietary ETL"), false);
-  // Education Assessment rendered cleanly with Student Data Unavailable + Mandatory Unspecified
+  // Education Assessment rendered with recognised qualification name, without raw SLQF_6 or Mandatory: Unspecified
   assert.equal(html.includes("Education Assessment (Informational)"), true);
-  assert.equal(html.includes("SLQF_6"), true);
-  assert.equal(html.includes("Mandatory: Unspecified"), true);
-  assert.equal(html.includes("Student Data Unavailable"), true);
-  // Experience Assessment rendered cleanly with General Experience Accepted + qualifying months + evidence
+  assert.equal(html.includes("Bachelor&#039;s degree (Honours)"), true);
+  assert.equal(html.includes("SLQF_6"), false);
+  assert.equal(html.includes("Mandatory: Unspecified"), false);
+  assert.equal(html.includes("Insufficient information"), true);
+  // Experience Assessment rendered with human-readable durations and evidence
   assert.equal(html.includes("Experience Assessment (Informational)"), true);
-  assert.equal(html.includes("Min 12 mo required"), true);
-  assert.equal(html.includes("9 mo qualifying"), true);
-  assert.equal(html.includes("General Experience Accepted"), true);
+  assert.equal(html.includes("At least 1 year required"), true);
+  assert.equal(html.includes("9 months counted"), true);
+  assert.equal(html.includes("General experience accepted"), true);
   assert.equal(html.includes("Data Analyst Intern"), true);
-  assert.equal(html.includes("9 mo counted"), true);
 });
 
-test("21. downloadCareerReadinessReport routes through authenticated student proxy and rejects missing data", async () => {
-  const { downloadCareerReadinessReport } = mods.reportGeneratorModule;
+test("21. downloadCareerReadinessReport and viewCareerReadinessReport stream genuine PDFs through authenticated student proxy", async () => {
+  const {
+    buildCareerReadinessReportHtml,
+    downloadCareerReadinessReport,
+    viewCareerReadinessReport,
+  } = mods.reportGeneratorModule;
   const requestedUrls = [];
   let capturedBlob = null;
+  const openedTabs = [];
   const prevWindow = globalThis.window;
   const prevCreateObjectURL = globalThis.URL.createObjectURL;
 
   globalThis.URL.createObjectURL = (blob) => {
     capturedBlob = blob;
-    return "blob:proxy-report";
+    return "blob:proxy-report-pdf";
   };
   globalThis.window = {
     open() {
-      return { focus() {} };
+      const tab = { location: { href: "" }, closed: false, focus() {}, close() { tab.closed = true; } };
+      openedTabs.push(tab);
+      return tab;
     },
   };
   globalThis.fetch = async (url) => {
     const u = String(url);
     requestedUrls.push(u);
-    // Reject any direct unauthenticated backend URL
     if (!u.startsWith("/api/readiness/student/analyses/")) {
       return Response.json({ detail: "Not authenticated" }, { status: 401 });
+    }
+    if (u.includes("/report/pdf")) {
+      const pdfBytes = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+      const disp = u.includes("disposition=attachment") ? "attachment" : "inline";
+      return new Response(pdfBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `${disp}; filename="Skillaro_Career_Readiness_Report_QA_ana.pdf"`,
+        },
+      });
     }
     if (u.endsWith("/report")) {
       return Response.json({
@@ -1487,25 +1466,43 @@ test("21. downloadCareerReadinessReport routes through authenticated student pro
   };
 
   try {
-    await downloadCareerReadinessReport("ana-proxy-1");
+    await viewCareerReadinessReport("ana-proxy-1", "QA Engineer");
+    await downloadCareerReadinessReport("ana-proxy-1", "QA Engineer");
+    const html = await buildCareerReadinessReportHtml("ana-proxy-1");
+    assert.equal(html.includes(">73%<"), true);
   } finally {
     globalThis.window = prevWindow;
     globalThis.URL.createObjectURL = prevCreateObjectURL;
   }
 
-  assert.deepEqual(requestedUrls.sort(), [
-    "/api/readiness/student/analyses/ana-proxy-1",
-    "/api/readiness/student/analyses/ana-proxy-1/report",
-  ]);
+  assert.equal(
+    requestedUrls.every((u) => u.startsWith("/api/readiness/student/analyses/ana-proxy-1")),
+    true,
+  );
+  assert.equal(
+    requestedUrls.some((u) => u.includes("/report/pdf?disposition=inline")),
+    true,
+  );
+  assert.equal(
+    requestedUrls.some((u) => u.includes("/report/pdf?disposition=attachment")),
+    true,
+  );
+  // Saved-only check on optional RAG prevents automatic Gemini calls
+  assert.equal(
+    requestedUrls.filter((u) => u.includes("/rag-explanation")).every((u) => u.includes("saved_only=true")),
+    true,
+  );
   assert.ok(capturedBlob !== null);
-  const html = await capturedBlob.text();
-  assert.equal(html.includes(">73%<"), true);
+  assert.equal(capturedBlob.type, "application/pdf");
+  const pdfText = await capturedBlob.text();
+  assert.equal(pdfText.startsWith("%PDF-1.4"), true);
+  assert.equal(openedTabs[0]?.location?.href, "blob:proxy-report-pdf");
 
-  // When both proxy calls fail, throw clear diagnostic error
+  // When proxy PDF call returns 404, throw clear diagnostic error
   globalThis.fetch = async () => Response.json({ detail: "Not found" }, { status: 404 });
   await assert.rejects(
     () => downloadCareerReadinessReport("ana-missing"),
-    /Unable to retrieve report details from the readiness engine\./,
+    /Not found/,
   );
 });
 
@@ -1588,7 +1585,7 @@ test("23. deriveOverviewStats separates COMPLETED, FAILED, and PENDING statuses 
   // When all items fit in page, completedTotal defaults to COMPLETED item count (not totalCount)
   const localStats = deriveOverviewStats(items, 3);
   assert.equal(localStats.analysesCompleted, 1);
-  assert.equal(localStats.analysesTrend, "3 total (1 failed, 1 pending)");
+  assert.equal(localStats.analysesTrend, "3 role runs (1 failed, 1 pending)");
 });
 
 test("24. StartAnalysisPanel delegates result modal to onAnalysisSuccess when provided", () => {

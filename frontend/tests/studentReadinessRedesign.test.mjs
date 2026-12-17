@@ -40,6 +40,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/HeroSection.tsx",
@@ -202,6 +203,11 @@ test("RecentAnalysisHistory renders search, type/status filters, and ROLE/VACANC
   assert.match(html, /Cloud Intern/);
   assert.match(html, /84%/);
   assert.match(html, /Failed/);
+  assert.match(html, />View</);
+  assert.match(html, />Download PDF</);
+  assert.doesNotMatch(html, /View Report/);
+  assert.doesNotMatch(html, /min-w-\[740px\]/);
+  assert.match(html, /md:table-row/);
 });
 
 test("CareerReadinessResultContent renders humanized education/experience, non-scored extended skills, and progressive RAG explanation controls", () => {
@@ -289,12 +295,16 @@ test("CareerReadinessResultContent renders humanized education/experience, non-s
 
   assert.match(html, /Needs depth/);
   assert.match(html, /In progress/);
+  assert.match(html, /Bachelor&#x27;s degree \(Honours\) in Computer Science is still in progress/);
   assert.match(html, /Experience gap identified/);
+  assert.match(html, /Core requirements/);
   assert.doesNotMatch(html, /SLQF_6/);
   assert.doesNotMatch(html, /PARTIAL_OR_IN_PROGRESS/);
-  assert.match(html, /Additional Industry Skills — Not Included in Readiness Score \(1\)/);
-  assert.match(html, /GraphQL/);
+  assert.match(html, /1 additional lower-demand industry skill\(s\) were not included in your primary score/);
+  assert.doesNotMatch(html, /GraphQL/);
   assert.match(html, /Explain/);
   assert.match(html, /Evidence-Grounded Explanation/);
-  assert.match(html, /Download Report/);
+  assert.match(html, /Generate Detailed AI Explanation/);
+  assert.match(html, /View Report/);
+  assert.match(html, /Download PDF/);
 });

@@ -1253,7 +1253,12 @@ class AnalysisService:
             return analysis, None
 
         for rep in analysis.reports:
-            if rep.report_type == "EXPLANATION" and rep.status == "GENERATED":
+            # Skip persisted RAG insight rows so PDF/report retrieval loads the deterministic report
+            if (
+                rep.report_type == "EXPLANATION"
+                and rep.status == "GENERATED"
+                and not str(getattr(rep, "report_version", "") or "").startswith("rag:")
+            ):
                 return analysis, AnalysisReportResponse.model_validate(
                     rep.report_payload
                 )

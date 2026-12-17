@@ -52,6 +52,7 @@ function compileModules() {
     "lib/readinessApi.ts",
     "lib/reportGenerator.ts",
     "lib/profileApi.ts",
+    "lib/assessmentPresentation.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",

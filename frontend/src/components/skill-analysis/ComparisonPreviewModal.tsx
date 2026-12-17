@@ -24,6 +24,11 @@ import {
   STUDENT_SECONDARY_BUTTON,
   StudentBadge,
 } from "@/components/student/ui";
+import {
+  formatCompletionStatusLabel,
+  resolveQualificationName,
+  UNSPECIFIED_QUALIFICATION_LABEL,
+} from "@/lib/assessmentPresentation";
 import type { LatestProficiencyResponse, SkillProfile } from "@/lib/profileApi";
 import {
   formatCareerLevel,
@@ -285,15 +290,18 @@ export function ComparisonPreviewModal({
                 {savedProfile?.education && savedProfile.education.length > 0 && (
                   <ul className="space-y-0.5 pl-2 text-[11px] text-[#5f5f5f]">
                     {savedProfile.education.slice(0, 3).map((ed, i) => {
+                      const qualName = resolveQualificationName(ed.qualification_level);
                       const statusLabel =
-                        ed.completion_status === "IN_PROGRESS"
-                          ? "In progress"
-                          : ed.completion_status === "COMPLETED"
-                            ? "Completed"
-                            : ed.completion_status || "Status unspecified";
+                        formatCompletionStatusLabel(ed.completion_status) || "Status unspecified";
+                      const titlePart =
+                        qualName !== UNSPECIFIED_QUALIFICATION_LABEL
+                          ? ed.field_of_study
+                            ? `${qualName} (${ed.field_of_study})`
+                            : qualName
+                          : ed.field_of_study || "Academic qualification";
                       return (
                         <li key={i}>
-                          • {ed.field_of_study || "Academic qualification"} — {statusLabel}
+                          • {titlePart} — {statusLabel}
                         </li>
                       );
                     })}
