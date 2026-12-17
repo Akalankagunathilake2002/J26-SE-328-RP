@@ -643,7 +643,7 @@ async def get_analysis_report(
     return report_response
 
 
-def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
+def _extract_saved_rag_sections_from_rows(raw_reports: list[Any]) -> list[dict[str, Any]]:
     """Collect already-persisted AI explanation reports without invoking Gemini."""
     label_by_prefix = [
         ("rag:ovr", "Overall Assessment"),
@@ -652,14 +652,18 @@ def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
         ("rag:exp", "Experience Context"),
     ]
     reports = [
-        r for r in (getattr(analysis, "reports", None) or [])
+        r
+        for r in (raw_reports or [])
         if getattr(r, "report_type", None) == "EXPLANATION"
         and getattr(r, "status", None) == "GENERATED"
         and isinstance(getattr(r, "report_payload", None), dict)
         and str(getattr(r, "report_version", "")).startswith("rag:")
+        and not bool(getattr(r, "report_payload", {}).get("is_fallback"))
     ]
     reports.sort(
-        key=lambda r: getattr(r, "created_at", None).timestamp() if getattr(r, "created_at", None) else 0.0,
+        key=lambda r: (
+            getattr(r, "created_at", None).timestamp() if getattr(r, "created_at", None) else 0.0
+        ),
         reverse=True,
     )
     sections: list[dict[str, Any]] = []
@@ -671,6 +675,26 @@ def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
         if match and isinstance(match.report_payload, dict):
             sections.append({"label": label, **match.report_payload})
     return sections
+
+
+def _extract_saved_rag_sections(analysis: Analysis) -> list[dict[str, Any]]:
+    return _extract_saved_rag_sections_from_rows(list(getattr(analysis, "reports", None) or []))
+
+
+async def _load_saved_rag_sections(session: AsyncSession, analysis_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Query saved AI explanations directly to avoid stale ORM collection caching across requests."""
+    stmt = (
+        select(AnalysisReport)
+        .where(
+            AnalysisReport.analysis_id == analysis_id,
+            AnalysisReport.report_type == "EXPLANATION",
+            AnalysisReport.status == "GENERATED",
+            AnalysisReport.report_version.like("rag:%"),
+        )
+        .order_by(AnalysisReport.created_at.desc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return _extract_saved_rag_sections_from_rows(list(rows))
 
 
 @router.get(
@@ -716,7 +740,7 @@ async def get_analysis_report_pdf(
             detail="Failed to retrieve explanation report for completed analysis",
         )
 
-    saved_rag = _extract_saved_rag_sections(loaded_analysis or analysis)
+    saved_rag = await _load_saved_rag_sections(session, analysis_id)
     resolved_student = (student_name or "").strip() or (current_user.full_name or "").strip() or None
     pdf_bytes = generate_career_readiness_pdf(
         detail_out,
