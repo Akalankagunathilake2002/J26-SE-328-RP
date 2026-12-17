@@ -227,7 +227,7 @@ def test_validator_rejects_hallucinated_ids_and_score_mutations(monkeypatch):
             )
 
         # Score mutation rejected
-        with pytest.raises(RagValidationError, match="forbidden authoritative fields"):
+        with pytest.raises(RagValidationError, match="unexpected or forbidden fields"):
             validate_grounded_llm_output(
                 {
                     "summary": "Score changed.",
@@ -238,6 +238,27 @@ def test_validator_rejects_hallucinated_ids_and_score_mutations(monkeypatch):
                             "source_id": valid_source,
                             "source_type": "analysis_skill_result",
                             "provenance": "SELF_REPORTED",
+                            "fact": "Matched Python.",
+                        }
+                    ],
+                    "facts_vs_recommendations_separated": True,
+                },
+                ctx,
+                model_version="gemini-3.5-flash-lite",
+                prompt_version="rag-explain-v1.0",
+            )
+
+        # Self-reported reclassified as VERIFIED rejected
+        with pytest.raises(RagValidationError, match="reclassify self-reported"):
+            validate_grounded_llm_output(
+                {
+                    "summary": "Verified Python.",
+                    "explanation": "Claiming self-reported skill is verified.",
+                    "supporting_evidence": [
+                        {
+                            "source_id": valid_source,
+                            "source_type": "analysis_skill_result",
+                            "provenance": "VERIFIED",
                             "fact": "Matched Python.",
                         }
                     ],
@@ -315,6 +336,7 @@ def test_rag_service_persistence_reuse_regeneration_and_fallbacks(monkeypatch):
             )
         ).scalars().all()
         assert {row.report_version for row in rag_rows} == {"rag:ovr:v1", "rag:ovr:v2"}
+        assert all(row.generation_method == "SERIALIZED_PAYLOAD" for row in rag_rows)
 
         # Timeout & provider failure fall back cleanly without breaking deterministic /report
         async def _timeout_llm(sys_p, usr_p, timeout):

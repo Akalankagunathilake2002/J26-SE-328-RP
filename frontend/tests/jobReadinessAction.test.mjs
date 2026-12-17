@@ -297,3 +297,104 @@ test("7-12. JobReadinessAction workflow preserves VACANCY profile_id, reuses C02
     /Vacancy is archived or ineligible/,
   );
 });
+
+test("13. JobReadinessAction calls an identical sequence of React hooks across null -> eligible -> job-change renders", () => {
+  const { JobReadinessAction } = mods.jobAction;
+  const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  assert.ok(internals, "React 19 shared internals expected for hook-order verification");
+
+  const renderTraces = [];
+  const stateSlots = new Map();
+  let currentTrace = [];
+  let hookCursor = 0;
+
+  const prevDispatcher = internals.H;
+  const trackingDispatcher = {
+    useState(initial) {
+      const idx = hookCursor++;
+      currentTrace.push(`useState#${idx}`);
+      if (!stateSlots.has(idx)) {
+        stateSlots.set(idx, typeof initial === "function" ? initial() : initial);
+      }
+      const setState = (next) => {
+        const prev = stateSlots.get(idx);
+        stateSlots.set(idx, typeof next === "function" ? next(prev) : next);
+      };
+      return [stateSlots.get(idx), setState];
+    },
+    useEffect(_fn, _deps) {
+      const idx = hookCursor++;
+      currentTrace.push(`useEffect#${idx}`);
+    },
+    useMemo(fn) {
+      const idx = hookCursor++;
+      currentTrace.push(`useMemo#${idx}`);
+      return fn();
+    },
+    useCallback(fn) {
+      const idx = hookCursor++;
+      currentTrace.push(`useCallback#${idx}`);
+      return fn;
+    },
+    useRef(initial) {
+      const idx = hookCursor++;
+      currentTrace.push(`useRef#${idx}`);
+      return { current: initial };
+    },
+  };
+
+  function runRender(props) {
+    currentTrace = [];
+    hookCursor = 0;
+    internals.H = trackingDispatcher;
+    try {
+      return JobReadinessAction(props);
+    } finally {
+      internals.H = prevDispatcher;
+      renderTraces.push(currentTrace);
+    }
+  }
+
+  // Render 1: initial render before vacancy resolves (returns null)
+  const out1 = runRender({
+    jobVacancyId: "vac-1",
+    jobTitle: "Backend Engineer",
+    initialEligibleVacancy: null,
+  });
+  assert.equal(out1, null);
+
+  // Render 2: vacancy becomes available
+  const out2 = runRender({
+    jobVacancyId: "vac-1",
+    jobTitle: "Backend Engineer",
+    initialEligibleVacancy: {
+      industry_profile_id: "ind-vac-1",
+      profile_type: "VACANCY",
+      vacancy_id: "vac-1",
+      profile_status: "PUBLISHED",
+      is_eligible_for_readiness: true,
+      role_name: "Backend Engineer",
+    },
+  });
+  assert.ok(out2 !== null);
+
+  // Render 3: job changes between renders
+  const out3 = runRender({
+    jobVacancyId: "vac-2",
+    jobTitle: "Frontend Engineer",
+    initialEligibleVacancy: {
+      industry_profile_id: "ind-vac-2",
+      profile_type: "VACANCY",
+      vacancy_id: "vac-2",
+      profile_status: "PUBLISHED",
+      is_eligible_for_readiness: true,
+      role_name: "Frontend Engineer",
+    },
+  });
+  assert.ok(out3 !== null);
+
+  // Every render MUST execute the exact same hook count & sequence
+  assert.equal(renderTraces[0].length, renderTraces[1].length);
+  assert.deepEqual(renderTraces[0], renderTraces[1]);
+  assert.deepEqual(renderTraces[1], renderTraces[2]);
+});

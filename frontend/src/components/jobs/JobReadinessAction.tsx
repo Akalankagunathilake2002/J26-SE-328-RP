@@ -63,6 +63,7 @@ export function JobReadinessAction({
   studentName,
   initialEligibleVacancy,
 }: JobReadinessActionProps) {
+  const [prevJobVacancyId, setPrevJobVacancyId] = useState(jobVacancyId);
   const [fetchedVacancy, setFetchedVacancy] = useState<IndustryProfileItem | null>(null);
   const eligibleVacancy =
     initialEligibleVacancy !== undefined ? initialEligibleVacancy : fetchedVacancy;
@@ -77,6 +78,27 @@ export function JobReadinessAction({
   const [analysisResult, setAnalysisResult] = useState<DetailedAnalysisResult | null>(null);
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewSummary, setPreviewSummary] = useState<ComparisonPreviewSummary | null>(null);
+  const [previewSavedProfile, setPreviewSavedProfile] = useState<SkillProfile | null>(null);
+  const [pendingProfileIdOverride, setPendingProfileIdOverride] = useState<string | undefined>(
+    undefined,
+  );
+  const [pendingQuestionnaireSnapshot, setPendingQuestionnaireSnapshot] = useState<
+    QuestionnaireResponseSnapshotItem[] | undefined
+  >(undefined);
+  const [pendingAnalysisId, setPendingAnalysisId] = useState<string | null>(null);
+
+  // Reset vacancy-specific state cleanly when switching between jobs
+  if (jobVacancyId !== prevJobVacancyId) {
+    setPrevJobVacancyId(jobVacancyId);
+    setFetchedVacancy(null);
+    setIsPreviewOpen(false);
+    setPreviewSummary(null);
+    setPendingAnalysisId(null);
+    setErrorMessage(null);
+  }
 
   useEffect(() => {
     if (initialEligibleVacancy !== undefined) {
@@ -105,17 +127,6 @@ export function JobReadinessAction({
   if (!eligibleVacancy) {
     return null;
   }
-
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  const [previewSummary, setPreviewSummary] = useState<ComparisonPreviewSummary | null>(null);
-  const [previewSavedProfile, setPreviewSavedProfile] = useState<SkillProfile | null>(null);
-  const [pendingProfileIdOverride, setPendingProfileIdOverride] = useState<string | undefined>(
-    undefined,
-  );
-  const [pendingQuestionnaireSnapshot, setPendingQuestionnaireSnapshot] = useState<
-    QuestionnaireResponseSnapshotItem[] | undefined
-  >(undefined);
-  const [pendingAnalysisId, setPendingAnalysisId] = useState<string | null>(null);
 
   const busy = isCheckingProficiency || isLoadingModalOpen || questionnaireSubmitting;
 

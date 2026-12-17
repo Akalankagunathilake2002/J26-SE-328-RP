@@ -276,7 +276,7 @@ class RagExplanationService:
                 id=uuid.uuid4(),
                 analysis_id=analysis.analysis_id,
                 report_type="EXPLANATION",
-                generation_method="TEMPLATE",
+                generation_method="SERIALIZED_PAYLOAD",
                 status="GENERATED",
                 report_version=next_version,
                 report_payload=response.model_dump(mode="json"),

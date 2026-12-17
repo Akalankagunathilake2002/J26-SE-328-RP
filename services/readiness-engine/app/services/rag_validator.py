@@ -40,15 +40,15 @@ class RagStructuredResponse(BaseModel):
     fallback_reason: str | None = None
 
 
-_FORBIDDEN_MUTATION_KEYS = frozenset(
+_ALLOWED_LLM_KEYS = frozenset(
     {
-        "readiness_percentage",
-        "readinessscore",
-        "result_status",
-        "priority_rank",
-        "demand_weight",
-        "new_requirements",
-        "modified_score",
+        "summary",
+        "explanation",
+        "supporting_evidence",
+        "evidence_limitations",
+        "practical_next_steps",
+        "source_references",
+        "facts_vs_recommendations_separated",
     }
 )
 
@@ -60,15 +60,14 @@ def validate_grounded_llm_output(
     model_version: str,
     prompt_version: str,
 ) -> RagStructuredResponse:
-    """Validate LLM JSON strictly against retrieved snapshot IDs and immutability rules."""
+    """Validate LLM JSON strictly against an allowlist, retrieved IDs, and immutability rules."""
     if not isinstance(raw_payload, dict):
         raise RagValidationError("LLM output must be a JSON object.")
 
-    lowered_keys = {str(k).strip().lower() for k in raw_payload.keys()}
-    forbidden_hits = lowered_keys & _FORBIDDEN_MUTATION_KEYS
-    if forbidden_hits:
+    unexpected_keys = {str(k) for k in raw_payload.keys()} - _ALLOWED_LLM_KEYS
+    if unexpected_keys:
         raise RagValidationError(
-            f"LLM output attempted to include forbidden authoritative fields: {sorted(forbidden_hits)}"
+            f"LLM output contains unexpected or forbidden fields: {sorted(unexpected_keys)}"
         )
 
     try:
@@ -88,10 +87,21 @@ def validate_grounded_llm_output(
     if not parsed.facts_vs_recommendations_separated:
         raise RagValidationError("LLM output must separate observed facts from recommendations.")
 
+    provenance_by_source = {
+        str(item["source_id"]): str(item.get("provenance") or "").upper()
+        for item in context.evidence_items
+        if item.get("source_id")
+    }
+
     for ev in parsed.supporting_evidence:
         if ev.source_id not in context.allowed_source_ids:
             raise RagValidationError(
                 f"Hallucinated source_id '{ev.source_id}' not present in retrieved analysis snapshot."
+            )
+        expected_prov = provenance_by_source.get(ev.source_id, "")
+        if expected_prov == "SELF_REPORTED" and "VERIFIED" in ev.provenance.upper():
+            raise RagValidationError(
+                f"LLM output attempted to reclassify self-reported source '{ev.source_id}' as verified."
             )
 
     for ref in parsed.source_references:
