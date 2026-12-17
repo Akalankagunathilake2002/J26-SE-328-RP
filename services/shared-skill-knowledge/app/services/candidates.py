@@ -533,28 +533,70 @@ class CandidateService:
 
     async def _validate_external_ids(
         self,
+        *,
+        entity_type: str,
         ext_repo: SkillExternalIdRepository | RoleExternalIdRepository,
         external_ids: list[CandidateReviewExternalIdItem],
-    ) -> None:
+        target_entity_id: str | None = None,
+    ) -> list[CandidateReviewExternalIdItem]:
+        entity_repo, _, _, label = self._resolve_type_repos(entity_type)
         seen_pairs: set[tuple[uuid.UUID, str]] = set()
+        to_stage: list[CandidateReviewExternalIdItem] = []
         for item in external_ids:
-            pair = (item.source_id, item.external_identifier)
+            clean_identifier = item.external_identifier.strip()
+            pair = (item.source_id, clean_identifier)
             if pair in seen_pairs:
-                raise HTTPException(
+                raise StructuredHTTPException(
                     status_code=422,
-                    detail=f"Duplicate external_identifier '{item.external_identifier}' for the same source_id",
+                    detail=f"Duplicate external_identifier '{clean_identifier}' for the same source_id",
+                    extra={
+                        "error_code": "DUPLICATE_CANDIDATE_VALUE",
+                        "conflicting_field": "external_ids",
+                        "conflicting_value": clean_identifier,
+                        "source_id": str(item.source_id),
+                    },
                 )
             seen_pairs.add(pair)
-            if not await self.source_repo.get_by_id(item.source_id):
+            source_obj = await self.source_repo.get_by_id(item.source_id)
+            if not source_obj:
                 raise HTTPException(status_code=404, detail=f"Knowledge source '{item.source_id}' not found")
-            if await ext_repo.find_by_source_and_identifier(item.source_id, item.external_identifier):
-                raise HTTPException(
+            existing = await ext_repo.find_by_source_and_identifier(item.source_id, clean_identifier)
+            if existing:
+                owner_id = getattr(existing, "skill_id", None) or getattr(existing, "role_id", None)
+                if target_entity_id is not None and owner_id == target_entity_id:
+                    # Mapping already exists on the target entity; avoid duplicate insert failure on retries.
+                    continue
+                owner = await entity_repo.get_by_id(owner_id) if owner_id else None
+                owner_name = owner.preferred_name if owner else None
+                owner_status = owner.status if owner else None
+                owner_desc = (
+                    f"{label.lower()} '{owner_name}' ({owner_id})"
+                    if owner_name and owner_id
+                    else f"{label.lower()} '{owner_id}'"
+                    if owner_id
+                    else f"another {label.lower()}"
+                )
+                status_note = f" [{owner_status}]" if owner_status and owner_status != "ACTIVE" else ""
+                raise StructuredHTTPException(
                     status_code=409,
                     detail=(
-                        f"External identifier '{item.external_identifier}' already exists for knowledge source "
-                        f"'{item.source_id}'"
+                        f"External identifier '{clean_identifier}' for source '{source_obj.source_code}' "
+                        f"is already assigned to {owner_desc}{status_note}."
                     ),
+                    extra={
+                        "error_code": "EXTERNAL_ID_ALREADY_ASSIGNED",
+                        "conflicting_field": "external_ids",
+                        "conflicting_value": clean_identifier,
+                        "source_id": str(item.source_id),
+                        "source_code": source_obj.source_code,
+                        "entity_type": entity_type,
+                        "canonical_id": owner_id,
+                        "canonical_preferred_name": owner_name,
+                        "entity_status": owner_status,
+                    },
                 )
+            to_stage.append(item)
+        return to_stage
 
     async def _validate_alias_for_target(
         self,
@@ -574,16 +616,32 @@ class CandidateService:
 
         if target_entity_id is not None:
             if await alias_repo.find_by_entity_and_normalized(target_entity_id, norm_alias):
-                raise HTTPException(
+                raise StructuredHTTPException(
                     status_code=409,
                     detail=f"Alias '{alias_text}' already exists for {label.lower()} '{target_entity_id}'",
+                    extra={
+                        "error_code": "ALIAS_ALREADY_ASSIGNED",
+                        "conflicting_field": "aliases",
+                        "conflicting_value": alias_text,
+                        "entity_type": entity_type,
+                        "canonical_id": target_entity_id,
+                        "canonical_preferred_name": target_preferred_name,
+                    },
                 )
 
         if verification_status == "VERIFIED":
             if norm_alias == normalize_name(target_preferred_name):
-                raise HTTPException(
+                raise StructuredHTTPException(
                     status_code=409,
                     detail=f"Alias '{alias_text}' matches canonical {label.lower()} preferred name '{target_preferred_name}'",
+                    extra={
+                        "error_code": "CANONICAL_ENTITY_EXISTS",
+                        "conflicting_field": "aliases",
+                        "conflicting_value": alias_text,
+                        "entity_type": entity_type,
+                        "canonical_id": target_entity_id,
+                        "canonical_preferred_name": target_preferred_name,
+                    },
                 )
             dup_canon = await entity_repo.find_by_normalized_name(
                 norm_alias, exclude_skill_id=target_entity_id, active_only=True
@@ -592,16 +650,100 @@ class CandidateService:
             )
             if dup_canon:
                 canon_id = getattr(dup_canon, "skill_id", None) or getattr(dup_canon, "role_id", None)
-                raise HTTPException(
+                raise StructuredHTTPException(
                     status_code=409,
                     detail=(
                         f"Verified {label.lower()} alias '{alias_text}' collides with canonical "
                         f"{label.lower()} '{dup_canon.preferred_name}' ({canon_id})"
                     ),
+                    extra={
+                        "error_code": "CANONICAL_ENTITY_EXISTS",
+                        "conflicting_field": "aliases",
+                        "conflicting_value": alias_text,
+                        "entity_type": entity_type,
+                        "canonical_id": canon_id,
+                        "canonical_preferred_name": dup_canon.preferred_name,
+                    },
                 )
-            await self._check_active_alias_conflict(entity_type, norm_alias, alias_text)
+            # Check all VERIFIED rows (active or retired) because DB uq_*_aliases_verified_norm spans all statuses.
+            existing_verified = await alias_repo.find_all_verified_by_normalized(norm_alias)
+            for alias_row in existing_verified:
+                owner_id = getattr(alias_row, "skill_id", None) or getattr(alias_row, "role_id", None)
+                if target_entity_id is not None and owner_id == target_entity_id:
+                    continue
+                owner = await entity_repo.get_by_id(owner_id) if owner_id else None
+                owner_name = owner.preferred_name if owner else None
+                owner_status = owner.status if owner else None
+                status_note = f" [{owner_status}]" if owner_status and owner_status != "ACTIVE" else ""
+                raise StructuredHTTPException(
+                    status_code=409,
+                    detail=(
+                        f"A verified {label.lower()} alias already exists for '{alias_text}' "
+                        f"on {label.lower()} '{owner_name or owner_id}' ({owner_id}){status_note}"
+                    ),
+                    extra={
+                        "error_code": "VERIFIED_ALIAS_EXISTS",
+                        "conflicting_field": "aliases",
+                        "conflicting_value": alias_text,
+                        "entity_type": entity_type,
+                        "canonical_id": owner_id,
+                        "canonical_preferred_name": owner_name,
+                        "entity_status": owner_status,
+                    },
+                )
 
         return norm_alias
+
+    @staticmethod
+    def _raise_classified_review_conflict(
+        exc: Exception,
+        *,
+        label: str,
+        candidate_id: uuid.UUID,
+        entity_type: str,
+        action: str,
+    ) -> None:
+        orig = getattr(exc, "orig", None)
+        diag = getattr(orig, "diag", None)
+        constraint_name = (getattr(diag, "constraint_name", None) or "").lower()
+        raw_text = f"{constraint_name} {exc}".lower()
+        logger.warning(
+            "candidate_review_conflict candidate_id=%s entity_type=%s action=%s error_type=%s constraint=%s",
+            candidate_id,
+            entity_type,
+            action,
+            type(exc).__name__,
+            constraint_name or "unknown",
+        )
+        if "already been reviewed" in raw_text or "modified concurrently" in raw_text:
+            raise StructuredHTTPException(
+                status_code=409,
+                detail="Candidate has already been reviewed or modified concurrently.",
+                extra={"error_code": "CANDIDATE_ALREADY_REVIEWED", "conflicting_field": "review_status"},
+            ) from exc
+        if "ext_id" in raw_text or "external_id" in raw_text or "external_identifier" in raw_text:
+            raise StructuredHTTPException(
+                status_code=409,
+                detail=f"An external identifier conflicts with an existing {label.lower()} assignment.",
+                extra={"error_code": "EXTERNAL_ID_ALREADY_ASSIGNED", "conflicting_field": "external_ids"},
+            ) from exc
+        if "alias" in raw_text:
+            raise StructuredHTTPException(
+                status_code=409,
+                detail=f"A proposed alias conflicts with an existing {label.lower()} alias.",
+                extra={"error_code": "ALIAS_ALREADY_ASSIGNED", "conflicting_field": "aliases"},
+            ) from exc
+        if "roles_pkey" in raw_text or "skills_pkey" in raw_text:
+            raise StructuredHTTPException(
+                status_code=409,
+                detail=f"Canonical {label.lower()} identifier allocation conflicted; please retry approval.",
+                extra={"error_code": "CANONICAL_ID_CONFLICT", "conflicting_field": "canonical_id"},
+            ) from exc
+        raise StructuredHTTPException(
+            status_code=409,
+            detail=f"Candidate approval conflicts with an existing {label.lower()}, alias, or external ID",
+            extra={"error_code": "APPROVAL_CONFLICT"},
+        ) from exc
 
     async def _stage_skill_domains(self, skill_id: str, domain_ids: list[str]) -> None:
         for did in domain_ids:
@@ -719,7 +861,8 @@ class CandidateService:
                 detail="Quarantined test candidate cannot be promoted into the canonical catalogue; reject it instead",
             )
 
-        entity_repo, alias_repo, ext_repo, label = self._resolve_type_repos(candidate.entity_type)
+        candidate_entity_type = candidate.entity_type
+        entity_repo, alias_repo, ext_repo, label = self._resolve_type_repos(candidate_entity_type)
 
         if action == "APPROVE_NEW":
             if candidate.entity_type == "ROLE" and (
@@ -775,15 +918,24 @@ class CandidateService:
                     status_code=422,
                     detail="At least one active domain (domain_ids) is required to approve a new active skill candidate",
                 )
-            await self._validate_external_ids(ext_repo, review_data.external_ids)
+            external_ids_to_stage = await self._validate_external_ids(
+                entity_type=candidate.entity_type,
+                ext_repo=ext_repo,
+                external_ids=review_data.external_ids,
+            )
 
             alias_plan: list[CandidateReviewAliasItem] = list(review_data.aliases)
             if review_data.add_submitted_name_as_alias:
                 sub_norm = normalize_name(candidate.submitted_name)
                 if sub_norm == norm_name:
-                    raise HTTPException(
+                    raise StructuredHTTPException(
                         status_code=422,
                         detail="submitted_name normalizes to the same value as preferred_name",
+                        extra={
+                            "error_code": "DUPLICATE_CANDIDATE_VALUE",
+                            "conflicting_field": "aliases",
+                            "conflicting_value": candidate.submitted_name,
+                        },
                     )
                 if not any(normalize_name(item.alias_text) == sub_norm for item in alias_plan):
                     alias_plan.append(
@@ -799,14 +951,24 @@ class CandidateService:
             for item in alias_plan:
                 norm_a = normalize_name(item.alias_text)
                 if norm_a == norm_name:
-                    raise HTTPException(
+                    raise StructuredHTTPException(
                         status_code=422,
                         detail=f"Alias '{item.alias_text}' matches preferred_name '{effective_name}'",
+                        extra={
+                            "error_code": "DUPLICATE_CANDIDATE_VALUE",
+                            "conflicting_field": "aliases",
+                            "conflicting_value": item.alias_text,
+                        },
                     )
                 if norm_a in seen_alias_norms:
-                    raise HTTPException(
+                    raise StructuredHTTPException(
                         status_code=422,
                         detail=f"Duplicate alias '{item.alias_text}' in review request",
+                        extra={
+                            "error_code": "DUPLICATE_CANDIDATE_VALUE",
+                            "conflicting_field": "aliases",
+                            "conflicting_value": item.alias_text,
+                        },
                     )
                 seen_alias_norms.add(norm_a)
                 await self._validate_alias_for_target(
@@ -838,7 +1000,7 @@ class CandidateService:
                     )
                     canonical_id = created_entity.role_id
 
-                for ext in review_data.external_ids:
+                for ext in external_ids_to_stage:
                     await ext_repo.stage_add(canonical_id, ext.source_id, ext.external_identifier)
 
                 for item, norm_a in prepared_aliases:
@@ -863,11 +1025,14 @@ class CandidateService:
                     reviewed_at=now,
                 )
                 await session.commit()
-            except (ConflictError, IntegrityError):
+            except (ConflictError, IntegrityError) as exc:
                 await session.rollback()
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Candidate approval conflicts with an existing {label.lower()}, alias, or external ID",
+                self._raise_classified_review_conflict(
+                    exc,
+                    label=label,
+                    candidate_id=candidate_entity_id,
+                    entity_type=candidate_entity_type,
+                    action=action,
                 )
             except Exception:
                 await session.rollback()
@@ -907,7 +1072,12 @@ class CandidateService:
             assigned_domains, update_role_domain = await self._resolve_review_domains(
                 candidate.entity_type, review_data
             )
-            await self._validate_external_ids(ext_repo, review_data.external_ids)
+            external_ids_to_stage = await self._validate_external_ids(
+                entity_type=candidate.entity_type,
+                ext_repo=ext_repo,
+                external_ids=review_data.external_ids,
+                target_entity_id=target_id,
+            )
 
             norm_alias: str | None = None
             alias_text_clean: str | None = None
@@ -948,7 +1118,7 @@ class CandidateService:
                 else:
                     assigned_domains = [target.domain_id] if target.domain_id else []
 
-                for ext in review_data.external_ids:
+                for ext in external_ids_to_stage:
                     await ext_repo.stage_add(target_id, ext.source_id, ext.external_identifier)
 
                 await self.candidate_repo.stage_pending_resolution(
@@ -963,11 +1133,14 @@ class CandidateService:
                     reviewed_at=now,
                 )
                 await session.commit()
-            except (ConflictError, IntegrityError):
+            except (ConflictError, IntegrityError) as exc:
                 await session.rollback()
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Candidate mapping conflicts with an existing {label.lower()} alias, external ID, or concurrent review",
+                self._raise_classified_review_conflict(
+                    exc,
+                    label=label,
+                    candidate_id=candidate_entity_id,
+                    entity_type=candidate_entity_type,
+                    action=action,
                 )
             except Exception:
                 await session.rollback()

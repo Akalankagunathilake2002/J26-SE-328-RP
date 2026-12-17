@@ -67,9 +67,10 @@ class _BaseExternalIdRepository:
         return result.scalars().all()
 
     async def find_by_source_and_identifier(self, source_id: uuid.UUID, external_identifier: str):
+        clean_id = (external_identifier or "").strip()
         stmt = select(self.model_cls).where(
             self.model_cls.source_id == source_id,
-            self.model_cls.external_identifier == external_identifier,
+            self.model_cls.external_identifier == clean_id,
         )
         result = await self.session.execute(stmt)
         return result.scalars().first()
@@ -80,7 +81,7 @@ class _BaseExternalIdRepository:
             "external_id": uuid.uuid4(),
             self.entity_attr: entity_id,
             "source_id": source_id,
-            "external_identifier": external_identifier,
+            "external_identifier": (external_identifier or "").strip(),
         }
         obj = self.model_cls(**kwargs)
         self.session.add(obj)

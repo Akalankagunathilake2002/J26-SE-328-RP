@@ -76,6 +76,7 @@ export function CandidateEntityApproveNewForm({
   const [errorInfo, setErrorInfo] = useState<{
     title: string;
     message: string;
+    guidance?: string;
     requiresRelogin?: boolean;
   } | null>(null);
 
@@ -148,6 +149,7 @@ export function CandidateEntityApproveNewForm({
       setErrorInfo({
         title: formatted.title,
         message: formatted.message,
+        guidance: formatted.guidance,
         requiresRelogin: formatted.requiresRelogin,
       });
       setConfirming(false);
@@ -185,6 +187,7 @@ export function CandidateEntityApproveNewForm({
             <div className="space-y-1">
               <p className="font-semibold">{errorInfo.title}</p>
               <p>{errorInfo.message}</p>
+              {errorInfo.guidance && <p className="text-[11px] text-[#6d1f29]">{errorInfo.guidance}</p>}
               {errorInfo.requiresRelogin && (
                 <Link
                   href="/login?next=/admin/candidates/entities"
@@ -360,6 +363,7 @@ export function CandidateEntityApproveNewForm({
                   ...prev,
                   { alias_text: "", verification_status: "VERIFIED", source_id: null },
                 ]);
+                setErrorInfo(null);
                 setConfirming(false);
               }}
             >
@@ -401,6 +405,7 @@ export function CandidateEntityApproveNewForm({
                   const next = [...aliases];
                   next[idx] = { ...next[idx], alias_text: e.target.value };
                   setAliases(next);
+                  setErrorInfo(null);
                   setConfirming(false);
                 }}
                 placeholder="Explicit synonym / alias..."
@@ -494,6 +499,7 @@ export function CandidateEntityApproveNewForm({
                     const next = [...externalIds];
                     next[idx] = { ...next[idx], external_identifier: e.target.value };
                     setExternalIds(next);
+                    setErrorInfo(null);
                     setConfirming(false);
                   }}
                   placeholder="External ID / URI..."
