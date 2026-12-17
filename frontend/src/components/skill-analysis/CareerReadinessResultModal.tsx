@@ -314,7 +314,7 @@ export function CareerReadinessResultContent({
     }
   };
 
-  const radius = 44;
+  const radius = 58;
   const circumference = 2 * Math.PI * radius;
   const roundedScore =
     data.readinessScore !== null && Number.isFinite(data.readinessScore)
@@ -393,18 +393,18 @@ export function CareerReadinessResultContent({
         {/* Scrollable Compact Modal Body */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 sm:p-6">
           {/* 2. Readiness Overview */}
-          <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-[200px_1fr]">
+          <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-[220px_1fr]">
             <div className={`${STUDENT_CARD} flex flex-col items-center justify-center p-4 text-center`}>
-              <div className="relative flex size-24 items-center justify-center sm:size-28">
-                <svg className="size-full -rotate-90" viewBox="0 0 110 110">
-                  <circle cx="55" cy="55" r={radius} fill="none" stroke="#ebe9e3" strokeWidth="9" />
+              <div className="relative flex size-32 items-center justify-center sm:size-36">
+                <svg className="size-full -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
+                  <circle cx="70" cy="70" r={radius} fill="none" stroke="#ebe9e3" strokeWidth="11" />
                   <circle
-                    cx="55"
-                    cy="55"
+                    cx="70"
+                    cy="70"
                     r={radius}
                     fill="none"
                     stroke="#5b3df5"
-                    strokeWidth="9"
+                    strokeWidth="11"
                     strokeDasharray={circumference}
                     strokeDashoffset={strokeDashoffset}
                     strokeLinecap="round"
@@ -412,10 +412,10 @@ export function CareerReadinessResultContent({
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="font-display text-2xl font-semibold leading-none text-[#141413] sm:text-3xl">
+                  <span className="font-display text-3xl font-semibold leading-none text-[#141413] sm:text-4xl">
                     {scoreDisplay}
                   </span>
-                  <span className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
+                  <span className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5f5f5f]">
                     Skill Readiness
                   </span>
                 </div>
