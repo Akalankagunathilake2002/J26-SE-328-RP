@@ -324,7 +324,7 @@ test("3. StartAnalysisPanel preserves pendingAnalysisId for safe retry and Caree
       onClose: () => {},
     }),
   );
-  assert.match(html, /Additional Industry Skills — Not Included in Readiness Score \(1\)/);
-  assert.match(html, /Legacy Perl/);
+  assert.match(html, /1 additional lower-demand industry skill\(s\) were not included in your primary score/);
+  assert.doesNotMatch(html, /Legacy Perl/);
   assert.match(html, /1 self-reported practical-exposure questionnaire response/);
 });

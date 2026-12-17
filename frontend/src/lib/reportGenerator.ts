@@ -84,6 +84,13 @@ export interface ReportGenerationData {
       exclusionReason?: string | null;
     }[];
   }[];
+  extendedRequirements?: Array<{
+    requirementId?: string;
+    skillId?: string | null;
+    standardName?: string | null;
+    demandWeight?: number | null;
+    reason?: string | null;
+  }>;
 }
 
 // Maps backend result statuses and satisfaction to Met, Partial, Missing, or Unassessed.
@@ -210,6 +217,7 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
   });
   const educationAssessments = data.educationAssessments || [];
   const experienceAssessments = data.experienceAssessments || [];
+  const extendedRequirements = data.extendedRequirements || [];
   const prioritiesToDisplay = data.priorities || [];
   const ragEntries = [
     data.ragInsights?.overall ? { label: "Overall Assessment", item: data.ragInsights.overall } : null,
@@ -1122,6 +1130,23 @@ export function generateCareerReadinessReportHtml(data: ReportGenerationData): s
           </div>
         ` : ""}
 
+        ${extendedRequirements.length > 0 ? `
+          <div class="credential-card" style="margin-bottom: 7px;">
+            <div class="skills-card-header">
+              <span class="skills-card-title">
+                <span>Additional Industry Skills — Not Included in Readiness Score</span>
+              </span>
+              <span class="skills-count-badge">${extendedRequirements.length}</span>
+            </div>
+            <div class="credential-item">
+              <div style="margin-bottom: 3px;">Lower-demand industry skills retained as supplementary reference (excluded from primary readiness scoring):</div>
+              <div style="font-weight: 600; color: #334155;">
+                ${extendedRequirements.map((ext) => escapeHtml(ext.standardName || ext.skillId || "Skill")).join(" · ")}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+
         ${ragEntries.length > 0 ? `
           <div class="credential-card" style="margin-bottom: 7px;">
             <div class="skills-card-header">
@@ -1521,6 +1546,11 @@ export async function downloadCareerReadinessReport(
     }
   }
 
+  const extendedRequirements =
+    ((detail as unknown as Record<string, unknown> | null)?.extended_requirements as ReportGenerationData["extendedRequirements"]) ??
+    ((report as unknown as Record<string, unknown> | null)?.extendedRequirements as ReportGenerationData["extendedRequirements"]) ??
+    [];
+
   const reportData: ReportGenerationData = {
     analysisId,
     roleName,
@@ -1545,6 +1575,7 @@ export async function downloadCareerReadinessReport(
     priorities,
     educationAssessments,
     experienceAssessments,
+    extendedRequirements,
   };
 
   const html = generateCareerReadinessReportHtml(reportData);

@@ -47,6 +47,7 @@ from app.services.rag_explanation_service import RagExplanationService
 from app.services.rag_retrieval import (
     RagAnalysisNotCompletedError,
     RagAnalysisNotFoundError,
+    RagExplanationNotFoundError,
     RagRetrievalError,
     RagTargetNotFoundError,
 )
@@ -646,12 +647,16 @@ async def _handle_rag_explanation(
     explanation_type: str,
     target_id: str | None,
     regenerate: bool,
+    saved_only: bool = False,
 ) -> RagStructuredResponse:
     analysis = await analysis_service.get_analysis_by_id(session, analysis_id)
     if analysis is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Analysis with ID '{analysis_id}' not found",
+            detail={
+                "error_code": "ANALYSIS_NOT_FOUND",
+                "message": f"Analysis with ID '{analysis_id}' not found.",
+            },
         )
     ensure_analysis_access(analysis.user_id, current_user)
     try:
@@ -661,17 +666,39 @@ async def _handle_rag_explanation(
             explanation_type=explanation_type,
             target_id=target_id,
             regenerate=regenerate,
+            saved_only=saved_only,
         )
         return rag_resp
-    except (RagAnalysisNotFoundError, RagTargetNotFoundError) as not_found_err:
+    except RagExplanationNotFoundError as exp_not_found:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(not_found_err),
-        ) from not_found_err
-    except (RagAnalysisNotCompletedError, RagRetrievalError) as bad_req_err:
+            detail={"error_code": "EXPLANATION_NOT_FOUND", "message": str(exp_not_found)},
+        ) from exp_not_found
+    except RagAnalysisNotFoundError as ana_not_found:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error_code": "ANALYSIS_NOT_FOUND", "message": str(ana_not_found)},
+        ) from ana_not_found
+    except RagTargetNotFoundError as tgt_not_found:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error_code": "TARGET_NOT_FOUND", "message": str(tgt_not_found)},
+        ) from tgt_not_found
+    except RagAnalysisNotCompletedError as not_done_err:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(bad_req_err),
+            detail={"error_code": "ANALYSIS_NOT_COMPLETED", "message": str(not_done_err)},
+        ) from not_done_err
+    except RagRetrievalError as bad_req_err:
+        msg = str(bad_req_err)
+        err_code = (
+            "UNSUPPORTED_EXPLANATION_TYPE"
+            if "Unsupported explanation_type" in msg
+            else "RAG_RETRIEVAL_ERROR"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error_code": err_code, "message": msg},
         ) from bad_req_err
 
 
@@ -686,6 +713,7 @@ async def get_rag_explanation(
     current_user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
     explanation_type: Annotated[str, Query()] = "OVERALL",
     target_id: Annotated[str | None, Query()] = None,
+    saved_only: Annotated[bool, Query()] = False,
 ) -> Any:
     return await _handle_rag_explanation(
         analysis_id=analysis_id,
@@ -694,6 +722,7 @@ async def get_rag_explanation(
         explanation_type=explanation_type,
         target_id=target_id,
         regenerate=False,
+        saved_only=saved_only,
     )
 
 

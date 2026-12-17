@@ -292,11 +292,11 @@ test("CareerReadinessResultContent renders humanized education/experience, non-s
   assert.match(html, /In progress/);
   assert.match(html, /Bachelor&#x27;s degree \(Honours\) in Computer Science is still in progress/);
   assert.match(html, /Experience gap identified/);
-  assert.match(html, /Requirements reviewed/);
+  assert.match(html, /Core requirements/);
   assert.doesNotMatch(html, /SLQF_6/);
   assert.doesNotMatch(html, /PARTIAL_OR_IN_PROGRESS/);
-  assert.match(html, /Additional Industry Skills — Not Included in Readiness Score \(1\)/);
-  assert.match(html, /GraphQL/);
+  assert.match(html, /1 additional lower-demand industry skill\(s\) were not included in your primary score/);
+  assert.doesNotMatch(html, /GraphQL/);
   assert.match(html, /Explain/);
   assert.match(html, /Evidence-Grounded Explanation/);
   assert.match(html, /Download Report/);

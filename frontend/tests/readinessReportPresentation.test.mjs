@@ -159,10 +159,9 @@ test("Modal and PDF report display accurate Requirements reviewed / Included in 
     }),
   );
 
-  assert.match(modalHtml, /Requirements reviewed/);
-  assert.match(modalHtml, />62</);
-  assert.match(modalHtml, /Included in readiness assessment: 25/);
-  assert.match(modalHtml, /Not scored: 37/);
+  assert.match(modalHtml, /Core requirements/);
+  assert.match(modalHtml, />25</);
+  assert.match(modalHtml, /Included in score: 25/);
   assert.match(modalHtml, /Bachelor&#x27;s degree in Software Engineering is still in progress/);
   assert.match(modalHtml, /1 year and 3 months of experience counted towards the 3 years requested/);
   assert.doesNotMatch(modalHtml, /SLQF_2|SLQF_5|Mandatory: Unspecified/);

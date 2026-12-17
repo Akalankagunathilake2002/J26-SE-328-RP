@@ -73,6 +73,10 @@ class RagTargetNotFoundError(RagRetrievalError):
     pass
 
 
+class RagExplanationNotFoundError(RagRetrievalError):
+    pass
+
+
 @dataclass(frozen=True)
 class RetrievedRagContext:
     analysis_id: uuid.UUID
@@ -263,6 +267,17 @@ def retrieve_grounded_context(
             ),
             None,
         )
+        if matched_sr is None:
+            cleaned_lower = cleaned.lower()
+            matched_sr = next(
+                (
+                    sr for sr in analysis.skill_results
+                    if str(sr.industry_requirement_id) not in extended_req_ids
+                    and req_by_id.get(str(sr.industry_requirement_id))
+                    and (req_by_id[str(sr.industry_requirement_id)].standard_name or "").strip().lower() == cleaned_lower
+                ),
+                None,
+            )
         if matched_sr is None:
             raise RagTargetNotFoundError(f"Skill or requirement '{target_id}' is not part of this analysis.")
         if str(matched_sr.industry_requirement_id) in extended_req_ids:

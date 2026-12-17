@@ -578,14 +578,26 @@ export interface CandidateDiscoveryRun {
   error_summary?: string | null;
 }
 
-// Parses FastAPI error payloads into structured ReadinessApiError instances
+// Parses FastAPI / Next.js proxy error payloads into structured, distinguishable ReadinessApiError instances
 async function apiError(res: Response, label: string): Promise<ReadinessApiError> {
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  const isJson = contentType.includes("application/json");
+
+  if (!isJson) {
+    if (res.status === 404) {
+      return new ReadinessApiError(
+        "Explanation proxy route was not found in the web application.",
+        { statusCode: 404, errorCode: "PROXY_ROUTE_NOT_FOUND" },
+      );
+    }
+    return new ReadinessApiError(`${label}: ${res.statusText || res.status}`, {
+      statusCode: res.status,
+    });
+  }
+
   try {
     const body = await res.json();
     const detail = body?.detail;
-    if (typeof detail === "string" && detail.trim()) {
-      return new ReadinessApiError(detail, { statusCode: res.status });
-    }
     if (detail && typeof detail === "object") {
       const record = detail as Record<string, unknown>;
       const errorCode = typeof record.error_code === "string" ? record.error_code : null;
@@ -602,8 +614,42 @@ async function apiError(res: Response, label: string): Promise<ReadinessApiError
           typeof record.readiness_percentage === "number" ? record.readiness_percentage : null,
       });
     }
+    if (typeof detail === "string" && detail.trim()) {
+      const trimmed = detail.trim();
+      if (res.status === 404 && trimmed === "Not Found") {
+        return new ReadinessApiError(
+          "The requested Readiness Engine endpoint was not found on the backend service.",
+          { statusCode: 404, errorCode: "BACKEND_ROUTE_NOT_FOUND" },
+        );
+      }
+      if (res.status === 404 && /analysis/i.test(trimmed) && /not found/i.test(trimmed)) {
+        return new ReadinessApiError(trimmed, {
+          statusCode: 404,
+          errorCode: "ANALYSIS_NOT_FOUND",
+        });
+      }
+      if (res.status === 404 && (/not part of this analysis/i.test(trimmed) || /not found in this analysis/i.test(trimmed))) {
+        return new ReadinessApiError(trimmed, {
+          statusCode: 404,
+          errorCode: "TARGET_NOT_FOUND",
+        });
+      }
+      if (res.status === 403) {
+        return new ReadinessApiError(trimmed, {
+          statusCode: 403,
+          errorCode: "FORBIDDEN",
+        });
+      }
+      if (res.status === 400 && /unsupported explanation_type/i.test(trimmed)) {
+        return new ReadinessApiError(trimmed, {
+          statusCode: 400,
+          errorCode: "UNSUPPORTED_EXPLANATION_TYPE",
+        });
+      }
+      return new ReadinessApiError(trimmed, { statusCode: res.status });
+    }
   } catch {
-    // Non-JSON error body fallback
+    // Non-JSON / malformed error body fallback
   }
   return new ReadinessApiError(`${label}: ${res.statusText || res.status}`, {
     statusCode: res.status,
@@ -780,11 +826,12 @@ export const readinessApi = {
 
   async getStudentRagExplanation(
     analysisId: string,
-    params?: { explanation_type?: string; target_id?: string },
+    params?: { explanation_type?: string; target_id?: string; saved_only?: boolean },
   ): Promise<RagExplanationResponse> {
     const query = new URLSearchParams();
     if (params?.explanation_type) query.set("explanation_type", params.explanation_type);
     if (params?.target_id) query.set("target_id", params.target_id);
+    if (params?.saved_only) query.set("saved_only", "true");
     const qs = query.toString();
     return fetchReadinessJson<RagExplanationResponse>(
       `/api/readiness/student/analyses/${encodeURIComponent(analysisId)}/rag-explanation${qs ? `?${qs}` : ""}`,
@@ -841,21 +888,27 @@ export interface TargetRoleOption {
   domainName: string;
 }
 
-// Summary overview metrics derived from analysis history
+// Summary overview metrics derived from analysis history with strict ROLE vs VACANCY separation
 export interface OverviewMetrics {
   overallReadiness: number | null;
   readinessTrend: string;
   analysesCompleted: number;
   analysesTrend: string;
   topMatchingRole: string;
+  topMatchingRoleLevel?: string | null;
   matchPercentage: number | null;
   rolesExplored: number;
   rolesTrend: string;
+  vacancyAnalysesCount?: number;
+  vacancyCompletedCount?: number;
+  topVacancyTitle?: string | null;
+  topVacancyScore?: number | null;
 }
 
 // Single skill result item formatted for the results modal
 export interface ReadinessSkillResult {
   id: string;
+  industryRequirementId?: string;
   requiredSkillName: string;
   matchedSkillName?: string;
   matchType: string;
@@ -1118,75 +1171,117 @@ export function formatAnalysisDate(dateString?: string | null): string {
   }
 }
 
-// Derives overview cards metrics from real analysis history records without turning null readiness into 0
+// Derives overview metrics strictly separating ROLE career performance from VACANCY job activity
 export function deriveOverviewStats(
   items: AnalysisHistoryItem[] = [],
   totalCount = 0,
   completedTotal?: number,
 ): OverviewMetrics {
-  const completedItems = items.filter((a) => a.status === "COMPLETED");
-  const failedCount = items.filter((a) => a.status === "FAILED").length;
-  const pendingCount = items.filter(
+  const isVacancy = (a: AnalysisHistoryItem) =>
+    (a.profile_type || "").trim().toUpperCase() === "VACANCY";
+  const isRole = (a: AnalysisHistoryItem) => {
+    const t = (a.profile_type || "").trim().toUpperCase();
+    return t === "ROLE" || t === "";
+  };
+
+  const roleItems = items.filter(isRole);
+  const vacancyItems = items.filter(isVacancy);
+
+  const completedVacancyScored = vacancyItems.filter(
+    (a) => a.status === "COMPLETED" && extractHistoryReadinessPercentage(a) !== null,
+  );
+  let topVacancyTitle: string | null = null;
+  let topVacancyScore: number | null = null;
+  if (completedVacancyScored.length > 0) {
+    let bestVac = completedVacancyScored[0];
+    let bestVacScore = extractHistoryReadinessPercentage(bestVac) as number;
+    for (const v of completedVacancyScored) {
+      const s = extractHistoryReadinessPercentage(v) as number;
+      if (s > bestVacScore) {
+        bestVacScore = s;
+        bestVac = v;
+      }
+    }
+    const rawVacName = bestVac.role_name || bestVac.roleName || "Target Vacancy";
+    topVacancyTitle = rawVacName.includes("—") ? rawVacName.split("—")[0].trim() : rawVacName;
+    topVacancyScore = Math.round(bestVacScore);
+  }
+
+  const completedRoleItems = roleItems.filter((a) => a.status === "COMPLETED");
+  const failedRoleCount = roleItems.filter((a) => a.status === "FAILED").length;
+  const pendingRoleCount = roleItems.filter(
     (a) => a.status === "PENDING" || a.status === "PROCESSING",
   ).length;
   const authoritativeCompletedCount =
-    typeof completedTotal === "number" && Number.isFinite(completedTotal)
+    vacancyItems.length === 0 &&
+    typeof completedTotal === "number" &&
+    Number.isFinite(completedTotal)
       ? Math.max(0, completedTotal)
-      : completedItems.length;
+      : completedRoleItems.length;
 
-  const scoredCompleted = completedItems.filter(
+  const scoredRoleCompleted = completedRoleItems.filter(
     (a) => extractHistoryReadinessPercentage(a) !== null,
   );
 
-  if (scoredCompleted.length === 0) {
-    const hasFailed = failedCount > 0;
-    const totalInitiated = totalCount || items.length;
+  const distinctRoles = new Set(
+    roleItems.map((a) => `${a.role_id || a.roleId || a.industry_profile_id}::${(a.career_level || "").toUpperCase()}`),
+  ).size;
+
+  if (scoredRoleCompleted.length === 0) {
+    const hasFailed = failedRoleCount > 0;
+    const totalInitiated =
+      vacancyItems.length === 0 ? totalCount || roleItems.length : roleItems.length;
     const trendParts: string[] = [];
-    if (failedCount > 0) trendParts.push(`${failedCount} failed`);
-    if (pendingCount > 0) trendParts.push(`${pendingCount} pending`);
+    if (failedRoleCount > 0) trendParts.push(`${failedRoleCount} failed`);
+    if (pendingRoleCount > 0) trendParts.push(`${pendingRoleCount} pending`);
     const breakdown =
       totalInitiated === 0
-        ? "Start your first analysis"
+        ? "Start a career role analysis"
         : trendParts.length > 0
-          ? `${totalInitiated} total (${trendParts.join(", ")})`
-          : `${totalInitiated} total initiated`;
+          ? `${totalInitiated} role runs (${trendParts.join(", ")})`
+          : `${totalInitiated} role runs initiated`;
     return {
       overallReadiness: null,
-      readinessTrend: hasFailed ? "No scored evaluations yet" : "No analyses yet",
+      readinessTrend: hasFailed ? "No scored role evaluations yet" : "No role analyses yet",
       analysesCompleted: authoritativeCompletedCount,
       analysesTrend: breakdown,
-      topMatchingRole: "No roles\nevaluated",
+      topMatchingRole: "No roles evaluated",
+      topMatchingRoleLevel: null,
       matchPercentage: null,
-      rolesExplored: new Set(items.map((a) => a.industry_profile_id || a.role_id || a.roleId)).size,
-      rolesTrend: "Information Technology — IT",
+      rolesExplored: distinctRoles,
+      rolesTrend: "Career roles explored",
+      vacancyAnalysesCount: vacancyItems.length,
+      vacancyCompletedCount: completedVacancyScored.length,
+      topVacancyTitle,
+      topVacancyScore,
     };
   }
 
-  const scores = scoredCompleted.map((a) => extractHistoryReadinessPercentage(a) as number);
+  const scores = scoredRoleCompleted.map((a) => extractHistoryReadinessPercentage(a) as number);
   const avgScore = Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length);
 
-  let readinessTrend = "Average across evaluations";
-  if (scoredCompleted.length >= 2) {
+  let readinessTrend = "Average across role analyses";
+  if (scoredRoleCompleted.length >= 2) {
     const latest = scores[0];
     const prev = scores[1];
     const diff = latest - prev;
     if (diff > 0) {
-      readinessTrend = `+${Math.round(diff)}% vs previous`;
+      readinessTrend = `+${Math.round(diff)}% vs previous role run`;
     } else if (diff < 0) {
-      readinessTrend = `${Math.round(diff)}% vs previous`;
+      readinessTrend = `${Math.round(diff)}% vs previous role run`;
     } else {
-      readinessTrend = "Same as previous";
+      readinessTrend = "Consistent with previous run";
     }
   } else {
-    readinessTrend = `Latest: ${Math.round(scores[0])}%`;
+    readinessTrend = `Latest role score: ${Math.round(scores[0])}%`;
   }
 
-  let topRole = scoredCompleted[0];
+  let topRole = scoredRoleCompleted[0];
   let maxScore = scores[0];
-  for (let i = 0; i < scoredCompleted.length; i++) {
+  for (let i = 0; i < scoredRoleCompleted.length; i++) {
     if (scores[i] > maxScore) {
       maxScore = scores[i];
-      topRole = scoredCompleted[i];
+      topRole = scoredRoleCompleted[i];
     }
   }
 
@@ -1195,29 +1290,32 @@ export function deriveOverviewStats(
     ? rawRoleName.split("—")[0].trim()
     : rawRoleName;
 
-  const distinctRoles = new Set(
-    items.map((a) => a.industry_profile_id || a.role_id || a.roleId),
-  ).size;
-
-  const totalInitiated = totalCount || items.length;
+  const totalInitiated =
+    vacancyItems.length === 0 ? totalCount || roleItems.length : roleItems.length;
   const statusNotes: string[] = [];
-  if (failedCount > 0) statusNotes.push(`${failedCount} failed`);
-  if (pendingCount > 0) statusNotes.push(`${pendingCount} pending`);
+  if (failedRoleCount > 0) statusNotes.push(`${failedRoleCount} failed`);
+  if (pendingRoleCount > 0) statusNotes.push(`${pendingRoleCount} pending`);
   const analysesTrend =
-    totalInitiated > items.length
+    totalInitiated > roleItems.length
       ? `${authoritativeCompletedCount} completed of ${totalInitiated} total`
       : statusNotes.length > 0
-        ? `${totalInitiated} total (${statusNotes.join(", ")})`
-        : `${authoritativeCompletedCount} completed`;
+        ? `${totalInitiated} role runs (${statusNotes.join(", ")})`
+        : `${authoritativeCompletedCount} role ${authoritativeCompletedCount === 1 ? "analysis" : "analyses"} completed`;
+
   return {
     overallReadiness: avgScore,
     readinessTrend,
     analysesCompleted: authoritativeCompletedCount,
     analysesTrend,
     topMatchingRole: topRoleDisplay,
+    topMatchingRoleLevel: topRole.career_level ? formatCareerLevel(topRole.career_level) : null,
     matchPercentage: Math.round(maxScore),
     rolesExplored: distinctRoles,
-    rolesTrend: "Information Technology — IT",
+    rolesTrend: "Distinct role targets",
+    vacancyAnalysesCount: vacancyItems.length,
+    vacancyCompletedCount: completedVacancyScored.length,
+    topVacancyTitle,
+    topVacancyScore,
   };
 }
 
@@ -1283,6 +1381,7 @@ export async function fetchDetailedAnalysisResult(
     const coverage = sr.capability_coverage ?? sr.coverage_coefficient ?? exp?.coverageCredit ?? 0;
     return {
       id: sr.id || sr.industry_requirement_id || sr.required_skill_name,
+      industryRequirementId: sr.industry_requirement_id || undefined,
       requiredSkillName: sr.required_skill_name,
       matchedSkillName: sr.matched_skill_name || exp?.matchedSkillName || undefined,
       matchType: sr.match_type || exp?.matchType || "NONE",
@@ -1313,6 +1412,7 @@ export async function fetchDetailedAnalysisResult(
     for (const exp of report.skillExplanations) {
       skills.push({
         id: exp.industryRequirementId || exp.skillName,
+        industryRequirementId: exp.industryRequirementId || undefined,
         requiredSkillName: exp.skillName,
         matchedSkillName: exp.matchedSkillName || undefined,
         matchType: exp.matchType || "NONE",

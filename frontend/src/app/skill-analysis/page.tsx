@@ -14,10 +14,10 @@ export default async function SkillAnalysisPage() {
   const studentName = user.full_name.trim() || undefined;
 
   return (
-    <div className="min-h-screen bg-page text-[#141413]">
+    <div className="min-h-screen bg-[#f4f2ee] text-[#141413]">
       <Navbar currentPath="/skill-analysis" />
 
-      <main className="mx-auto max-w-[980px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto max-w-[1180px] px-4 py-7 sm:px-6 sm:py-9">
         <SkillAnalysisDashboard
           userId={user.id}
           firstName={firstName}

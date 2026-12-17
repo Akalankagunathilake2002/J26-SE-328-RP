@@ -718,3 +718,523 @@ export function computeReadinessCountBreakdown(input: {
     extendedReferenceCount,
   };
 }
+
+export interface CoreScopedSkillInput {
+  id: string;
+  industryRequirementId?: string;
+  requiredSkillName: string;
+  matchType: string;
+  resultStatus: string;
+  satisfaction?: number;
+  coverageCredit?: number;
+  gap?: number;
+}
+
+export interface CoreAssessmentScopeSummary<TSkill extends CoreScopedSkillInput> {
+  coreSkills: TSkill[];
+  coreRequirementsSelected: number;
+  coreIncludedInScore: number;
+  coreUnassessedCount: number;
+  coreMatchedCount: number;
+  corePartiallyMatchedCount: number;
+  coreMissingCount: number;
+  extendedCount: number;
+  excludedUnmappedCount: number;
+  totalProfileRequirements: number;
+}
+
+function isSkillUnassessed(skill: CoreScopedSkillInput): boolean {
+  const status = (skill.resultStatus || "").toUpperCase();
+  const match = (skill.matchType || "").toUpperCase();
+  return status === "UNASSESSED" || match === "UNASSESSED";
+}
+
+function isSkillMatched(skill: CoreScopedSkillInput): boolean {
+  if (isSkillUnassessed(skill)) return false;
+  const status = (skill.resultStatus || "").toUpperCase();
+  return status === "MATCHED" || status === "PARTIALLY_COVERED" || status === "SATISFIED";
+}
+
+function isSkillMissingOrDeficient(skill: CoreScopedSkillInput): boolean {
+  if (isSkillUnassessed(skill)) return false;
+  const status = (skill.resultStatus || "").toUpperCase();
+  return status === "MISSING" || status === "DEFICIENT";
+}
+
+/**
+ * Separates selected core requirements from extended ROLE and excluded/unmapped requirements
+ * using the persisted Phase 2 selectionDiagnostics snapshot without altering readiness scores.
+ */
+export function scopeCoreAssessmentResults<TSkill extends CoreScopedSkillInput>(input: {
+  profileType?: "ROLE" | "VACANCY" | null;
+  skills: TSkill[];
+  selectionDiagnostics?: Record<string, unknown> | null;
+  extendedRequirements?: Array<{
+    requirementId?: string;
+    skillId?: string | null;
+    standardName?: string;
+  }>;
+  totalRequirementsFallback?: number;
+  unassessedCountFallback?: number;
+}): CoreAssessmentScopeSummary<TSkill> {
+  const { profileType, skills, selectionDiagnostics, extendedRequirements = [] } = input;
+  const diag = selectionDiagnostics && typeof selectionDiagnostics === "object" ? selectionDiagnostics : null;
+
+  const decisionsRaw = Array.isArray(diag?.requirementDecisions)
+    ? (diag.requirementDecisions as Array<Record<string, unknown>>)
+    : [];
+
+  const coreIds = new Set<string>();
+  const extendedIds = new Set<string>();
+  const excludedIds = new Set<string>();
+  const coreNames = new Set<string>();
+  const extendedNames = new Set<string>();
+  const excludedNames = new Set<string>();
+
+  for (const d of decisionsRaw) {
+    const scope = typeof d.scope === "string" ? d.scope.trim().toUpperCase() : "";
+    const reqId = typeof d.requirementId === "string" ? d.requirementId.trim() : "";
+    const name = typeof d.standardName === "string" ? d.standardName.trim().toLowerCase() : "";
+    if (scope === "CORE") {
+      if (reqId) coreIds.add(reqId);
+      if (name) coreNames.add(name);
+    } else if (scope === "EXTENDED") {
+      if (reqId) extendedIds.add(reqId);
+      if (name) extendedNames.add(name);
+    } else if (scope === "EXCLUDED") {
+      if (reqId) excludedIds.add(reqId);
+      if (name) excludedNames.add(name);
+    }
+  }
+
+  for (const ext of extendedRequirements) {
+    if (ext.requirementId) extendedIds.add(ext.requirementId.trim());
+    if (ext.standardName) extendedNames.add(ext.standardName.trim().toLowerCase());
+  }
+
+  let coreSkills: TSkill[];
+  if (profileType === "VACANCY") {
+    coreSkills = skills;
+  } else if (coreIds.size > 0) {
+    coreSkills = skills.filter((s) => {
+      const reqId = (s.industryRequirementId || "").trim();
+      const idVal = (s.id || "").trim();
+      const nameVal = (s.requiredSkillName || "").trim().toLowerCase();
+      if (reqId && coreIds.has(reqId)) return true;
+      if (idVal && coreIds.has(idVal)) return true;
+      if (!reqId && nameVal && coreNames.has(nameVal)) return true;
+      if (
+        (reqId && (extendedIds.has(reqId) || excludedIds.has(reqId))) ||
+        (idVal && (extendedIds.has(idVal) || excludedIds.has(idVal)))
+      ) {
+        return false;
+      }
+      return false;
+    });
+  } else if (extendedIds.size > 0 || extendedNames.size > 0 || excludedIds.size > 0 || excludedNames.size > 0) {
+    coreSkills = skills.filter((s) => {
+      const reqId = (s.industryRequirementId || "").trim();
+      const idVal = (s.id || "").trim();
+      const nameVal = (s.requiredSkillName || "").trim().toLowerCase();
+      if (reqId && (extendedIds.has(reqId) || excludedIds.has(reqId))) return false;
+      if (idVal && (extendedIds.has(idVal) || excludedIds.has(idVal))) return false;
+      if (nameVal && (extendedNames.has(nameVal) || excludedNames.has(nameVal))) return false;
+      return true;
+    });
+  } else {
+    // Legacy snapshots without Phase 2 diagnostics: keep non-unassessed skills as scored core items
+    coreSkills = skills.filter((s) => !isSkillUnassessed(s));
+  }
+
+  // Reconcile core vs non-core counts cleanly using diagnostics first, falling back to coreSkills
+  const coreUnassessedCount = coreSkills.filter(isSkillUnassessed).length;
+  const diagCoreCount =
+    typeof diag?.selectedCoreCount === "number" && Number.isFinite(diag.selectedCoreCount)
+      ? Math.max(0, diag.selectedCoreCount)
+      : null;
+
+  const coreRequirementsSelected =
+    profileType !== "VACANCY" && diagCoreCount !== null
+      ? Math.max(diagCoreCount, coreSkills.length)
+      : coreSkills.length > 0
+        ? coreSkills.length
+        : Math.max(0, Number(input.totalRequirementsFallback ?? 0) - Number(input.unassessedCountFallback ?? 0));
+
+  const coreIncludedInScore = Math.max(0, coreRequirementsSelected - coreUnassessedCount);
+
+  const coreMatchedCount = coreSkills.filter(isSkillMatched).length;
+  const corePartiallyMatchedCount = coreSkills.filter((s) => {
+    if (!isSkillMatched(s)) return false;
+    const sat = s.satisfaction;
+    const gap = s.gap;
+    const status = (s.resultStatus || "").toUpperCase();
+    return (
+      status === "PARTIALLY_COVERED" ||
+      (typeof sat === "number" && sat < 0.999) ||
+      (typeof gap === "number" && gap > 1e-6)
+    );
+  }).length;
+  const coreMissingCount = coreSkills.filter(isSkillMissingOrDeficient).length;
+
+  const extendedCount =
+    profileType === "VACANCY"
+      ? 0
+      : typeof diag?.extendedRequirementCount === "number" && Number.isFinite(diag.extendedRequirementCount)
+        ? Math.max(0, diag.extendedRequirementCount)
+        : extendedRequirements.length;
+
+  const excludedUnmappedCount =
+    typeof diag?.excludedInvalidCount === "number" && Number.isFinite(diag.excludedInvalidCount)
+      ? Math.max(0, diag.excludedInvalidCount)
+      : Math.max(
+          0,
+          Number(input.unassessedCountFallback ?? 0) - coreUnassessedCount - extendedCount,
+        );
+
+  const totalProfileRequirements =
+    typeof diag?.originalRequirementCount === "number" && Number.isFinite(diag.originalRequirementCount)
+      ? Math.max(0, diag.originalRequirementCount)
+      : coreRequirementsSelected + extendedCount + excludedUnmappedCount;
+
+  return {
+    coreSkills,
+    coreRequirementsSelected,
+    coreIncludedInScore,
+    coreUnassessedCount,
+    coreMatchedCount,
+    corePartiallyMatchedCount,
+    coreMissingCount,
+    extendedCount,
+    excludedUnmappedCount,
+    totalProfileRequirements,
+  };
+}
+
+export interface ComparableHistoryRecord {
+  analysis_id?: string;
+  analysisId?: string;
+  role_id?: string;
+  roleId?: string;
+  role_name?: string | null;
+  roleName?: string | null;
+  profile_type?: string | null;
+  career_level?: string | null;
+  scoring_config_version?: string | null;
+  readiness_percentage?: number | null;
+  readinessScore?: number | null;
+  status: string;
+  started_at?: string;
+  createdAt?: string;
+  created_at?: string;
+  completed_at?: string | null;
+  completedAt?: string | null;
+}
+
+export interface ComparableTargetOption {
+  targetKey: string;
+  roleId: string;
+  roleName: string;
+  careerLevel: string;
+  careerLevelLabel: string;
+  count: number;
+  latestTimestamp: string;
+}
+
+export type ProgressGranularity = "INDIVIDUAL" | "WEEKLY" | "MONTHLY";
+
+export interface ComparableProgressPoint {
+  key: string;
+  label: string;
+  fullDateLabel: string;
+  score: number;
+  runCount: number;
+  analysisId: string | null;
+  scoringConfigVersions: string[];
+}
+
+export interface ComparableProgressSeries {
+  availableTargets: ComparableTargetOption[];
+  selectedTarget: ComparableTargetOption | null;
+  granularity: ProgressGranularity;
+  points: ComparableProgressPoint[];
+  hasMixedScoringPolicies: boolean;
+  scoringPolicyVersions: string[];
+  rawRunCount: number;
+}
+
+function formatShortCareerLevel(level: string): string {
+  const map: Record<string, string> = {
+    INTERN: "Intern",
+    INTERNSHIP: "Intern",
+    TRAINEE: "Trainee",
+    JUNIOR: "Junior",
+    ENTRY_LEVEL: "Entry Level",
+    MID_LEVEL: "Mid Level",
+    MID: "Mid Level",
+    SENIOR: "Senior",
+    LEAD: "Lead",
+    PRINCIPAL: "Principal",
+    EXECUTIVE: "Executive",
+  };
+  const norm = level.trim().toUpperCase();
+  return map[norm] || level;
+}
+
+function extractNumericScore(item: ComparableHistoryRecord): number | null {
+  const raw = item.readiness_percentage ?? item.readinessScore;
+  if (raw === null || raw === undefined) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+function extractTimestampIso(item: ComparableHistoryRecord): string {
+  return item.completed_at || item.completedAt || item.started_at || item.createdAt || item.created_at || "";
+}
+
+function formatMonthDay(ms: number): string {
+  const d = new Date(ms);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+function formatMonthYear(ms: number): string {
+  const d = new Date(ms);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+function formatFullDateTime(ms: number): string {
+  const d = new Date(ms);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()} ${hh}:${mm} UTC`;
+}
+
+/**
+ * Builds a comparable readiness progression series strictly scoped to completed ROLE analyses
+ * matching the same canonical role_id and career_level, with adaptive time aggregation.
+ */
+export function buildComparableProgressSeries(
+  items: ComparableHistoryRecord[],
+  selectedTargetKey?: string,
+): ComparableProgressSeries {
+  const completedRoleRuns = (items || []).filter((item) => {
+    if (item.status !== "COMPLETED") return false;
+    const profileType = (item.profile_type || "").trim().toUpperCase();
+    // Strictly exclude VACANCY analyses from ROLE progress tracking
+    if (profileType === "VACANCY") return false;
+    if (profileType && profileType !== "ROLE") return false;
+    const score = extractNumericScore(item);
+    const roleId = (item.role_id || item.roleId || "").trim();
+    const level = (item.career_level || "").trim().toUpperCase();
+    return score !== null && Boolean(roleId) && Boolean(level);
+  });
+
+  const targetMap = new Map<
+    string,
+    {
+      option: ComparableTargetOption;
+      runs: Array<{ item: ComparableHistoryRecord; ms: number; score: number; id: string }>;
+    }
+  >();
+
+  for (const item of completedRoleRuns) {
+    const roleId = (item.role_id || item.roleId || "").trim();
+    const level = (item.career_level || "").trim().toUpperCase();
+    const key = `${roleId}::${level}`;
+    const ts = extractTimestampIso(item);
+    const ms = ts ? Date.parse(ts) : 0;
+    const safeMs = Number.isFinite(ms) ? ms : 0;
+    const score = extractNumericScore(item) as number;
+    const id = (item.analysis_id || item.analysisId || "").trim();
+    const roleName = (item.role_name || item.roleName || roleId).trim();
+
+    let entry = targetMap.get(key);
+    if (!entry) {
+      entry = {
+        option: {
+          targetKey: key,
+          roleId,
+          roleName,
+          careerLevel: level,
+          careerLevelLabel: formatShortCareerLevel(level),
+          count: 0,
+          latestTimestamp: ts,
+        },
+        runs: [],
+      };
+      targetMap.set(key, entry);
+    }
+    entry.runs.push({ item, ms: safeMs, score, id });
+    entry.option.count += 1;
+    if (ts && (!entry.option.latestTimestamp || safeMs > Date.parse(entry.option.latestTimestamp))) {
+      entry.option.latestTimestamp = ts;
+      entry.option.roleName = roleName;
+    }
+  }
+
+  const availableTargets = Array.from(targetMap.values())
+    .map((v) => v.option)
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return Date.parse(b.latestTimestamp || "0") - Date.parse(a.latestTimestamp || "0");
+    });
+
+  const chosenKey =
+    selectedTargetKey && targetMap.has(selectedTargetKey)
+      ? selectedTargetKey
+      : availableTargets[0]?.targetKey ?? "";
+
+  if (!chosenKey || !targetMap.has(chosenKey)) {
+    return {
+      availableTargets,
+      selectedTarget: null,
+      granularity: "INDIVIDUAL",
+      points: [],
+      hasMixedScoringPolicies: false,
+      scoringPolicyVersions: [],
+      rawRunCount: 0,
+    };
+  }
+
+  const chosen = targetMap.get(chosenKey)!;
+  const sortedRuns = [...chosen.runs].sort((a, b) => {
+    if (a.ms !== b.ms) return a.ms - b.ms;
+    return a.id.localeCompare(b.id);
+  });
+
+  const allVersions = Array.from(
+    new Set(
+      sortedRuns
+        .map((r) => (r.item.scoring_config_version || "").trim())
+        .filter(Boolean),
+    ),
+  );
+  const hasMixedScoringPolicies = allVersions.length > 1;
+
+  const spanDays =
+    sortedRuns.length >= 2
+      ? Math.max(0, (sortedRuns[sortedRuns.length - 1].ms - sortedRuns[0].ms) / 86_400_000)
+      : 0;
+
+  let granularity: ProgressGranularity = "INDIVIDUAL";
+  if (sortedRuns.length > 6 && spanDays > 90) {
+    granularity = "MONTHLY";
+  } else if (sortedRuns.length > 6 && spanDays > 14) {
+    granularity = "WEEKLY";
+  }
+
+  const points: ComparableProgressPoint[] = [];
+
+  if (granularity === "INDIVIDUAL") {
+    // Disambiguate multiple runs on the same calendar date with a run suffix
+    const dayTotals = new Map<string, number>();
+    for (const r of sortedRuns) {
+      const day = formatMonthDay(r.ms);
+      dayTotals.set(day, (dayTotals.get(day) ?? 0) + 1);
+    }
+    const daySeen = new Map<string, number>();
+    for (const r of sortedRuns) {
+      const day = formatMonthDay(r.ms);
+      const seen = (daySeen.get(day) ?? 0) + 1;
+      daySeen.set(day, seen);
+      const totalSameDay = dayTotals.get(day) ?? 1;
+      const ver = (r.item.scoring_config_version || "").trim();
+      points.push({
+        key: r.id || `${day}-${seen}`,
+        label: totalSameDay > 1 ? `${day} (#${seen})` : day,
+        fullDateLabel: formatFullDateTime(r.ms),
+        score: Math.round(r.score),
+        runCount: 1,
+        analysisId: r.id || null,
+        scoringConfigVersions: ver ? [ver] : [],
+      });
+    }
+  } else if (granularity === "WEEKLY") {
+    const weekBuckets = new Map<
+      string,
+      { label: string; startMs: number; scores: number[]; versions: Set<string>; singleId: string | null }
+    >();
+    for (const r of sortedRuns) {
+      const d = new Date(r.ms);
+      const dayOfWeek = (d.getUTCDay() + 6) % 7; // Monday = 0
+      const weekStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dayOfWeek);
+      const weekKey = String(weekStart);
+      let bucket = weekBuckets.get(weekKey);
+      if (!bucket) {
+        bucket = {
+          label: `Wk ${formatMonthDay(weekStart)}`,
+          startMs: weekStart,
+          scores: [],
+          versions: new Set<string>(),
+          singleId: r.id || null,
+        };
+        weekBuckets.set(weekKey, bucket);
+      } else {
+        bucket.singleId = null;
+      }
+      bucket.scores.push(r.score);
+      const ver = (r.item.scoring_config_version || "").trim();
+      if (ver) bucket.versions.add(ver);
+    }
+    for (const [k, b] of weekBuckets.entries()) {
+      const avg = Math.round(b.scores.reduce((s, v) => s + v, 0) / b.scores.length);
+      points.push({
+        key: k,
+        label: b.label,
+        fullDateLabel: `Week of ${formatMonthDay(b.startMs)} (${b.scores.length} run${b.scores.length === 1 ? "" : "s"})`,
+        score: avg,
+        runCount: b.scores.length,
+        analysisId: b.scores.length === 1 ? b.singleId : null,
+        scoringConfigVersions: Array.from(b.versions),
+      });
+    }
+  } else {
+    const monthBuckets = new Map<
+      string,
+      { label: string; scores: number[]; versions: Set<string>; singleId: string | null }
+    >();
+    for (const r of sortedRuns) {
+      const d = new Date(r.ms);
+      const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      let bucket = monthBuckets.get(monthKey);
+      if (!bucket) {
+        bucket = {
+          label: formatMonthYear(r.ms),
+          scores: [],
+          versions: new Set<string>(),
+          singleId: r.id || null,
+        };
+        monthBuckets.set(monthKey, bucket);
+      } else {
+        bucket.singleId = null;
+      }
+      bucket.scores.push(r.score);
+      const ver = (r.item.scoring_config_version || "").trim();
+      if (ver) bucket.versions.add(ver);
+    }
+    for (const [k, b] of monthBuckets.entries()) {
+      const avg = Math.round(b.scores.reduce((s, v) => s + v, 0) / b.scores.length);
+      points.push({
+        key: k,
+        label: b.label,
+        fullDateLabel: `${b.label} (${b.scores.length} run${b.scores.length === 1 ? "" : "s"})`,
+        score: avg,
+        runCount: b.scores.length,
+        analysisId: b.scores.length === 1 ? b.singleId : null,
+        scoringConfigVersions: Array.from(b.versions),
+      });
+    }
+  }
+
+  return {
+    availableTargets,
+    selectedTarget: chosen.option,
+    granularity,
+    points,
+    hasMixedScoringPolicies,
+    scoringPolicyVersions: allVersions,
+    rawRunCount: sortedRuns.length,
+  };
+}

@@ -679,7 +679,7 @@ test("11. deriveOverviewStats handles scored items and null/failed-only history 
   // FAILED + PROCESSING runs must NOT be counted as completed
   assert.equal(onlyFailedAndProcessing.analysesCompleted, 0);
   assert.equal(onlyFailedAndProcessing.rolesExplored, 2);
-  assert.equal(onlyFailedAndProcessing.readinessTrend, "No scored evaluations yet");
+  assert.equal(onlyFailedAndProcessing.readinessTrend, "No scored role evaluations yet");
 
   const scoredStats = deriveOverviewStats(
     [
@@ -710,7 +710,7 @@ test("11. deriveOverviewStats handles scored items and null/failed-only history 
   );
   assert.equal(scoredStats.overallReadiness, 75);
   assert.equal(scoredStats.matchPercentage, 83);
-  assert.equal(scoredStats.readinessTrend, "+15% vs previous");
+  assert.equal(scoredStats.readinessTrend, "+15% vs previous role run");
   assert.equal(scoredStats.topMatchingRole, "Software Engineer");
 });
 
@@ -1591,7 +1591,7 @@ test("23. deriveOverviewStats separates COMPLETED, FAILED, and PENDING statuses 
   // When all items fit in page, completedTotal defaults to COMPLETED item count (not totalCount)
   const localStats = deriveOverviewStats(items, 3);
   assert.equal(localStats.analysesCompleted, 1);
-  assert.equal(localStats.analysesTrend, "3 total (1 failed, 1 pending)");
+  assert.equal(localStats.analysesTrend, "3 role runs (1 failed, 1 pending)");
 });
 
 test("24. StartAnalysisPanel delegates result modal to onAnalysisSuccess when provided", () => {

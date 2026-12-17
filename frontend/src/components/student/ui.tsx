@@ -9,13 +9,13 @@ export const STUDENT_SUBTLE_PANEL =
   "rounded-2xl border border-[#e4dfd5] bg-[#faf8f4]";
 
 export const STUDENT_PRIMARY_BUTTON =
-  "inline-flex items-center justify-center gap-2 rounded-[14px] bg-[#5b3df5] px-5 py-3 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(91,61,245,0.85)] transition-colors hover:bg-[#4a2fd0] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/25 disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer";
+  "inline-flex items-center justify-center gap-2 rounded-full bg-[#5b3df5] px-6 py-3 text-sm font-bold text-white shadow-[0_14px_30px_-14px_rgba(91,61,245,0.9)] transition hover:-translate-y-0.5 hover:bg-[#4a2fd0] active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/30 disabled:translate-y-0 disabled:cursor-not-allowed disabled:bg-[#dcd7cc] disabled:text-[#5c5a55] disabled:shadow-none cursor-pointer";
 
 export const STUDENT_SECONDARY_BUTTON =
-  "inline-flex items-center justify-center gap-2 rounded-[14px] border border-[#d9d3c6] bg-white px-4 py-2.5 text-sm font-semibold text-[#1d1b24] transition-colors hover:bg-[#f4f2ee] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/20 disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer";
+  "inline-flex items-center justify-center gap-2 rounded-full border border-[#ddd7cb] bg-white px-5 py-2.5 text-sm font-bold text-[#17161d] transition-colors hover:border-[#b9b1a2] hover:bg-[#f4f2ee] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/25 disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer";
 
 export const STUDENT_SELECT =
-  "w-full rounded-[12px] border border-[#d9d3c6] bg-white pl-10 pr-4 py-2.5 text-sm font-medium text-[#141413] transition-colors focus:border-[#5b3df5] focus:outline-none focus:ring-4 focus:ring-[#5b3df5]/15 disabled:cursor-not-allowed disabled:bg-[#f4f2ee] disabled:text-[#6b6979]";
+  "w-full rounded-[14px] border border-[#ddd7cb] bg-white pl-10 pr-4 py-2.5 text-sm font-semibold text-[#141413] transition-colors focus:border-[#5b3df5] focus:outline-none focus:ring-4 focus:ring-[#5b3df5]/15 disabled:cursor-not-allowed disabled:border-[#e6e2da] disabled:bg-[#f1eee8] disabled:text-[#6b6979]";
 
 export const STUDENT_MODAL_OVERLAY =
   "fixed inset-0 z-50 flex items-center justify-center bg-[#141413]/55 p-3 sm:p-5 backdrop-blur-[2px]";
@@ -59,14 +59,15 @@ export function StudentAnalysisSubNav({
   activeTab: "analysis" | "history";
 }) {
   const linkBase =
-    "inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/20";
-  const activeStyle = "bg-[#efe8ff] text-[#4a2fd0]";
-  const inactiveStyle = "text-[#5f5f5f] hover:bg-[#ebe7df] hover:text-[#141413]";
+    "inline-flex min-h-10 items-center gap-2 rounded-full border px-4 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#5b3df5]/30";
+  const activeStyle = "border-[#17161d] bg-[#17161d] text-white";
+  const inactiveStyle =
+    "border-[#ddd7cb] bg-white text-[#3b3845] hover:border-[#b9b1a2] hover:text-[#141413]";
 
   return (
     <nav
       aria-label="Skill analysis sections"
-      className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[#e4dfd5] bg-white p-1.5 shadow-[0_6px_18px_-14px_rgba(20,20,19,0.2)]"
+      className="flex flex-wrap items-center gap-2"
     >
       <a
         href="/skill-analysis"

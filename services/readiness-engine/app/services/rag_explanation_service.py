@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.settings import Settings, get_settings
 from app.models.analysis import AnalysisReport
 from app.services.rag_retrieval import (
+    RagExplanationNotFoundError,
     RetrievedRagContext,
     load_analysis_snapshot_for_rag,
     retrieve_grounded_context,
@@ -213,6 +214,7 @@ class RagExplanationService:
         explanation_type: str = "OVERALL",
         target_id: str | None = None,
         regenerate: bool = False,
+        saved_only: bool = False,
     ) -> tuple[uuid.UUID, RagStructuredResponse]:
         analysis = await load_analysis_snapshot_for_rag(session, analysis_id)
         context = retrieve_grounded_context(
@@ -238,6 +240,11 @@ class RagExplanationService:
             latest = existing_rows[0]
             if latest.status == "GENERATED" and isinstance(latest.report_payload, dict):
                 return analysis.user_id, RagStructuredResponse.model_validate(latest.report_payload)
+
+        if saved_only:
+            raise RagExplanationNotFoundError(
+                f"No saved {context.explanation_type.lower()} explanation exists yet for this analysis."
+            )
 
         next_version = f"{ver_base}:v{len(existing_rows) + 1}"
         if len(next_version) > 30:
