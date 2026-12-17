@@ -141,6 +141,21 @@ export interface ProfileGovernanceCapabilities {
   missing_upstream_contracts: string[];
 }
 
+export interface SelectionPreview {
+  policy_version: string;
+  profile_type: string;
+  demand_threshold: number | null;
+  max_core_count: number | null;
+  min_fallback_count: number | null;
+  original_requirement_count: number;
+  eligible_requirement_count: number;
+  selected_core_count: number;
+  extended_requirement_count: number;
+  excluded_invalid_count: number;
+  extended_requirement_ids?: string[];
+  excluded_requirement_ids?: string[];
+}
+
 export interface IndustryProfileDetailResponse extends IndustryProfileItem {
   description?: string | null;
   observed_titles?: string[];
@@ -148,6 +163,7 @@ export interface IndustryProfileDetailResponse extends IndustryProfileItem {
   eligibility_reason?: string | null;
   requirements?: IndustryProfileRequirementItem[];
   core_requirement_ids?: string[];
+  selection_preview?: SelectionPreview | null;
   education_requirements?: IndustryProfileEducationItem[];
   experience_requirements?: IndustryProfileExperienceItem[];
   version_history?: IndustryProfileVersionItem[];
@@ -895,6 +911,24 @@ export interface DetailedAnalysisResult {
   prioritySkills: ReadinessPrioritySkill[];
   educationResults?: ReadinessEducationResult[];
   experienceResults?: ReadinessExperienceResult[];
+  selectionDiagnostics?: Record<string, unknown> | null;
+  extendedRequirements?: Array<{
+    requirementId?: string;
+    skillId?: string | null;
+    standardName?: string;
+    demandWeight?: number | null;
+    demandFrequency?: number | null;
+    skillType?: string | null;
+    requiredProficiencyLevel?: string | null;
+    reason?: string;
+    rank?: number | null;
+  }>;
+  questionnaireSummary?: {
+    rubricVersion?: string;
+    selfReportedDisclaimer?: string;
+    responseCount?: number;
+    responses?: Array<Record<string, unknown>>;
+  } | null;
 }
 
 // Converts a 0-1 normalized C04/baseline score into a 0-100 percentage at presentation boundaries
@@ -1499,5 +1533,17 @@ export async function fetchDetailedAnalysisResult(
     prioritySkills,
     educationResults,
     experienceResults,
+    selectionDiagnostics:
+      ((detail as unknown as Record<string, unknown>).selection_diagnostics as Record<string, unknown> | null) ??
+      ((report as unknown as Record<string, unknown> | null)?.selectionDiagnostics as Record<string, unknown> | null) ??
+      null,
+    extendedRequirements:
+      ((detail as unknown as Record<string, unknown>).extended_requirements as DetailedAnalysisResult["extendedRequirements"]) ??
+      ((report as unknown as Record<string, unknown> | null)?.extendedRequirements as DetailedAnalysisResult["extendedRequirements"]) ??
+      [],
+    questionnaireSummary:
+      ((detail as unknown as Record<string, unknown>).questionnaire_summary as DetailedAnalysisResult["questionnaireSummary"]) ??
+      ((report as unknown as Record<string, unknown> | null)?.questionnaireSummary as DetailedAnalysisResult["questionnaireSummary"]) ??
+      null,
   };
 }

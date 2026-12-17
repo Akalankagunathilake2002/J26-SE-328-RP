@@ -6,13 +6,20 @@ import { AlertCircle, Loader2, Zap } from "lucide-react";
 import {
   CareerReadinessLoadingModal,
   CareerReadinessResultModal,
+  ComparisonPreviewModal,
   ProficiencyQuestionnaireModal,
+  buildComparisonPreviewSummary,
   extractSkillsNeedingProficiency,
   filterRequirementsForQuestionnaire,
+  type ComparisonPreviewSummary,
   type ProficiencyQuestionnaireSkill,
   type QuestionnaireResponseSnapshotItem,
 } from "@/components/skill-analysis";
-import { profileApi, type SkillProficiencyUpdateItem } from "@/lib/profileApi";
+import {
+  profileApi,
+  type SkillProfile,
+  type SkillProficiencyUpdateItem,
+} from "@/lib/profileApi";
 import {
   ReadinessApiError,
   fetchDetailedAnalysisResult,
@@ -99,35 +106,54 @@ export function JobReadinessAction({
     return null;
   }
 
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewSummary, setPreviewSummary] = useState<ComparisonPreviewSummary | null>(null);
+  const [previewSavedProfile, setPreviewSavedProfile] = useState<SkillProfile | null>(null);
+  const [pendingProfileIdOverride, setPendingProfileIdOverride] = useState<string | undefined>(
+    undefined,
+  );
+  const [pendingQuestionnaireSnapshot, setPendingQuestionnaireSnapshot] = useState<
+    QuestionnaireResponseSnapshotItem[] | undefined
+  >(undefined);
+  const [pendingAnalysisId, setPendingAnalysisId] = useState<string | null>(null);
+
   const busy = isCheckingProficiency || isLoadingModalOpen || questionnaireSubmitting;
 
-  const launchVacancyAnalysis = async (
-    profileIdOverride?: string,
-    questionnaireResponses?: QuestionnaireResponseSnapshotItem[],
-  ) => {
+  const launchVacancyAnalysis = async () => {
+    setIsPreviewOpen(false);
     setErrorMessage(null);
     setIsApiDone(false);
     setAnalysisResult(null);
     setIsLoadingModalOpen(true);
 
     try {
-      const response = await readinessApi.createStudentAnalysis({
-        industry_profile_id: eligibleVacancy.industry_profile_id,
-        ...(profileIdOverride ? { user_skill_profile_id: profileIdOverride } : {}),
-        ...(questionnaireResponses && questionnaireResponses.length > 0
-          ? { questionnaire_responses: questionnaireResponses as unknown as Array<Record<string, unknown>> }
-          : {}),
-      });
-
-      const analysisId = response.analysisId;
+      let analysisId = pendingAnalysisId;
       if (!analysisId) {
-        throw new Error("Readiness engine did not return a valid analysis ID.");
+        const response = await readinessApi.createStudentAnalysis({
+          industry_profile_id: eligibleVacancy.industry_profile_id,
+          target_type: "VACANCY",
+          ...(pendingProfileIdOverride
+            ? { user_skill_profile_id: pendingProfileIdOverride }
+            : {}),
+          ...(pendingQuestionnaireSnapshot && pendingQuestionnaireSnapshot.length > 0
+            ? {
+                questionnaire_responses:
+                  pendingQuestionnaireSnapshot as unknown as Array<Record<string, unknown>>,
+              }
+            : {}),
+        });
+        analysisId = response.analysisId;
+        if (!analysisId) {
+          throw new Error("Readiness engine did not return a valid analysis ID.");
+        }
+        setPendingAnalysisId(analysisId);
       }
 
       const fullResult = await fetchDetailedAnalysisResult(analysisId, {
         useStudentProxy: true,
       });
       setAnalysisResult(fullResult);
+      setPendingAnalysisId(null);
       setIsApiDone(true);
     } catch (err) {
       setIsLoadingModalOpen(false);
@@ -160,6 +186,11 @@ export function JobReadinessAction({
         readinessApi.getIndustryProfile(eligibleVacancy.industry_profile_id),
       ]);
 
+      setPreviewSavedProfile(savedProfile);
+      const effectiveProfileId = latestProficiency?.profile_id;
+      setPendingProfileIdOverride(effectiveProfileId);
+      setPendingAnalysisId(null);
+
       const scopedRequirements = filterRequirementsForQuestionnaire(
         targetDetail.requirements || [],
         "VACANCY",
@@ -171,13 +202,18 @@ export function JobReadinessAction({
         latestProficiency?.skills || [],
       );
 
+      setPreviewSummary(
+        buildComparisonPreviewSummary(targetDetail, savedProfile, latestProficiency),
+      );
+
       if (needingInput.length > 0) {
         setQuestionnaireSkills(needingInput);
         setIsQuestionnaireOpen(true);
         return;
       }
 
-      await launchVacancyAnalysis(latestProficiency?.profile_id);
+      setPendingQuestionnaireSnapshot(undefined);
+      setIsPreviewOpen(true);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
@@ -200,8 +236,21 @@ export function JobReadinessAction({
     setQuestionnaireError(null);
     try {
       const updated = await profileApi.saveProficiency(items);
+      setPendingProfileIdOverride(updated.profile_id);
+      setPendingQuestionnaireSnapshot(snapshot);
       setIsQuestionnaireOpen(false);
-      await launchVacancyAnalysis(updated.profile_id, snapshot);
+      const targetDetail = await readinessApi.getIndustryProfile(
+        eligibleVacancy.industry_profile_id,
+      );
+      setPreviewSummary(
+        buildComparisonPreviewSummary(targetDetail, previewSavedProfile, {
+          user_id: updated.user_id,
+          profile_id: updated.profile_id,
+          profile_version: updated.profile_version,
+          skills: updated.skills,
+        }),
+      );
+      setIsPreviewOpen(true);
     } catch (err) {
       setQuestionnaireError(
         err instanceof Error
@@ -256,12 +305,30 @@ export function JobReadinessAction({
       {errorMessage && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
+          className="flex items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-600" aria-hidden="true" />
-          <span>{errorMessage}</span>
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-600" aria-hidden="true" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={pendingAnalysisId ? launchVacancyAnalysis : handleAnalyseClick}
+            className="rounded-lg border border-red-400 bg-white px-2.5 py-1 text-[11px] font-black text-red-900 hover:bg-red-100 shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
       )}
+
+      <ComparisonPreviewModal
+        isOpen={isPreviewOpen}
+        summary={previewSummary}
+        savedProfile={previewSavedProfile}
+        submitting={isLoadingModalOpen}
+        onClose={() => setIsPreviewOpen(false)}
+        onConfirm={launchVacancyAnalysis}
+      />
 
       <ProficiencyQuestionnaireModal
         isOpen={isQuestionnaireOpen}

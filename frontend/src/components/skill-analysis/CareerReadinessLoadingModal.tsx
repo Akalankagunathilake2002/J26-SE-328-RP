@@ -5,12 +5,12 @@ import { createPortal } from "react-dom";
 import { Check, Loader2 } from "lucide-react";
 
 export const ASSESSMENT_STEPS = [
-  "Understanding your current strengths",
-  "Reviewing industry expectations",
-  "Measuring your role alignment",
-  "Identifying important skill gaps",
-  "Calculating your readiness score",
-  "Preparing your career insights",
+  "Preparing analysis request",
+  "Validating student and target snapshots",
+  "Matching student evidence against requirements",
+  "Calculating readiness and skill gaps",
+  "Evaluating education and experience",
+  "Preparing assessment results",
 ] as const;
 
 // Progression percentage corresponding to each step
@@ -114,17 +114,22 @@ export function CareerReadinessLoadingModal({
     };
   }, [isOpen, isApiDriven, isCompleted, onComplete]);
 
-  // When API completes while held on final step, finish immediately
+  // When API completes while held on final step, finish immediately with proper timer cleanup
   useEffect(() => {
     if (isOpen && isCompleted === true && internalStepIndex >= ASSESSMENT_STEPS.length - 1) {
+      let completeTimer: ReturnType<typeof setTimeout> | undefined;
       const timer = setTimeout(() => {
         setInternalStepIndex(ASSESSMENT_STEPS.length);
-        const completeTimer = setTimeout(() => {
+        completeTimer = setTimeout(() => {
           onComplete?.();
         }, 350);
-        return () => clearTimeout(completeTimer);
       }, 200);
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(timer);
+        if (completeTimer) {
+          clearTimeout(completeTimer);
+        }
+      };
     }
   }, [isOpen, isCompleted, internalStepIndex, onComplete]);
 

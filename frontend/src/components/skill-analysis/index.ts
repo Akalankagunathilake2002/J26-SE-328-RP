@@ -1,5 +1,6 @@
 export * from "./CareerReadinessLoadingModal";
 export * from "./CareerReadinessResultModal";
+export * from "./ComparisonPreviewModal";
 export * from "./DecorativeDoodles";
 export * from "./HeroSection";
 export * from "./OverviewCards";

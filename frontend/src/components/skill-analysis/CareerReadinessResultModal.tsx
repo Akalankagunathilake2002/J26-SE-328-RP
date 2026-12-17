@@ -663,6 +663,37 @@ export function CareerReadinessResultContent({
             </div>
           </div>
 
+          {/* Extended Industry Requirements (ROLE supplementary, not scored) */}
+          {data.profileType !== "VACANCY" &&
+            data.extendedRequirements &&
+            data.extendedRequirements.length > 0 && (
+              <div className="p-3 bg-cream/60 border border-ink/40 rounded-xl space-y-1.5">
+                <p className="text-xs font-extrabold text-ink">
+                  Additional Industry Skills ({data.extendedRequirements.length} Extended — Not Scored)
+                </p>
+                <p className="text-[11px] font-medium text-muted">
+                  These lower-demand industry skills are shown for reference and do not dilute your primary readiness score.
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {data.extendedRequirements.map((ext, idx) => (
+                    <span
+                      key={ext.requirementId || ext.skillId || idx}
+                      className="text-[11px] font-semibold px-2 py-0.5 rounded-md border border-ink/30 bg-white text-ink/80"
+                    >
+                      {ext.standardName || ext.skillId || "Extended Skill"}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+          {/* Self-Reported Questionnaire Provenance Notice */}
+          {data.questionnaireSummary && (data.questionnaireSummary.responseCount || 0) > 0 && (
+            <div className="p-2.5 bg-[#fffbeb] border border-ink/30 rounded-xl text-[11px] font-semibold text-ink/85">
+              Includes {data.questionnaireSummary.responseCount} self-reported practical-exposure questionnaire response(s). Self-reported answers are not independently verified assessments.
+            </div>
+          )}
+
           {/* Unassessed Requirements Notice (excluded from scoring, not treated as missing) */}
           {(data.unassessedCount > 0 || unassessedList.length > 0) && (
             <div className="p-2.5 bg-slate-50 border border-ink/30 rounded-xl text-[11px] font-semibold text-ink/80">

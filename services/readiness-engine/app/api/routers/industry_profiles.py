@@ -408,10 +408,39 @@ async def get_industry_profile(
             )
         )
 
+    req_skill_ids = [r.skill_id for r in profile.requirements if r.skill_id]
+    inactive_skill_ids: set[str] = set()
+    if req_skill_ids:
+        try:
+            inactive_skill_ids = await _ssks_repo.get_inactive_skill_ids(
+                session, skill_ids=req_skill_ids
+            )
+        except Exception:  # noqa: BLE001
+            inactive_skill_ids = set()
+
     selection_res = select_analysis_requirements(
         profile.requirements,
         profile_type=profile.profile_type,
+        inactive_skill_ids=inactive_skill_ids,
     )
+    selection_preview_out = {
+        "policy_version": selection_res.policy_version,
+        "profile_type": selection_res.profile_type,
+        "demand_threshold": selection_res.demand_threshold,
+        "max_core_count": selection_res.max_core_count,
+        "min_fallback_count": selection_res.min_fallback_count,
+        "original_requirement_count": selection_res.original_requirement_count,
+        "eligible_requirement_count": selection_res.eligible_requirement_count,
+        "selected_core_count": selection_res.selected_core_count,
+        "extended_requirement_count": selection_res.extended_requirement_count,
+        "excluded_invalid_count": selection_res.excluded_invalid_count,
+        "extended_requirement_ids": [
+            d.requirement_id for d in selection_res.decisions if d.scope == "EXTENDED"
+        ],
+        "excluded_requirement_ids": [
+            d.requirement_id for d in selection_res.decisions if d.scope == "EXCLUDED"
+        ],
+    }
 
     return IndustryProfileDetailResponse(
         **base_item.model_dump(),
@@ -421,6 +450,7 @@ async def get_industry_profile(
         eligibility_reason=eligibility_reason,
         requirements=requirements_out,
         core_requirement_ids=sorted(selection_res.core_requirement_ids),
+        selection_preview=selection_preview_out,
         education_requirements=education_out,
         experience_requirements=experience_out,
         version_history=version_history_out,

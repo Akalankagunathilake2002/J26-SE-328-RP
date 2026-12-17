@@ -81,6 +81,7 @@ function compileModules() {
     "components/skill-analysis/RecentAnalysisHistory.tsx",
     "components/skill-analysis/CareerReadinessLoadingModal.tsx",
     "components/skill-analysis/CareerReadinessResultModal.tsx",
+    "components/skill-analysis/ComparisonPreviewModal.tsx",
     "components/skill-analysis/StartAnalysisPanel.tsx",
   ];
 
@@ -438,9 +439,10 @@ test("8. StartAnalysisPanel renders explicit ROLE and VACANCY target-type select
       studentName: "Ayesha",
     }),
   );
-  assert.match(html, /Career Role \(0\)/);
-  assert.match(html, /Job Ad \(0\)/);
-  assert.match(html, /Analyze Readiness/);
+  assert.match(html, /Start Career Role Analysis/);
+  assert.match(html, /Looking for a specific vacancy\? Analyse from Jobs/);
+  assert.doesNotMatch(html, /Job Ad \(0\)/);
+  assert.match(html, /Preview &amp; Analyze Readiness/);
 });
 
 test("9. GET /api/profile/proficiency and profileApi.getAuthenticatedProficiency load persisted C02 proficiencies", async () => {

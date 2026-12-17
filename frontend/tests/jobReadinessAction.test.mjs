@@ -56,6 +56,7 @@ function compileModules() {
     "components/skill-analysis/ProficiencyQuestionnaireModal.tsx",
     "components/skill-analysis/CareerReadinessLoadingModal.tsx",
     "components/skill-analysis/CareerReadinessResultModal.tsx",
+    "components/skill-analysis/ComparisonPreviewModal.tsx",
     "components/skill-analysis/ProgressAndMatches.tsx",
     "components/skill-analysis/RecentAnalysisHistory.tsx",
     "components/skill-analysis/StartAnalysisPanel.tsx",
