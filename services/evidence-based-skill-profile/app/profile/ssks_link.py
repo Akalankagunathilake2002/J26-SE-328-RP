@@ -19,15 +19,21 @@ personal leaves C02):
 | Not in the CV header, no "@", web address or many digits | Names, e-mails, links and phone numbers stay in C02 |
 | Only the phrase is sent | A student's sentence can hold personal details |
 
+Two skills that SSKS says are the same skill (a C02 skill SSKS knows under an SK- ID that the
+profile also has, or two skills waiting as the same candidate) become one skill, their evidence
+fused together, so C03 never gets the same skill twice. Phrases are matched however they are
+written ("Docker", "docker"). A skill SSKS knows is shown and saved under SSKS's preferred name.
+
 With SSKS switched off or unreachable the profile is returned as it was built.
 """
 import logging
 import re
+from collections import defaultdict
 
 from app.config.settings import get_settings
 from app.extraction.pipeline import GENERIC_WORDS, NEURAL_METHOD
 from app.integrations.ssks import (
-    CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED, SkillMapping, SsksResolver,
+    CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED, SkillMapping, SsksResolver, name_key,
 )
 from app.profile.builder import fuse_skills
 from app.schemas.evidence import EvidenceType
@@ -70,15 +76,56 @@ def _mention(span: UnlinkedSpan, mapping: SkillMapping) -> SkillMention:
         document=span.document, source_type=span.source_type)
 
 
+def _mapping_of(skill_id: str, own: dict[str, SkillMapping],
+                phrases: dict[str, SkillMapping]) -> SkillMapping:
+    if skill_id.startswith(SSKS_PREFIX):
+        return SkillMapping(VERIFIED, skill_id=skill_id)
+    if skill_id.startswith(CANDIDATE_PREFIX):
+        return phrases[skill_id]
+    return own.get(skill_id, SkillMapping(UNMAPPED))
+
+
+def _canonical_id(skill_id: str, mapping: SkillMapping) -> str:
+    """The ID SSKS knows the skill by: its SK- ID, its candidate, or (unmapped) its own ID."""
+    if mapping.status == VERIFIED and mapping.skill_id:
+        return mapping.skill_id
+    if mapping.status == CANDIDATE and mapping.candidate_id:
+        return f"{CANDIDATE_PREFIX}{mapping.candidate_id}"
+    return skill_id
+
+
+def merge_same_canonical(skills: list[ProfileSkill], own: dict[str, SkillMapping],
+                         phrases: dict[str, SkillMapping]) -> list[ProfileSkill]:
+    """One skill per canonical SSKS skill: skills SSKS maps to the same ID are fused into one."""
+    groups: dict[str, list[ProfileSkill]] = defaultdict(list)
+    for skill in skills:
+        mapping = _mapping_of(skill.skill_id, own, phrases)
+        canonical = _canonical_id(skill.skill_id, mapping)
+        groups[canonical].append(skill)
+        if canonical.startswith(CANDIDATE_PREFIX):
+            phrases.setdefault(canonical, mapping)
+    if all(len(group) == 1 for group in groups.values()):
+        return skills
+    found = []
+    for canonical, group in groups.items():
+        if len(group) == 1:
+            found += [(m.document, m.source_type, m) for m in group[0].mentions]
+            continue
+        # The skill already under the canonical ID gives the name (SSKS's preferred name).
+        group.sort(key=lambda s: s.skill_id != canonical)
+        name = group[0].name
+        found += [(m.document, m.source_type,
+                   m.model_copy(update={"skill_id": canonical, "name": name}))
+                  for skill in group for m in skill.mentions]
+    return fuse_skills(found)
+
+
 def _with_mapping(skill: ProfileSkill, own: dict[str, SkillMapping],
-                  phrases: dict[str, SkillMapping]) -> ProfileSkill:
-    if skill.skill_id.startswith(SSKS_PREFIX):
-        mapping = SkillMapping(VERIFIED, skill_id=skill.skill_id)
-    elif skill.skill_id.startswith(CANDIDATE_PREFIX):
-        mapping = phrases[skill.skill_id]
-    else:
-        mapping = own.get(skill.skill_id, SkillMapping(UNMAPPED))
+                  phrases: dict[str, SkillMapping], names: dict[str, str]) -> ProfileSkill:
+    """The skill with its SSKS mapping; `names` holds SSKS's preferred name per SK- ID."""
+    mapping = _mapping_of(skill.skill_id, own, phrases)
     return skill.model_copy(update={
+        "name": names.get(mapping.skill_id, skill.name),
         "mapping_status": mapping.status,
         "ssks_skill_id": mapping.skill_id if mapping.status == VERIFIED else None,
         "candidate_skill_id": mapping.candidate_id if mapping.status == CANDIDATE else None,
@@ -100,12 +147,13 @@ async def _link(profile: SkillProfile, ssks: SsksResolver) -> SkillProfile:
     settings = get_settings()
     sendable = [span for span in profile.unlinked if phrase_is_sendable(
         span, settings.ssks_phrase_max_words, settings.ssks_phrase_min_score)]
-    answers = await ssks.link_phrases(span.text for span in sendable)
+    answers = {name_key(name): mapping for name, mapping in
+               (await ssks.link_phrases(span.text for span in sendable)).items()}
 
     new_mentions, still_unlinked = [], []
     linked_ids: dict[str, SkillMapping] = {}
     for span in profile.unlinked:
-        mapping = answers.get(span.text.strip()) if span in sendable else None
+        mapping = answers.get(name_key(span.text)) if span in sendable else None
         if mapping is None or mapping.status == UNMAPPED:
             still_unlinked.append(span)
             continue
@@ -121,7 +169,10 @@ async def _link(profile: SkillProfile, ssks: SsksResolver) -> SkillProfile:
         found += [(m.document, m.source_type, m) for m in new_mentions]
         skills = fuse_skills(found)
     own = await ssks.mappings(skill.skill_id for skill in skills)
+    skills = merge_same_canonical(skills, own, linked_ids)
+    names = {mapping.skill_id: mapping.name for mapping in (*answers.values(), *own.values())
+             if mapping.status == VERIFIED and mapping.skill_id and mapping.name}
     return profile.model_copy(update={
-        "skills": [_with_mapping(skill, own, linked_ids) for skill in skills],
+        "skills": [_with_mapping(skill, own, linked_ids, names) for skill in skills],
         "unlinked": still_unlinked,
     })

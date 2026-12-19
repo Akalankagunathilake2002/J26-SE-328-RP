@@ -24,6 +24,7 @@ live about the rest, the same way C01 does it:
 | the skill waits for review                        | CANDIDATE, with SSKS's candidate ID     |
 | an admin rejected it, or it refused the name      | UNMAPPED                                |
 | nothing (switched off, unreachable, error)        | no answer; asked again with the next build |
+| an answer C02 cannot read (no results, a bad ID)  | no answer for that skill only; the others keep theirs |
 
 C02 keeps no table for this; answers are remembered in memory, and pending candidates are checked
 again after SSKS_RECHECK_MINUTES. SSKS merges repeated proposals of a name, so a restart only asks
@@ -54,8 +55,12 @@ SKILL_TYPES = {"PROGRAMMING_LANGUAGE", "PROGRAMMING_SKILL", "PROGRAMMING_PARADIG
                "SOFTWARE_OR_TOOL", "KNOWLEDGE", "OTHER_SKILL"}
 SKILL_NATURES = {"TECHNICAL", "BEHAVIOURAL", "OTHER"}
 # 409 answers from SSKS that still tell us where the name stands.
-CANONICAL_CODES = {"CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS"}
+CANONICAL_CODES = {"CANONICAL_ENTITY_EXISTS", "APPROVED_CANDIDATE_EXISTS", "VERIFIED_ALIAS_EXISTS"}
 PENDING_CODE = "PENDING_CANDIDATE_EXISTS"
+# SSKS accepts at most 500 items per request. Names go in smaller groups: SSKS compares every unknown
+# name with its whole list (about 0.06 s each, measured by C01), and a request must fit the timeout.
+NORMALIZE_BATCH = 50
+STATUS_BATCH = 500
 # SSKS's rules for a candidate name (its app/schemas/candidates.py), checked first so no request
 # is wasted, as C01 does.
 SSKS_MAX_WORDS = 12
@@ -141,7 +146,11 @@ class Lookup:
 
 
 class SsksClient:
-    """The SSKS calls C02 makes. Each returns None whenever SSKS gave no usable answer."""
+    """The SSKS calls C02 makes.
+
+    SSKS's answers are checked before use: an item C02 cannot read counts as not answered and is
+    left out, so it never affects the other items.
+    """
 
     def __init__(self, base_url: str, service_key: str, timeout: float = 5.0,
                  transport: httpx.AsyncBaseTransport | None = None):
@@ -162,44 +171,44 @@ class SsksClient:
             logger.warning("SSKS could not be reached (%s): %s", path, error)
             return None
 
-    async def normalize(self, names: list[str]) -> dict[str, Lookup] | None:
-        """Name -> SSKS's answer, for up to 500 names in one call."""
-        response = await self._post("/normalize/skills", {"items": names})
-        if response is None or response.status_code != 200:
-            if response is not None:
-                logger.warning("SSKS answered %s to normalize", response.status_code)
-            return None
+    async def normalize(self, names: list[str]) -> dict[str, Lookup]:
+        """Name -> SSKS's answer, asked in groups of NORMALIZE_BATCH.
+
+        Names without an answer (their group failed, or their item was malformed) are left out and
+        asked again with the next build; the other groups keep their answers.
+        """
+        answers: dict[str, Lookup] = {}
+        for batch in _batches(names, NORMALIZE_BATCH):
+            answers.update(await self._normalize_batch(batch))
+        return answers
+
+    async def _normalize_batch(self, names: list[str]) -> dict[str, Lookup]:
+        body = _results_body(await self._post("/normalize/skills", {"items": names}), "normalize")
         answers = {}
-        for item in _json(response).get("results", []):
-            name = item.get("input_name")
-            if name is None:
-                continue
-            if item.get("status") == "MATCHED" and item.get("canonical_id"):
-                answers[name] = Lookup(SkillMapping(VERIFIED, skill_id=item["canonical_id"],
-                                                    name=item.get("preferred_name")), None)
-            else:
-                suggestions = item.get("suggestions") or []
-                context = ({"status": "SUGGESTED", "matching_method": "FUZZY_SUGGESTION",
-                            "suggestions": suggestions[:10]} if suggestions
-                           else {"status": "UNMATCHED", "matching_method": None,
-                                 "suggestions": []})
-                answers[name] = Lookup(None, context)
+        for item in _dicts(body.get("results")):
+            name, lookup = _text(item.get("input_name")), _lookup(item)
+            if name and lookup:
+                answers[name] = lookup
+        _log_unanswered("normalize", len(names), len(answers))
         return answers
 
     async def propose(self, skill: ProposedSkill) -> SkillMapping | None:
+        """SSKS's mapping for a proposed skill; None when it gave no usable answer."""
         response = await self._post("/candidates/entities", skill.payload())
         if response is None:
             return None
         body = _json(response)
+        mapping = None
         if response.status_code == 201:
-            return _from_candidate(body)
-        if response.status_code == 409:
-            code = body.get("error_code")
-            if code in CANONICAL_CODES and body.get("canonical_id"):
-                return SkillMapping(VERIFIED, skill_id=body["canonical_id"],
-                                    name=body.get("canonical_preferred_name"))
-            if code == PENDING_CODE and body.get("candidate_entity_id"):
-                return SkillMapping(CANDIDATE, candidate_id=uuid.UUID(body["candidate_entity_id"]))
+            mapping = _from_candidate(body)
+        elif response.status_code == 409:
+            code = _text(body.get("error_code"))
+            if code in CANONICAL_CODES:
+                mapping = _verified(body.get("canonical_id"), body.get("canonical_preferred_name"))
+            elif code == PENDING_CODE:
+                mapping = _pending(body.get("candidate_entity_id"))
+        if mapping is not None:
+            return mapping
         if response.status_code == 422:
             # SSKS refused the name itself; asking again would get the same answer.
             logger.warning("SSKS refused %s (%s): %s", skill.reference, skill.name, body)
@@ -207,16 +216,38 @@ class SsksClient:
         logger.warning("SSKS answered %s for %s: %s", response.status_code, skill.reference, body)
         return None
 
-    async def statuses(self, candidate_ids: list[uuid.UUID]) -> dict[uuid.UUID, SkillMapping] | None:
-        """Candidate ID -> its current mapping; candidates SSKS no longer knows are left out."""
-        response = await self._post("/candidates/entities/status",
-                                    {"candidate_entity_ids": [str(i) for i in candidate_ids]})
-        if response is None or response.status_code != 200:
-            if response is not None:
-                logger.warning("SSKS answered %s for candidate status", response.status_code)
-            return None
-        return {uuid.UUID(item["candidate_entity_id"]): _from_candidate(item)
-                for item in _json(response).get("results", [])}
+    async def statuses(self, candidate_ids: list[uuid.UUID]) -> dict[uuid.UUID, SkillMapping | None]:
+        """Candidate ID -> its current mapping, or None when SSKS says it no longer knows it.
+
+        Asked in groups of STATUS_BATCH. A candidate without an answer (its group failed, or its
+        item was malformed) is left out, so it never looks like one SSKS no longer knows; the
+        other candidates keep their answers.
+        """
+        answers: dict[uuid.UUID, SkillMapping | None] = {}
+        for batch in _batches(candidate_ids, STATUS_BATCH):
+            answers.update(await self._status_batch(batch))
+        return answers
+
+    async def _status_batch(
+            self, candidate_ids: list[uuid.UUID]) -> dict[uuid.UUID, SkillMapping | None]:
+        body = _results_body(await self._post(
+            "/candidates/entities/status",
+            {"candidate_entity_ids": [str(i) for i in candidate_ids]}), "candidate status")
+        asked, answers = set(candidate_ids), {}
+        not_found = body.get("not_found_ids")
+        for value in not_found if isinstance(not_found, list) else []:
+            if (candidate_id := _uuid(value)) in asked:
+                answers[candidate_id] = None
+        for item in _dicts(body.get("results")):
+            candidate_id, mapping = _uuid(item.get("candidate_entity_id")), _from_candidate(item)
+            if candidate_id in asked and mapping:
+                answers[candidate_id] = mapping
+        _log_unanswered("candidate status", len(candidate_ids), len(answers))
+        return answers
+
+
+def _batches(items: list, size: int) -> list[list]:
+    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 def _json(response: httpx.Response) -> dict:
@@ -227,14 +258,75 @@ def _json(response: httpx.Response) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def _from_candidate(item: dict) -> SkillMapping:
-    status, canonical = item.get("review_status"), item.get("canonical_id")
-    if status == "APPROVED" and canonical:
-        return SkillMapping(VERIFIED, skill_id=canonical,
-                            name=item.get("canonical_preferred_name"))
-    if status == "PENDING" and item.get("candidate_entity_id"):
-        return SkillMapping(CANDIDATE, candidate_id=uuid.UUID(item["candidate_entity_id"]))
-    return SkillMapping(UNMAPPED)  # rejected
+def _results_body(response: httpx.Response | None, call: str) -> dict:
+    """The body of a 200 answer with a `results` list; {} for any other answer."""
+    if response is None:
+        return {}
+    if response.status_code != 200:
+        logger.warning("SSKS answered %s to %s", response.status_code, call)
+        return {}
+    body = _json(response)
+    if not isinstance(body.get("results"), list):
+        logger.warning("SSKS answered 200 to %s without a list of results", call)
+        return {}
+    return body
+
+
+def _log_unanswered(call: str, asked: int, answered: int) -> None:
+    if answered < asked:
+        logger.warning("SSKS gave no usable answer to %s for %d of %d items; asked again later",
+                       call, asked - answered, asked)
+
+
+def _dicts(value: object) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _uuid(value: object) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _verified(canonical_id: object, name: object) -> SkillMapping | None:
+    skill_id = _text(canonical_id)
+    return SkillMapping(VERIFIED, skill_id=skill_id, name=_text(name)) if skill_id else None
+
+
+def _pending(candidate_id: object) -> SkillMapping | None:
+    found = _uuid(candidate_id)
+    return SkillMapping(CANDIDATE, candidate_id=found) if found else None
+
+
+def _from_candidate(item: dict) -> SkillMapping | None:
+    """The mapping of a candidate as SSKS describes it; None when the item is malformed."""
+    status = item.get("review_status")
+    if status == "APPROVED":
+        return _verified(item.get("canonical_id"), item.get("canonical_preferred_name"))
+    if status == "PENDING":
+        return _pending(item.get("candidate_entity_id"))
+    return SkillMapping(UNMAPPED) if status == "REJECTED" else None
+
+
+def _lookup(item: dict) -> Lookup | None:
+    """SSKS's normalization answer for one name; None when the item is malformed."""
+    status = item.get("status")
+    if status == "MATCHED":
+        mapping = _verified(item.get("canonical_id"), item.get("preferred_name"))
+        return Lookup(mapping, None) if mapping else None
+    if status not in ("SUGGESTED", "UNMATCHED"):
+        return None
+    suggestions = [s for s in _dicts(item.get("suggestions"))
+                   if _text(s.get("canonical_id")) and _text(s.get("preferred_name"))]
+    if suggestions:
+        return Lookup(None, {"status": "SUGGESTED", "matching_method": "FUZZY_SUGGESTION",
+                             "suggestions": suggestions[:10]})
+    return Lookup(None, {"status": "UNMATCHED", "matching_method": None, "suggestions": []})
 
 
 class SsksResolver:
@@ -287,13 +379,11 @@ class SsksResolver:
         unknown = [key for key in by_key if key not in self._known]
         if unknown:
             lookups = await self.client.normalize([by_key[key] for key in unknown])
-            if lookups is None:
-                unknown = []  # SSKS down: ask again with the next build
             proposals = 0
             for key in unknown:
                 lookup = lookups.get(by_key[key])
                 if lookup is None:
-                    continue
+                    continue  # no answer: ask again with the next build
                 if lookup.mapping is not None:
                     self._remember(key, lookup.mapping)
                 elif proposals < self.max_proposals:
@@ -310,13 +400,13 @@ class SsksResolver:
         if not due:
             return
         answers = await self.client.statuses(list(due))
-        if answers is None:
-            return  # SSKS down: keep the pending answer for now
         for candidate_id, key in due.items():
-            if candidate_id in answers:
-                self._known[key] = (answers[candidate_id], self.now())
-            else:
+            if candidate_id not in answers:
+                continue  # no answer: keep it pending, still due with the next build
+            if answers[candidate_id] is None:
                 del self._known[key]  # SSKS lost it: propose again
+            else:
+                self._remember(key, answers[candidate_id])
 
 
 @lru_cache

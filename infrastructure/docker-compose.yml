@@ -189,6 +189,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://skill_profile_svc:${NEON_SKILL_PROFILE_PASSWORD:?Set NEON_SKILL_PROFILE_PASSWORD in infrastructure/.env}@${NEON_HOST:?Set NEON_HOST in infrastructure/.env}/skillaro?ssl=require
       # Light mode for PCs with little memory: false turns off the GLiNER layer (about 1 GB less).
       USE_NEURAL_EXTRACTION: ${EVIDENCE_SKILL_PROFILE_USE_GLINER:-true}
+      # Live link to SSKS (same key C01 uses)
+      SSKS_URL: http://shared-skill-knowledge:8005/ssks
+      SSKS_SERVICE_KEY: ${SSKS_INTERNAL_SERVICE_KEY:-}
 
   api-gateway:
     image: nginx:1.28-alpine

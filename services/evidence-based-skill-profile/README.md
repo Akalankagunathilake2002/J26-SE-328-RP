@@ -25,7 +25,7 @@ C02's profiles can be compared directly with C01's industry profiles.
 | 6. Classify evidence context | SetFit model (v2) decides CV evidence types; v1 rules kept as baseline (labels being checked) |
 | 7. Evidence-fusion confidence scoring | ✅ Noisy-OR with Rank Order Centroid weights and an SMAA-style sensitivity analysis; student verification with task 8 |
 | 8. Generate and verify the student skill profile | 🟡 Each user's latest profile is saved in `profile_db` and shown again; verification next |
-| 9. Profile completeness and export to C03 | 🟡 Each build or review is saved as a new structured version for C03 in all five tables (`student_profiles`, `profile_skills`, `profile_evidence`, `education_records`, `experience_records`); education and experience found in CVs and reviewed by the student; skills linked to SSKS live; proficiency and completeness next |
+| 9. Profile completeness and export to C03 | 🟡 Each build or review is saved as a new structured version for C03 in all five tables (`student_profiles`, `profile_skills`, `profile_evidence`, `education_records`, `experience_records`); education and experience found in CVs and reviewed by the student; skills linked to SSKS live, one row per canonical skill; proficiency and completeness next |
 | 10. Test and evaluate | Not started |
 
 ## What is built so far
@@ -586,6 +586,7 @@ linked to the SSKS service while it is built (`app/profile/ssks_link.py`, client
 | The skill waits for review | `CANDIDATE`, with SSKS's `candidate_skill_id` |
 | An admin rejected it, or it refused the name | `UNMAPPED` (a phrase stays in `unlinked`) |
 | Nothing: switched off, unreachable or an error | As before SSKS was asked; asked again with the next build |
+| An answer C02 cannot read (no `results`, an invalid ID) | The same, for that skill only |
 
 Calls send SSKS's internal service key (`X-Internal-Service-Key`). A proposal names C02 as the
 source (`source_component` `C02`; `source_reference` the `C02-` ID, or `phrase`), and gives the
@@ -608,8 +609,16 @@ company's name outside the header) can still pass these checks; SSKS reviewers r
 
 - **Off by default.** It runs only when `SSKS_URL` is set. A failure never stops a profile from
   being built or saved: the profile is then kept as the dictionary built it.
+- **One failure stays small.** Names are looked up in groups of 50 and candidates checked in groups
+  of 500 (SSKS's limit). When a group fails or an item is malformed, the other answers are kept and
+  only the unanswered ones are asked again. A candidate is proposed again only when SSKS lists it in
+  `not_found_ids`, never because its answer was missing.
 - **No new tables.** Unlike C01, C02 keeps no table of its proposals: answers are kept in memory.
   SSKS merges repeated proposals of the same name, so after a restart C02 simply asks again.
+- **One row per canonical skill.** When SSKS says two skills of a profile are the same skill
+  (a `C02-` skill it knows under an `SK-` ID the profile already has, or two phrases waiting as
+  the same candidate), they become one skill with their evidence fused, so C03 never gets the same
+  skill twice in a version. Phrases are matched however they are written ("Docker", "docker").
 - **Page and C03 agree.** Linking happens before the profile is shown and saved, so the Skills
   Profile page and the rows for C03 list the same skills. Each skill shows `mapping_status`,
   `ssks_skill_id` (when SSKS knows a `C02-` skill under an `SK-` ID) and `candidate_skill_id`;
@@ -617,9 +626,8 @@ company's name outside the header) can still pass these checks; SSKS reviewers r
 - `scripts/export_for_ssks.py` still writes alias fixes for the SSKS owner, which the API does not
   cover.
 
-To switch it on in the team's Docker setup, `SSKS_URL=http://shared-skill-knowledge:8005/ssks`
-and `SSKS_SERVICE_KEY=${SSKS_INTERNAL_SERVICE_KEY}` are needed for this service in
-`infrastructure/docker-compose.yml` (not added yet). Tests use a fake SSKS
+In the team's Docker setup it is switched on by `SSKS_URL` and `SSKS_SERVICE_KEY` (the same key C01
+uses) in `infrastructure/docker-compose.yml`. Tests use a fake SSKS
 (`tests/test_ssks.py`); nothing is sent to a real service.
 
 ## Endpoints
