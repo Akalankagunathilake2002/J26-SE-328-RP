@@ -55,6 +55,11 @@ import {
   readinessApi,
   type RagExplanationResponse,
 } from "@/lib/readinessApi";
+import {
+  MAX_PLAN_SKILLS,
+  getDefaultSelectedSkillIds,
+  toggleSelectedSkillId,
+} from "@/lib/improvementPlanSelection";
 
 const emptySubscribe = () => () => {};
 
@@ -172,6 +177,9 @@ export function CareerReadinessResultContent({
   const [ragTargetId, setRagTargetId] = useState<string | undefined>(undefined);
   const [ragTargetLabel, setRagTargetLabel] = useState<string | null>(null);
   const [ragDetailsExpanded, setRagDetailsExpanded] = useState(false);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(() =>
+    data.status === "COMPLETED" ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+  );
 
   const currentKey = `${data.analysisId}-${data.roleName}`;
   if (currentKey !== activeDataKey) {
@@ -187,6 +195,9 @@ export function CareerReadinessResultContent({
     setRagTargetId(undefined);
     setRagTargetLabel(null);
     setRagDetailsExpanded(false);
+    setSelectedSkillIds(
+      data.status === "COMPLETED" ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+    );
   }
 
   // Non-blocking check for any previously saved overview explanation when opening a completed analysis
@@ -882,6 +893,45 @@ export function CareerReadinessResultContent({
                     : "Priority recommendations:"}
                 </p>
 
+                {data.prioritySkills.length > 0 && (
+                  <div className="mb-2.5 space-y-1 rounded-xl border border-[#efebe3] bg-[#faf8f4] px-2.5 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#141413]">
+                        {selectedSkillIds.length} of{" "}
+                        {Math.min(data.prioritySkills.length, MAX_PLAN_SKILLS)} skills selected
+                      </span>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={data.status !== "COMPLETED"}
+                          onClick={() =>
+                            setSelectedSkillIds(getDefaultSelectedSkillIds(data.prioritySkills))
+                          }
+                          className="cursor-pointer font-semibold text-[#4a2fd0] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {data.prioritySkills.length > MAX_PLAN_SKILLS
+                            ? `Select top ${MAX_PLAN_SKILLS}`
+                            : "Select all"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={data.status !== "COMPLETED" || selectedSkillIds.length === 0}
+                          onClick={() => setSelectedSkillIds([])}
+                          className="cursor-pointer font-semibold text-[#5f5f5f] hover:text-[#141413] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    {(selectedSkillIds.length >= MAX_PLAN_SKILLS ||
+                      data.prioritySkills.length > MAX_PLAN_SKILLS) && (
+                      <p className="text-[10px] text-[#5f5f5f]">
+                        Maximum {MAX_PLAN_SKILLS} skills per improvement plan.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-col gap-2">
                   {visiblePriorities.length === 0 ? (
                     <div className="rounded-xl border border-[#d8c7ff] bg-[#faf8ff] p-3 text-xs text-[#3d24b8]">
@@ -896,47 +946,65 @@ export function CareerReadinessResultContent({
                       </p>
                     </div>
                   ) : (
-                    visiblePriorities.map((item) => (
-                      <div
-                        key={item.skillId}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-2.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="grid size-5 shrink-0 place-items-center rounded-full bg-[#efe8ff] text-[11px] font-semibold text-[#4a2fd0]">
-                            {item.priorityRank}
-                          </span>
-                          <span
-                            className="truncate font-semibold text-[#141413]"
-                            title={item.skillName}
-                          >
-                            {item.skillName}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {humanizeSkillProficiency(item.requiredProficiency) && (
-                            <span className="text-[10px] font-medium text-[#5f5f5f]">
-                              {humanizeSkillProficiency(item.requiredProficiency)}
-                            </span>
-                          )}
-                          {data.status === "COMPLETED" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleLoadRagExplanation(
-                                  "PRIORITY",
-                                  false,
-                                  item.skillId,
-                                  item.skillName,
+                    visiblePriorities.map((item) => {
+                      const isSelected = selectedSkillIds.includes(item.skillId);
+                      const isCheckboxDisabled =
+                        data.status !== "COMPLETED" ||
+                        (!isSelected && selectedSkillIds.length >= MAX_PLAN_SKILLS);
+                      return (
+                        <div
+                          key={item.skillId}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-[#efebe3] bg-[#faf8f4] p-2.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={isCheckboxDisabled}
+                              onChange={() =>
+                                setSelectedSkillIds((prev) =>
+                                  toggleSelectedSkillId(prev, item.skillId),
                                 )
                               }
-                              className="cursor-pointer text-[11px] font-semibold text-[#4a2fd0] hover:underline"
+                              aria-label={`Select ${item.skillName} for improvement plan`}
+                              className="size-3.5 shrink-0 cursor-pointer accent-[#4a2fd0] disabled:cursor-not-allowed disabled:opacity-50"
+                            />
+                            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-[#efe8ff] text-[11px] font-semibold text-[#4a2fd0]">
+                              {item.priorityRank}
+                            </span>
+                            <span
+                              className="truncate font-semibold text-[#141413]"
+                              title={item.skillName}
                             >
-                              Explain
-                            </button>
-                          )}
+                              {item.skillName}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {humanizeSkillProficiency(item.requiredProficiency) && (
+                              <span className="text-[10px] font-medium text-[#5f5f5f]">
+                                {humanizeSkillProficiency(item.requiredProficiency)}
+                              </span>
+                            )}
+                            {data.status === "COMPLETED" && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleLoadRagExplanation(
+                                    "PRIORITY",
+                                    false,
+                                    item.skillId,
+                                    item.skillName,
+                                  )
+                                }
+                                className="cursor-pointer text-[11px] font-semibold text-[#4a2fd0] hover:underline"
+                              >
+                                Explain
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
