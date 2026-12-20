@@ -1,6 +1,7 @@
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -231,6 +232,12 @@ def percentage_to_unit_readiness_score(
     return round(pct / 100.0, 4)
 
 
+def _round_optional_unit(value: Any) -> float | None:
+    if value is None:
+        return None
+    return round(float(value), 4)
+
+
 # Convert prioritized results into the agreed external C04 target payload structure
 def format_c04_payload(
     priority_skills: Sequence[PrioritySkillResult],
@@ -242,6 +249,17 @@ def format_c04_payload(
     *,
     readiness_percentage: float | None = None,
     score_scale: str = "PERCENTAGE",
+    analysis_type: str | None = None,
+    vacancy_id: UUID | str | None = None,
+    career_level: str | None = None,
+    industry_profile_id: UUID | str | None = None,
+    user_skill_profile_id: UUID | str | None = None,
+    profile_version_id: str | None = None,
+    industry_profile_version: str | None = None,
+    scoring_config_version: str | None = None,
+    generated_at: datetime | str | None = None,
+    skill_evidence_by_req_id: Mapping[str, Mapping[str, Any]] | None = None,
+    include_extended: bool = False,
 ) -> dict[str, Any]:
     normalized_score: float | None
     if readiness_percentage is not None:
@@ -277,21 +295,85 @@ def format_c04_payload(
     else:
         normalized_score = None
 
-    return {
+    # Only include additive C04 fields when requested or when enriched metadata is supplied
+    emit_extended = include_extended or any(
+        val is not None
+        for val in (
+            analysis_type,
+            vacancy_id,
+            career_level,
+            industry_profile_id,
+            user_skill_profile_id,
+            profile_version_id,
+            industry_profile_version,
+            scoring_config_version,
+            generated_at,
+            skill_evidence_by_req_id,
+        )
+    )
+
+    priority_items: list[dict[str, Any]] = []
+    for item in priority_skills:
+        skill_entry: dict[str, Any] = {
+            "skillId": item.required_canonical_skill_id,
+            "skillName": item.required_skill_name,
+            "priorityRank": item.priority_rank,
+            "learningPriority": round(float(item.learning_priority), 4),
+            "gap": round(float(item.capability_gap), 4),
+            "requiredProficiencyLevel": item.required_proficiency_level,
+        }
+        if emit_extended:
+            ev = (
+                skill_evidence_by_req_id.get(str(item.industry_requirement_id), {})
+                if skill_evidence_by_req_id is not None
+                else {}
+            )
+            skill_entry.update(
+                {
+                    "gapLevel": item.gap_classification,
+                    "currentProficiencyLevel": ev.get("currentProficiencyLevel"),
+                    "evidenceSource": ev.get("evidenceSource"),
+                    "confidence": _round_optional_unit(ev.get("confidence")),
+                    "demandWeight": _round_optional_unit(item.demand_weight),
+                    "studentProficiency": _round_optional_unit(item.student_proficiency),
+                    "requiredProficiency": _round_optional_unit(item.required_proficiency),
+                }
+            )
+        priority_items.append(skill_entry)
+
+    payload: dict[str, Any] = {
         "analysisId": str(analysis_id) if analysis_id is not None else None,
         "user_id": str(user_id) if user_id is not None else None,
         "roleId": str(role_id) if role_id is not None else None,
         "roleName": str(role_name),
         "readinessScore": normalized_score,
-        "prioritySkills": [
-            {
-                "skillId": item.required_canonical_skill_id,
-                "skillName": item.required_skill_name,
-                "priorityRank": item.priority_rank,
-                "learningPriority": round(float(item.learning_priority), 4),
-                "gap": round(float(item.capability_gap), 4),
-                "requiredProficiencyLevel": item.required_proficiency_level,
-            }
-            for item in priority_skills
-        ],
+        "prioritySkills": priority_items,
     }
+
+    if emit_extended:
+        generated_val = (
+            generated_at.isoformat()
+            if isinstance(generated_at, datetime)
+            else generated_at
+        )
+        payload.update(
+            {
+                "analysisType": analysis_type,
+                "vacancyId": str(vacancy_id) if vacancy_id is not None else None,
+                "careerLevel": career_level,
+                "industryProfileId": (
+                    str(industry_profile_id) if industry_profile_id is not None else None
+                ),
+                "userSkillProfileId": (
+                    str(user_skill_profile_id)
+                    if user_skill_profile_id is not None
+                    else None
+                ),
+                "profileVersionId": profile_version_id,
+                "industryProfileVersion": industry_profile_version,
+                "scoringConfigVersion": scoring_config_version,
+                "generatedAt": generated_val,
+            }
+        )
+
+    return payload
