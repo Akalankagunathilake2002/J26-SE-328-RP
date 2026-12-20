@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
   BarChart3,
   Briefcase,
   CheckCircle2,
@@ -60,6 +62,10 @@ import {
   getDefaultSelectedSkillIds,
   toggleSelectedSkillId,
 } from "@/lib/improvementPlanSelection";
+import {
+  improvementPlanFor,
+  startImprovementPlan,
+} from "@/app/actions/improvementPlans";
 
 const emptySubscribe = () => () => {};
 
@@ -149,6 +155,12 @@ export function classifyRagError(err: unknown): RagErrorState {
   };
 }
 
+interface ExistingPlanInfo {
+  planId: string;
+  skillsCompleted: number;
+  skills: number;
+}
+
 export function CareerReadinessResultContent({
   data,
   studentName,
@@ -158,8 +170,10 @@ export function CareerReadinessResultContent({
   studentName?: string;
   onClose: () => void;
 }) {
+  const router = useRouter();
   const isVacancy = data.profileType === "VACANCY";
   const defaultRagType: RagContextType = isVacancy ? "VACANCY" : "OVERALL";
+  const canPlan = data.status === "COMPLETED" && data.prioritySkills.length > 0;
 
   const [activeDataKey, setActiveDataKey] = useState<string>("");
   const [showAllMatched, setShowAllMatched] = useState(false);
@@ -178,8 +192,12 @@ export function CareerReadinessResultContent({
   const [ragTargetLabel, setRagTargetLabel] = useState<string | null>(null);
   const [ragDetailsExpanded, setRagDetailsExpanded] = useState(false);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(() =>
-    data.status === "COMPLETED" ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+    canPlan ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
   );
+  const [existingPlan, setExistingPlan] = useState<ExistingPlanInfo | null>(null);
+  const [isCheckingPlan, setIsCheckingPlan] = useState<boolean>(canPlan);
+  const [isStartingPlan, setIsStartingPlan] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
 
   const currentKey = `${data.analysisId}-${data.roleName}`;
   if (currentKey !== activeDataKey) {
@@ -196,9 +214,40 @@ export function CareerReadinessResultContent({
     setRagTargetLabel(null);
     setRagDetailsExpanded(false);
     setSelectedSkillIds(
-      data.status === "COMPLETED" ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+      canPlan ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
     );
+    setExistingPlan(null);
+    setIsCheckingPlan(canPlan);
+    setIsStartingPlan(false);
+    setPlanError(null);
   }
+
+  // Non-blocking check for an existing C04 improvement plan for this analysis
+  useEffect(() => {
+    if (!data?.analysisId || data.status !== "COMPLETED" || data.prioritySkills.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    improvementPlanFor(data.analysisId)
+      .then((plan) => {
+        if (!cancelled) {
+          setExistingPlan(plan);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setExistingPlan(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsCheckingPlan(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.analysisId, data?.status, data?.prioritySkills.length]);
 
   // Non-blocking check for any previously saved overview explanation when opening a completed analysis
   useEffect(() => {
@@ -329,6 +378,39 @@ export function CareerReadinessResultContent({
       );
     } finally {
       setIsDownloading(false);
+    }
+  };
+
+  const handleStartImprovementPlan = async () => {
+    if (
+      isStartingPlan ||
+      !data?.analysisId ||
+      data.status !== "COMPLETED" ||
+      selectedSkillIds.length === 0
+    ) {
+      return;
+    }
+    setIsStartingPlan(true);
+    setPlanError(null);
+    try {
+      const res = await startImprovementPlan(
+        data.analysisId,
+        selectedSkillIds.slice(0, MAX_PLAN_SKILLS),
+      );
+      if (res.planId) {
+        onClose();
+        router.push(`/edu-assistant?plan=${encodeURIComponent(res.planId)}`);
+        return;
+      }
+      setPlanError(res.error || "Unable to start improvement plan right now. Please try again.");
+      setIsStartingPlan(false);
+    } catch (err) {
+      setPlanError(
+        err instanceof Error
+          ? err.message
+          : "Unable to start improvement plan right now. Please try again.",
+      );
+      setIsStartingPlan(false);
     }
   };
 
@@ -903,7 +985,7 @@ export function CareerReadinessResultContent({
                       <div className="flex items-center gap-2.5">
                         <button
                           type="button"
-                          disabled={data.status !== "COMPLETED"}
+                          disabled={data.status !== "COMPLETED" || isStartingPlan}
                           onClick={() =>
                             setSelectedSkillIds(getDefaultSelectedSkillIds(data.prioritySkills))
                           }
@@ -915,7 +997,11 @@ export function CareerReadinessResultContent({
                         </button>
                         <button
                           type="button"
-                          disabled={data.status !== "COMPLETED" || selectedSkillIds.length === 0}
+                          disabled={
+                            data.status !== "COMPLETED" ||
+                            isStartingPlan ||
+                            selectedSkillIds.length === 0
+                          }
                           onClick={() => setSelectedSkillIds([])}
                           className="cursor-pointer font-semibold text-[#5f5f5f] hover:text-[#141413] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                         >
@@ -950,6 +1036,7 @@ export function CareerReadinessResultContent({
                       const isSelected = selectedSkillIds.includes(item.skillId);
                       const isCheckboxDisabled =
                         data.status !== "COMPLETED" ||
+                        isStartingPlan ||
                         (!isSelected && selectedSkillIds.length >= MAX_PLAN_SKILLS);
                       return (
                         <div
@@ -1019,6 +1106,65 @@ export function CareerReadinessResultContent({
                     ? "Show less"
                     : `Show all (${data.prioritySkills.length})`}
                 </button>
+              )}
+
+              {canPlan && (
+                <div className="mt-3 space-y-2 border-t border-[#efebe3] pt-3">
+                  {isCheckingPlan && !existingPlan && (
+                    <p className="text-[11px] text-[#5f5f5f]">Checking for a saved plan…</p>
+                  )}
+
+                  {existingPlan && (
+                    <div className="space-y-0.5 text-[11px] text-[#5f5f5f]">
+                      <p className="font-semibold text-[#3d24b8]">
+                        Saved plan: {existingPlan.skillsCompleted}/{existingPlan.skills} skills completed
+                      </p>
+                      <p>Your selected skills will be used to update your existing plan.</p>
+                    </div>
+                  )}
+
+                  {planError && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eabebe] bg-[#fdf2f2] p-2.5 text-[11px] font-medium text-[#842a2a]"
+                    >
+                      <span>{planError}</span>
+                      <button
+                        type="button"
+                        disabled={isStartingPlan || selectedSkillIds.length === 0}
+                        onClick={handleStartImprovementPlan}
+                        className="cursor-pointer rounded-lg border border-[#d9d3c6] bg-white px-2 py-0.5 font-semibold text-[#141413] hover:bg-[#f4f2ee] disabled:opacity-50"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={
+                      isStartingPlan ||
+                      selectedSkillIds.length === 0 ||
+                      data.status !== "COMPLETED"
+                    }
+                    onClick={handleStartImprovementPlan}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#4a2fd0] bg-[#efe8ff] px-4 py-2 text-xs font-semibold text-[#3d24b8] transition hover:bg-[#e5daff] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isStartingPlan ? (
+                      <>
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        <span>{existingPlan ? "Opening plan..." : "Starting plan..."}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          {existingPlan ? "Continue Improvement Plan" : "Start Improvement Plan"}
+                        </span>
+                        <ArrowRight className="size-3.5" aria-hidden="true" />
+                      </>
+                    )}
+                  </button>
+                </div>
               )}
             </div>
           </div>
