@@ -67,6 +67,10 @@ class Settings(BaseSettings):
 
     # RAG Parameters
     TOP_K: int = 4
+
+    # Improvement plans from C03's readiness analyses (app/api/v1/plan_router.py)
+    AUTH_URL: str = "http://auth-service:8006"                   # who is calling (/auth/me)
+    READINESS_URL: str = "http://readiness-engine:8010"          # C03: GET /readiness/analyses/{id}/c04
     CHUNK_SIZE: int = 600
     CHUNK_OVERLAP: int = 100
     RETRIEVAL_STRATEGY: Literal["hybrid_rrf", "dense_only", "sparse_only"] = "hybrid_rrf"

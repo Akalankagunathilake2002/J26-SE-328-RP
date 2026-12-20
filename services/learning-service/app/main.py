@@ -61,6 +61,12 @@ async def lifespan(app: FastAPI):
             await migrate_student_ids_to_uuid(conn, ["student_learning_sessions", "student_learning_queries",
                                                      "student_topic_progress", "edu_mastery", "edu_review_items"],
                                               settings.SERVICE_NAME)
+            # Columns the shared Neon schema (v2) has; older databases get them here
+            from sqlalchemy import text
+            await conn.execute(text("ALTER TABLE student_learning_sessions ADD COLUMN IF NOT EXISTS analysis_id UUID, "
+                                    "ADD COLUMN IF NOT EXISTS analysis_context JSONB"))
+            await conn.execute(text("ALTER TABLE student_topic_progress ADD COLUMN IF NOT EXISTS analysis_id UUID, "
+                                    "ADD COLUMN IF NOT EXISTS skill_id VARCHAR(50)"))
         print(f"[{settings.SERVICE_NAME}] Database tables verified successfully.")
 
         # Auto-seed educational curriculum documents if corpus is empty or needs update
