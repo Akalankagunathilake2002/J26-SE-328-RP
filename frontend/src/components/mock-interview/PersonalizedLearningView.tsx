@@ -16,6 +16,8 @@ import {
   type SourceCitation,
 } from "@/lib/ragApi";
 import SearchSelect from "./SearchSelect";
+import ImprovementPlanPanel from "./ImprovementPlanPanel";
+import type { ImprovementPlan } from "@/lib/improvementPlans";
 
 interface PersonalizedLearningViewProps {
   studentId: string;
@@ -25,6 +27,8 @@ interface PersonalizedLearningViewProps {
   learningPriority: string;
   /** A concept to teach straight away (e.g. "Learn this" from an interview report) */
   initialLearn?: string;
+  /** An improvement plan from a readiness analysis: its skill gaps, taught with the same lessons and quizzes */
+  plan?: ImprovementPlan;
 }
 
 type ChatItem =
@@ -55,6 +59,7 @@ export default function PersonalizedLearningView({
   skills,
   learningPriority,
   initialLearn,
+  plan,
 }: PersonalizedLearningViewProps) {
   const [topics, setTopics] = useState<LearningTopic[]>([]);
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -459,6 +464,9 @@ export default function PersonalizedLearningView({
 
         {/* Learning path */}
         <aside className="space-y-4">
+          {plan && (
+            <ImprovementPlanPanel plan={plan} mastery={mastery} busy={!!busy} activeTopic={activeTopic} onTeach={(skill, level) => teach(skill, level)} />
+          )}
           <div className="space-y-3 border-2 border-ink bg-white p-4 shadow-[4px_4px_0_var(--color-ink)]">
             <h3 className="flex items-center gap-2 font-condensed text-base font-bold uppercase tracking-wider text-ink">
               <Sparkles className="size-4" /> Learning path
