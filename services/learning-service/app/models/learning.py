@@ -58,6 +58,10 @@ class StudentLearningSession(Base):
     student_id = Column(StudentId, nullable=False, index=True)
     target_role = Column(String(100), nullable=False)
     session_title = Column(String(255), nullable=True)
+    # An improvement plan started from a C03 readiness analysis: the analysis it came from, and a snapshot of
+    # C03's payload with the skills the student chose (plan_router.py)
+    analysis_id = Column(UUID(as_uuid=True), nullable=True)
+    analysis_context = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
 
 
@@ -85,6 +89,9 @@ class StudentTopicProgress(Base):
     target_role = Column(String(100), nullable=False)
     queries_count = Column(Integer, default=1)
     status = Column(String(50), default="in_progress")  # in_progress, completed
+    # Set for a skill of an improvement plan: C03's analysis and the canonical skill id
+    analysis_id = Column(UUID(as_uuid=True), nullable=True)
+    skill_id = Column(String(50), nullable=True)
     last_studied_at = Column(DateTime(timezone=True), default=datetime.utcnow)
 
     __table_args__ = (

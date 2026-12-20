@@ -88,6 +88,9 @@ services:
   learning-service:
     build: ../services/learning-service
     environment:
+      # Improvement plans from C03: who is calling, and the readiness analysis (fetched as the student)
+      AUTH_URL: http://auth-service:8006
+      READINESS_URL: http://readiness-engine:${READINESS_ENGINE_PORT:-8010}
       POSTGRES_HOST: ${NEON_HOST:?Set NEON_HOST in infrastructure/.env}
       POSTGRES_PORT: 5432
       POSTGRES_USER: learning_svc
