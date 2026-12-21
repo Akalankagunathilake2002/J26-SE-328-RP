@@ -36,3 +36,22 @@ export function toggleSelectedSkillId(
   }
   return [...selectedIds, skillId];
 }
+
+/** Builds a state-reset key covering identity, status, and priority skill count. */
+export function buildModalStateKey(params: {
+  analysisId: string;
+  roleName: string;
+  status: string;
+  priorityCount: number;
+}): string {
+  return `${params.analysisId}-${params.roleName}-${params.status}-${params.priorityCount}`;
+}
+
+/** Formats visible vs total and selected skill counts for the Learning Priorities card. */
+export function formatPrioritySelectionSummary(
+  visibleCount: number,
+  totalCount: number,
+  selectedCount: number,
+): string {
+  return `Showing ${visibleCount} of ${totalCount} skills · ${selectedCount} selected`;
+}

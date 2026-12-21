@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   MAX_PLAN_SKILLS,
+  buildModalStateKey,
+  formatPrioritySelectionSummary,
   getDefaultSelectedSkillIds,
   toggleSelectedSkillId,
 } from "../src/lib/improvementPlanSelection.ts";
@@ -48,4 +50,60 @@ test("cannot select a 21st skill, but deselecting allows selecting another", () 
   const afterSelectNew = toggleSelectedSkillId(afterDeselect, "SK-21");
   assert.equal(afterSelectNew.length, 20);
   assert.equal(afterSelectNew.includes("SK-21"), true);
+});
+
+test("formatPrioritySelectionSummary reflects visible, total, and selected counts", () => {
+  assert.equal(
+    formatPrioritySelectionSummary(4, 14, 14),
+    "Showing 4 of 14 skills · 14 selected",
+  );
+  assert.equal(
+    formatPrioritySelectionSummary(14, 14, 5),
+    "Showing 14 of 14 skills · 5 selected",
+  );
+});
+
+test("buildModalStateKey changes on analysisId, roleName, status, or priorityCount change", () => {
+  const base = buildModalStateKey({
+    analysisId: "a1",
+    roleName: "Backend Developer",
+    status: "COMPLETED",
+    priorityCount: 5,
+  });
+  assert.notEqual(
+    base,
+    buildModalStateKey({
+      analysisId: "a2",
+      roleName: "Backend Developer",
+      status: "COMPLETED",
+      priorityCount: 5,
+    }),
+  );
+  assert.notEqual(
+    base,
+    buildModalStateKey({
+      analysisId: "a1",
+      roleName: "Data Analyst",
+      status: "COMPLETED",
+      priorityCount: 5,
+    }),
+  );
+  assert.notEqual(
+    base,
+    buildModalStateKey({
+      analysisId: "a1",
+      roleName: "Backend Developer",
+      status: "PENDING",
+      priorityCount: 0,
+    }),
+  );
+  assert.notEqual(
+    base,
+    buildModalStateKey({
+      analysisId: "a1",
+      roleName: "Backend Developer",
+      status: "COMPLETED",
+      priorityCount: 6,
+    }),
+  );
 });
