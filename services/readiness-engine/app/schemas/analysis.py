@@ -94,6 +94,42 @@ class PrioritySkillOut(BaseModel):
         None,
         description="Required industry proficiency tier (BEGINNER, INTERMEDIATE, ADVANCED), if available",
     )
+    gapLevel: str | None = Field(
+        None,
+        description="Gap classification status from readiness assessment (e.g. MISSING, PARTIALLY_COVERED)",
+    )
+    currentProficiencyLevel: str | None = Field(
+        None,
+        description="Student proficiency tier from matched profile skill (BEGINNER, INTERMEDIATE, ADVANCED), if available",
+    )
+    evidenceSource: str | None = Field(
+        None,
+        description="Source of student proficiency evidence (e.g. SELF_REPORTED, ASSESSMENT, INFERRED, NOT_ASSESSED)",
+    )
+    confidence: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Evidence confidence score on a 0-1 normalized scale",
+    )
+    demandWeight: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Industry demand weight for the skill requirement (0.0 to 1.0)",
+    )
+    studentProficiency: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Normalized student proficiency score (0.0 to 1.0)",
+    )
+    requiredProficiency: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Normalized required industry proficiency score (0.0 to 1.0)",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -112,6 +148,33 @@ class C04AnalysisResponse(BaseModel):
     baselineReadinessScore: float | None = Field(
         None,
         description="Baseline readiness score using exact matching only on a 0-1 normalized scale",
+    )
+    analysisType: str | None = Field(
+        None, description="Target analysis profile type (ROLE or VACANCY)"
+    )
+    vacancyId: str | None = Field(
+        None, description="Vacancy UUID string when analysisType is VACANCY"
+    )
+    careerLevel: str | None = Field(
+        None, description="Target career level (e.g. INTERN, JUNIOR, MID_LEVEL, SENIOR)"
+    )
+    industryProfileId: str | None = Field(
+        None, description="UUID string of the evaluated industry profile snapshot"
+    )
+    userSkillProfileId: str | None = Field(
+        None, description="UUID string of the evaluated student skill profile snapshot"
+    )
+    profileVersionId: str | None = Field(
+        None, description="Version identifier of the evaluated student skill profile"
+    )
+    industryProfileVersion: str | None = Field(
+        None, description="Version identifier of the evaluated industry profile"
+    )
+    scoringConfigVersion: str | None = Field(
+        None, description="Scoring configuration version used for this analysis"
+    )
+    generatedAt: datetime | None = Field(
+        None, description="Timestamp when the analysis completed"
     )
     prioritySkills: list[PrioritySkillOut] = Field(
         default_factory=list,

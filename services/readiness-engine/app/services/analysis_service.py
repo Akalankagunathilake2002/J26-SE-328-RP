@@ -677,6 +677,41 @@ class AnalysisService:
                 )
                 or str(industry_profile.id)
             )
+            c04_skill_evidence_by_req_id: dict[str, dict[str, Any]] = {}
+            for p in priorities:
+                req_key = str(p.industry_requirement_id)
+                match_res = matching_by_req_id.get(req_key)
+                readiness_item = readiness_by_req_id.get(req_key)
+                matched_stu = (
+                    student_skill_by_id.get(str(match_res.selected_student_skill_id))
+                    if match_res and match_res.selected_student_skill_id
+                    else None
+                )
+                c04_skill_evidence_by_req_id[req_key] = {
+                    "currentProficiencyLevel": (
+                        matched_stu.proficiency_level
+                        if matched_stu is not None
+                        else None
+                    ),
+                    "evidenceSource": (
+                        matched_stu.proficiency_source
+                        if matched_stu is not None
+                        else None
+                    ),
+                    "confidence": (
+                        float(readiness_item.evidence_confidence)
+                        if matched_stu is not None
+                        and readiness_item is not None
+                        and readiness_item.evidence_confidence is not None
+                        else (
+                            float(matched_stu.evidence_confidence)
+                            if matched_stu is not None
+                            and matched_stu.evidence_confidence is not None
+                            else None
+                        )
+                    ),
+                }
+
             c04_payload = format_c04_payload(
                 priority_skills=priorities,
                 role_name=role_title,
@@ -684,6 +719,16 @@ class AnalysisService:
                 analysis_id=analysis.analysis_id,
                 user_id=user_profile.user_id,
                 role_id=resolved_role_id,
+                analysis_type=industry_profile.profile_type,
+                vacancy_id=industry_profile.vacancy_id,
+                career_level=industry_profile.career_level,
+                industry_profile_id=industry_profile.id,
+                user_skill_profile_id=user_profile.id,
+                profile_version_id=user_profile.profile_version,
+                industry_profile_version=industry_profile.profile_version,
+                scoring_config_version=effective_scoring_version,
+                skill_evidence_by_req_id=c04_skill_evidence_by_req_id,
+                include_extended=True,
             )
             c04_payload["baselineReadinessScore"] = percentage_to_unit_readiness_score(
                 baseline_readiness.overall_readiness
@@ -884,6 +929,8 @@ class AnalysisService:
                 overall_readiness.total_included_demand_weight, 4
             )
             complete_time = datetime.now(UTC)
+            # Align C04 payload timestamp with the persisted Analysis.completed_at transition
+            c04_payload["generatedAt"] = complete_time.isoformat()
 
             c04_report = AnalysisReport(
                 id=uuid.uuid4(),

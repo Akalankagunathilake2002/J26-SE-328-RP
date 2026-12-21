@@ -535,6 +535,160 @@ async def get_analysis(
     )
 
 
+def _set_if_missing(target: dict[str, Any], key: str, value: Any) -> None:
+    if key not in target:
+        target[key] = value
+    elif target[key] is None and value is not None:
+        target[key] = value
+
+
+def _round_optional_decimal(value: Decimal | float | int | None) -> float | None:
+    if value is None:
+        return None
+    return round(float(value), 4)
+
+
+def _match_skill_result_for_priority(
+    item: dict[str, Any],
+    by_skill_id: dict[str, list[Any]],
+    by_skill_name: dict[str, list[Any]],
+) -> Any | None:
+    skill_id = str(item.get("skillId") or "").strip()
+    skill_name = str(item.get("skillName") or "").strip().lower()
+
+    if skill_id:
+        candidates = by_skill_id.get(skill_id, [])
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1 and skill_name:
+            narrowed = [
+                sr
+                for sr in candidates
+                if (getattr(getattr(sr, "industry_requirement", None), "standard_name", "") or "")
+                .strip()
+                .lower()
+                == skill_name
+            ]
+            if len(narrowed) == 1:
+                return narrowed[0]
+        return None
+
+    if skill_name:
+        candidates = by_skill_name.get(skill_name, [])
+        if len(candidates) == 1:
+            return candidates[0]
+    return None
+
+
+def _enrich_legacy_c04_payload(payload: dict[str, Any], analysis: Any) -> dict[str, Any]:
+    """Backfill additive C04 fields on read from eager-loaded analysis snapshots without mutating stored JSON."""
+    enriched = dict(payload)
+
+    ind_prof = getattr(analysis, "industry_profile", None)
+    stu_prof = getattr(analysis, "user_skill_profile", None)
+    completed_at = getattr(analysis, "completed_at", None)
+
+    top_level_defaults = {
+        "analysisType": getattr(ind_prof, "profile_type", None) if ind_prof is not None else None,
+        "vacancyId": (
+            str(ind_prof.vacancy_id)
+            if ind_prof is not None and getattr(ind_prof, "vacancy_id", None) is not None
+            else None
+        ),
+        "careerLevel": getattr(ind_prof, "career_level", None) if ind_prof is not None else None,
+        "industryProfileId": (
+            str(analysis.industry_profile_id)
+            if getattr(analysis, "industry_profile_id", None) is not None
+            else None
+        ),
+        "userSkillProfileId": (
+            str(analysis.user_skill_profile_id)
+            if getattr(analysis, "user_skill_profile_id", None) is not None
+            else None
+        ),
+        "profileVersionId": getattr(stu_prof, "profile_version", None) if stu_prof is not None else None,
+        "industryProfileVersion": (
+            getattr(ind_prof, "profile_version", None) if ind_prof is not None else None
+        ),
+        "scoringConfigVersion": getattr(analysis, "scoring_config_version", None),
+        "generatedAt": completed_at.isoformat() if completed_at is not None else None,
+    }
+    for key, val in top_level_defaults.items():
+        _set_if_missing(enriched, key, val)
+
+    by_skill_id: dict[str, list[Any]] = {}
+    by_skill_name: dict[str, list[Any]] = {}
+    for sr in getattr(analysis, "skill_results", None) or []:
+        req = getattr(sr, "industry_requirement", None)
+        if req is None:
+            continue
+        req_skill_id = str(getattr(req, "skill_id", "") or "").strip()
+        if req_skill_id:
+            by_skill_id.setdefault(req_skill_id, []).append(sr)
+        req_name = str(getattr(req, "standard_name", "") or "").strip().lower()
+        if req_name:
+            by_skill_name.setdefault(req_name, []).append(sr)
+
+    raw_skills = enriched.get("prioritySkills")
+    if isinstance(raw_skills, list):
+        enriched_skills: list[Any] = []
+        for item in raw_skills:
+            if not isinstance(item, dict):
+                enriched_skills.append(item)
+                continue
+            skill_copy = dict(item)
+            matched_sr = _match_skill_result_for_priority(skill_copy, by_skill_id, by_skill_name)
+            if matched_sr is not None:
+                matched_stu = getattr(matched_sr, "user_skill_profile_skill", None)
+                skill_defaults = {
+                    "gapLevel": getattr(matched_sr, "result_status", None),
+                    "currentProficiencyLevel": (
+                        getattr(matched_stu, "proficiency_level", None)
+                        if matched_stu is not None
+                        else None
+                    ),
+                    "evidenceSource": (
+                        getattr(matched_stu, "proficiency_source", None)
+                        if matched_stu is not None
+                        else None
+                    ),
+                    "confidence": _round_optional_decimal(
+                        getattr(matched_sr, "evidence_confidence", None)
+                        if getattr(matched_sr, "evidence_confidence", None) is not None
+                        else (
+                            getattr(matched_stu, "evidence_confidence", None)
+                            if matched_stu is not None
+                            else None
+                        )
+                    ),
+                    "demandWeight": _round_optional_decimal(
+                        getattr(matched_sr, "industry_weight", None)
+                    ),
+                    "studentProficiency": _round_optional_decimal(
+                        getattr(matched_sr, "user_proficiency_score", None)
+                    ),
+                    "requiredProficiency": _round_optional_decimal(
+                        getattr(matched_sr, "required_proficiency_score", None)
+                    ),
+                }
+            else:
+                skill_defaults = {
+                    "gapLevel": None,
+                    "currentProficiencyLevel": None,
+                    "evidenceSource": None,
+                    "confidence": None,
+                    "demandWeight": None,
+                    "studentProficiency": None,
+                    "requiredProficiency": None,
+                }
+            for key, val in skill_defaults.items():
+                _set_if_missing(skill_copy, key, val)
+            enriched_skills.append(skill_copy)
+        enriched["prioritySkills"] = enriched_skills
+
+    return enriched
+
+
 # Retrieve external C04 payload for completed analysis
 @router.get(
     "/{analysis_id}/c04",
@@ -562,7 +716,7 @@ async def get_analysis_c04(
 
     c04_report = _find_generated_report(list(analysis.reports), "C04_PAYLOAD")
     if c04_report:
-        return c04_report.report_payload
+        return _enrich_legacy_c04_payload(c04_report.report_payload, analysis)
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
