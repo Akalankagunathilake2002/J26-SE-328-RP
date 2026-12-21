@@ -59,14 +59,19 @@ import {
 } from "@/lib/readinessApi";
 import {
   MAX_PLAN_SKILLS,
+  applyPlanLookupResult,
   buildModalStateKey,
+  createInitialPlanSelectionState,
   formatPrioritySelectionSummary,
   getDefaultSelectedSkillIds,
+  isPlanSelectionModified,
   toggleSelectedSkillId,
+  type PlanSelectionState,
 } from "@/lib/improvementPlanSelection";
 import {
   improvementPlanFor,
   startImprovementPlan,
+  type ExistingImprovementPlan,
 } from "@/app/actions/improvementPlans";
 
 const emptySubscribe = () => () => {};
@@ -157,12 +162,6 @@ export function classifyRagError(err: unknown): RagErrorState {
   };
 }
 
-interface ExistingPlanInfo {
-  planId: string;
-  skillsCompleted: number;
-  skills: number;
-}
-
 export function CareerReadinessResultContent({
   data,
   studentName,
@@ -176,6 +175,12 @@ export function CareerReadinessResultContent({
   const isVacancy = data.profileType === "VACANCY";
   const defaultRagType: RagContextType = isVacancy ? "VACANCY" : "OVERALL";
   const canPlan = data.status === "COMPLETED" && data.prioritySkills.length > 0;
+  const currentKey = buildModalStateKey({
+    analysisId: data.analysisId,
+    roleName: data.roleName,
+    status: data.status,
+    prioritySkills: data.prioritySkills,
+  });
 
   const [activeDataKey, setActiveDataKey] = useState<string>("");
   const [showAllMatched, setShowAllMatched] = useState(false);
@@ -193,21 +198,14 @@ export function CareerReadinessResultContent({
   const [ragTargetId, setRagTargetId] = useState<string | undefined>(undefined);
   const [ragTargetLabel, setRagTargetLabel] = useState<string | null>(null);
   const [ragDetailsExpanded, setRagDetailsExpanded] = useState(false);
-  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(() =>
-    canPlan ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+  const [selectionState, setSelectionState] = useState<PlanSelectionState>(() =>
+    createInitialPlanSelectionState(currentKey, data.prioritySkills, canPlan),
   );
-  const [hasModifiedSelection, setHasModifiedSelection] = useState(false);
-  const [existingPlan, setExistingPlan] = useState<ExistingPlanInfo | null>(null);
+  const [existingPlan, setExistingPlan] = useState<ExistingImprovementPlan | null>(null);
   const [isCheckingPlan, setIsCheckingPlan] = useState<boolean>(canPlan);
   const [isStartingPlan, setIsStartingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
 
-  const currentKey = buildModalStateKey({
-    analysisId: data.analysisId,
-    roleName: data.roleName,
-    status: data.status,
-    priorityCount: data.prioritySkills.length,
-  });
   if (currentKey !== activeDataKey) {
     setActiveDataKey(currentKey);
     setShowAllMatched(false);
@@ -221,15 +219,17 @@ export function CareerReadinessResultContent({
     setRagTargetId(undefined);
     setRagTargetLabel(null);
     setRagDetailsExpanded(false);
-    setSelectedSkillIds(
-      canPlan ? getDefaultSelectedSkillIds(data.prioritySkills) : [],
+    setSelectionState(
+      createInitialPlanSelectionState(currentKey, data.prioritySkills, canPlan),
     );
-    setHasModifiedSelection(false);
     setExistingPlan(null);
     setIsCheckingPlan(canPlan);
     setIsStartingPlan(false);
     setPlanError(null);
   }
+
+  const selectedSkillIds = selectionState.selectedIds;
+  const hasModifiedSelection = isPlanSelectionModified(selectionState);
 
   // Non-blocking check for an existing C04 improvement plan for this analysis
   useEffect(() => {
@@ -237,11 +237,20 @@ export function CareerReadinessResultContent({
       return;
     }
     let cancelled = false;
+    const requestKey = currentKey;
+    const requestPrioritySkills = data.prioritySkills;
     improvementPlanFor(data.analysisId)
       .then((plan) => {
-        if (!cancelled) {
-          setExistingPlan(plan);
-        }
+        if (cancelled) return;
+        setExistingPlan(plan);
+        setSelectionState((prev) =>
+          applyPlanLookupResult(
+            prev,
+            requestKey,
+            plan?.selectedSkillIds ?? null,
+            requestPrioritySkills,
+          ),
+        );
       })
       .catch(() => {
         if (!cancelled) {
@@ -256,7 +265,7 @@ export function CareerReadinessResultContent({
     return () => {
       cancelled = true;
     };
-  }, [data?.analysisId, data?.status, data?.prioritySkills.length]);
+  }, [data?.analysisId, data?.status, data?.prioritySkills, currentKey]);
 
   // Non-blocking check for any previously saved overview explanation when opening a completed analysis
   useEffect(() => {
@@ -1007,8 +1016,11 @@ export function CareerReadinessResultContent({
                           type="button"
                           disabled={data.status !== "COMPLETED" || isStartingPlan}
                           onClick={() => {
-                            setSelectedSkillIds(getDefaultSelectedSkillIds(data.prioritySkills));
-                            setHasModifiedSelection(true);
+                            setSelectionState((prev) => ({
+                              ...prev,
+                              selectedIds: getDefaultSelectedSkillIds(data.prioritySkills),
+                              userEdited: true,
+                            }));
                           }}
                           className="cursor-pointer font-semibold text-[#4a2fd0] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                         >
@@ -1024,8 +1036,11 @@ export function CareerReadinessResultContent({
                             selectedSkillIds.length === 0
                           }
                           onClick={() => {
-                            setSelectedSkillIds([]);
-                            setHasModifiedSelection(true);
+                            setSelectionState((prev) => ({
+                              ...prev,
+                              selectedIds: [],
+                              userEdited: true,
+                            }));
                           }}
                           className="cursor-pointer font-semibold text-[#5f5f5f] hover:text-[#141413] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                         >
@@ -1080,10 +1095,11 @@ export function CareerReadinessResultContent({
                               checked={isSelected}
                               disabled={isCheckboxDisabled}
                               onChange={() => {
-                                setSelectedSkillIds((prev) =>
-                                  toggleSelectedSkillId(prev, item.skillId),
-                                );
-                                setHasModifiedSelection(true);
+                                setSelectionState((prev) => ({
+                                  ...prev,
+                                  selectedIds: toggleSelectedSkillId(prev.selectedIds, item.skillId),
+                                  userEdited: true,
+                                }));
                               }}
                               aria-label={`Select ${item.skillName} for improvement plan`}
                               className="size-3.5 shrink-0 cursor-pointer accent-[#4a2fd0] disabled:cursor-not-allowed disabled:opacity-50"
@@ -1150,8 +1166,8 @@ export function CareerReadinessResultContent({
                       </p>
                       <p>
                         {hasModifiedSelection
-                          ? "Your changed selection will update your saved plan when you continue."
-                          : "Continue opens your saved plan. Changing checkboxes above updates it."}
+                          ? "Selection changed — clicking Continue Improvement Plan will update your saved plan."
+                          : "Showing your saved plan's selected skills. Changing checkboxes above updates it."}
                       </p>
                     </>
                   )}
