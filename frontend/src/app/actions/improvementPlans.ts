@@ -24,12 +24,33 @@ export async function startImprovementPlan(analysisId: string, selectedSkillIds:
   }
 }
 
+export type ExistingImprovementPlan = {
+  planId: string;
+  skillsCompleted: number;
+  skills: number;
+  selectedSkillIds: string[];
+};
+
 /** The student's plan for an analysis, if they started one (for a "Continue plan" label) */
-export async function improvementPlanFor(analysisId: string): Promise<{ planId: string; skillsCompleted: number; skills: number } | null> {
+export async function improvementPlanFor(analysisId: string): Promise<ExistingImprovementPlan | null> {
   if (!/^[0-9a-f-]{36}$/i.test(analysisId)) return null;
   try {
     const plan = await planForAnalysis(analysisId);
-    return plan ? { planId: plan.plan_id, skillsCompleted: plan.skills_completed, skills: plan.skills.length } : null;
+    if (!plan) return null;
+    const seen = new Set<string>();
+    const selectedSkillIds: string[] = [];
+    for (const skill of Array.isArray(plan.skills) ? plan.skills : []) {
+      const id = typeof skill?.skillId === "string" ? skill.skillId.trim() : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      selectedSkillIds.push(id);
+    }
+    return {
+      planId: plan.plan_id,
+      skillsCompleted: plan.skills_completed,
+      skills: plan.skills.length,
+      selectedSkillIds,
+    };
   } catch {
     return null;
   }
