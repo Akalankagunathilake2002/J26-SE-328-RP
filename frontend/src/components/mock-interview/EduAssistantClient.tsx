@@ -1,10 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import PersonalizedLearningView from "./PersonalizedLearningView";
 import { ragApi } from "@/lib/ragApi";
 import SearchSelect from "./SearchSelect";
 import type { ImprovementPlan } from "@/lib/improvementPlans";
+
+/** What the plan tells the lessons and chat about the student: the plan's skills they already have some level
+ *  in (with that level, from C03) and its open gaps in C03's priority order, most urgent first */
+export function planContext(plan: ImprovementPlan | null | undefined): { skills: string[]; learningPriority: string } {
+  if (!plan) return { skills: [], learningPriority: "" };
+  const known = (level: string | null | undefined) => !!level && !/^(none|unknown|n\/a)$/i.test(level.trim());
+  const skills = plan.skills
+    .filter((s) => known(s.currentProficiencyLevel))
+    .map((s) => `${s.skillName} (${s.currentProficiencyLevel})`);
+  const open = plan.skills.filter((s) => !s.completed);
+  const learningPriority = (open.length ? open : plan.skills).map((s) => s.skillName).join(", ");
+  return { skills, learningPriority };
+}
 
 interface EduAssistantClientProps {
   studentId: string;
@@ -22,19 +35,23 @@ interface EduAssistantClientProps {
 export default function EduAssistantClient({ studentId, studentName, initialLearn, initialRole, plan, planError }: EduAssistantClientProps) {
   const [roles, setRoles] = useState<string[]>([]);
   const [role, setRole] = useState(initialRole ?? "");
+  const { skills, learningPriority } = useMemo(() => planContext(plan), [plan]);
 
   useEffect(() => {
     ragApi
       .getInterviewRoles()
-      .then((r) => {
-        const names = r.map((x) => x.role);
-        setRoles(names);
-        // A plan's role comes from C03; lessons are filtered by the curriculum's roles, so a role the
-        // curriculum doesn't know would hide most material: teach from all roles instead
-        if (plan && !names.includes(plan.target_role)) setRole((current) => (current === plan.target_role ? "" : current));
-      })
+      .then((r) => setRoles(r.map((x) => x.role)))
       .catch(() => setRoles([]));
-  }, [plan]);
+  }, []);
+
+  // The plan's role comes from C03 and stays selected even when the interview roles don't list it: the
+  // learning service teaches it from all the curriculum's material when no documents are written for it
+  const planRole = plan?.target_role;
+  const options = [
+    { value: "", label: "All roles" },
+    ...(planRole && !roles.includes(planRole) ? [{ value: planRole, label: `${planRole} (your readiness analysis)` }] : []),
+    ...roles.map((r) => ({ value: r, label: r })),
+  ];
 
   return (
     // mi-type: same typography as the mock interview page, see globals.css
@@ -49,7 +66,7 @@ export default function EduAssistantClient({ studentId, studentName, initialLear
           value={role}
           onChange={setRole}
           placeholder="Search roles…"
-          options={[{ value: "", label: "All roles" }, ...roles.map((r) => ({ value: r, label: r }))]}
+          options={options}
         />
         <span className="text-xs text-muted">Topic suggestions follow the role you pick.</span>
       </div>
@@ -66,8 +83,8 @@ export default function EduAssistantClient({ studentId, studentName, initialLear
         studentId={studentId}
         studentName={studentName}
         targetRole={role}
-        skills={[]}
-        learningPriority=""
+        skills={skills}
+        learningPriority={learningPriority}
         initialLearn={role === (initialRole ?? "") ? initialLearn : undefined}
         plan={plan ?? undefined}
       />

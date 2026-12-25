@@ -22,6 +22,9 @@ export type PlanSkill = {
   stages: Record<"beginner" | "intermediate" | "advanced", PlanStage>;
   completed: boolean;
   next_stage: "beginner" | "intermediate" | "advanced" | null;
+  /** This plan's own record: lessons studied in it and when (other plans for the same skill count separately) */
+  lessons_studied?: number;
+  last_studied_at?: string | null;
 };
 
 export type ImprovementPlan = {
