@@ -73,6 +73,12 @@ export default function ImprovementPlanPanel({
                     {s.gapLevel ? `${s.currentProficiencyLevel || s.requiredProficiencyLevel ? " · " : ""}${s.gapLevel.toLowerCase()} gap` : ""}
                   </p>
                 )}
+                {!!s.lessons_studied && (
+                  <p className="text-[11px] text-muted">
+                    {s.lessons_studied} lesson{s.lessons_studied === 1 ? "" : "s"} in this plan
+                    {s.last_studied_at ? ` · last ${new Date(s.last_studied_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : ""}
+                  </p>
+                )}
               </div>
               {s.next ? (
                 <button

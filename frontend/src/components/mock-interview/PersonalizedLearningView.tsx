@@ -203,7 +203,15 @@ export default function PersonalizedLearningView({
     });
     setBusy("lesson");
     try {
-      const lesson = await ragApi.eduLesson({ student_id: studentId, target_role: targetRole, current_skills: skills, topic, level, fresh });
+      const lesson = await ragApi.eduLesson({
+        student_id: studentId,
+        target_role: targetRole,
+        current_skills: skills,
+        topic,
+        level,
+        fresh,
+        plan_id: plan?.plan_id,
+      });
       push({ kind: "lesson", lesson });
       push({ kind: "quiz", topic, level, keyPoints: lesson.key_points });
     } catch (e) {

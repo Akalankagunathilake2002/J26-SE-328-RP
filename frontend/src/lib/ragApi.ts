@@ -463,8 +463,12 @@ async function apiError(res: Response, label: string): Promise<Error> {
   return new Error(`${label}: ${res.statusText || res.status}`);
 }
 
+// The student's own learning endpoints go through the Next.js server (app/api/learner), which adds their
+// session token: the learning service takes the student from it, never from the request
+const LEARNER = "/api/learner";
+
 async function postJson<T>(path: string, body: unknown, label: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(path.startsWith(LEARNER) ? path : `${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -479,7 +483,7 @@ export const apiUrl = (path: string) => (path.startsWith("http") ? path : `${API
 export const ragApi = {
   /** One turn of the Skillaro chat */
   async eduChat(payload: EduChatPayload): Promise<EduChatResponse> {
-    return postJson("/api/v1/learning/edu/chat", payload, "Skillaro chat error");
+    return postJson(`${LEARNER}/learning/edu/chat`, payload, "Skillaro chat error");
   },
 
   /** The chat reply as it's written: calls onDelta with each piece, resolves with the final reply */
@@ -488,7 +492,7 @@ export const ragApi = {
     onDelta: (text: string) => void,
     signal?: AbortSignal
   ): Promise<EduChatResponse> {
-    const res = await fetch(`${API_BASE}/api/v1/learning/edu/chat/stream`, {
+    const res = await fetch(`${LEARNER}/learning/edu/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify(payload),
@@ -530,8 +534,10 @@ export const ragApi = {
     topic: string;
     level: LessonLevel;
     fresh?: boolean;
+    /** Studying inside an improvement plan: counts toward that plan's progress for the skill */
+    plan_id?: string;
   }): Promise<EduLesson> {
-    return postJson("/api/v1/learning/edu/lesson", payload, "Skillaro lesson error");
+    return postJson(`${LEARNER}/learning/edu/lesson`, payload, "Skillaro lesson error");
   },
 
   async eduQuiz(payload: {
@@ -541,7 +547,7 @@ export const ragApi = {
     level: LessonLevel;
     key_points: string[];
   }): Promise<EduQuiz> {
-    return postJson("/api/v1/learning/edu/quiz", payload, "Skillaro quiz error");
+    return postJson(`${LEARNER}/learning/edu/quiz`, payload, "Skillaro quiz error");
   },
 
   async eduGrade(payload: {
@@ -554,7 +560,7 @@ export const ragApi = {
     guidance: string;
     answer: string;
   }): Promise<EduGrade> {
-    return postJson("/api/v1/learning/edu/grade", payload, "Skillaro marking error");
+    return postJson(`${LEARNER}/learning/edu/grade`, payload, "Skillaro marking error");
   },
 
   /** Saves a finished quiz; missed MCQs are scheduled for spaced review */
@@ -567,23 +573,23 @@ export const ragApi = {
     open_score?: number | null;
     missed_mcqs: EduMCQ[];
   }): Promise<EduMastery> {
-    return postJson("/api/v1/learning/edu/mastery", payload, "Skillaro progress error");
+    return postJson(`${LEARNER}/learning/edu/mastery`, payload, "Skillaro progress error");
   },
 
   async getMastery(studentId: string): Promise<EduMastery> {
-    const res = await fetch(`${API_BASE}/api/v1/learning/edu/mastery/${encodeURIComponent(studentId)}`);
+    const res = await fetch(`${LEARNER}/learning/edu/mastery/${encodeURIComponent(studentId)}`);
     if (!res.ok) throw await apiError(res, "Skillaro progress error");
     return res.json();
   },
 
   async getDueReviews(studentId: string): Promise<EduReviewItem[]> {
-    const res = await fetch(`${API_BASE}/api/v1/learning/edu/reviews/${encodeURIComponent(studentId)}`);
+    const res = await fetch(`${LEARNER}/learning/edu/reviews/${encodeURIComponent(studentId)}`);
     if (!res.ok) throw await apiError(res, "Skillaro review error");
     return res.json();
   },
 
   async answerReview(reviewId: string, correct: boolean): Promise<{ id: string; done: boolean; box: number; next_due_at: string | null }> {
-    return postJson(`/api/v1/learning/edu/reviews/${encodeURIComponent(reviewId)}/answer`, { correct }, "Skillaro review error");
+    return postJson(`${LEARNER}/learning/edu/reviews/${encodeURIComponent(reviewId)}/answer`, { correct }, "Skillaro review error");
   },
 
   async askLearning(payload: LearningQueryPayload): Promise<LearningResponse> {
@@ -682,7 +688,7 @@ export const ragApi = {
   },
 
   async fetchPlatformAnalytics(studentId: string): Promise<PlatformAnalyticsData> {
-    const res = await fetch(`${API_BASE}/api/v1/analytics/student-progress/${studentId}`);
+    const res = await fetch(`${LEARNER}/analytics/student-progress/${encodeURIComponent(studentId)}`);
     if (!res.ok) {
       throw new Error(`Analytics API error: ${res.statusText}`);
     }
@@ -690,7 +696,7 @@ export const ragApi = {
   },
 
   async getProgress(studentId: string) {
-    const res = await fetch(`${API_BASE}/api/v1/progress/${studentId}`);
+    const res = await fetch(`${LEARNER}/progress/${encodeURIComponent(studentId)}`);
     if (!res.ok) {
       throw new Error(`Progress API error: ${res.statusText}`);
     }
