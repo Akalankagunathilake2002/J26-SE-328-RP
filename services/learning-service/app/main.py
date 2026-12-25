@@ -28,6 +28,20 @@ async def _drop_corpus_if_dimension_changed(conn):
         await conn.execute(text("DROP TABLE IF EXISTS learning_documents"))
 
 
+def sql_statements(path):
+    """The statements of a SQL file, one by one (asyncpg runs one per call); $$ blocks are kept whole."""
+    out, current, quoted = [], [], False
+    for line in open(path).read().splitlines():
+        if not current and (not line.strip() or line.lstrip().startswith("--")):
+            continue
+        current.append(line)
+        quoted ^= line.count("$$") % 2 == 1
+        if not quoted and line.rstrip().endswith(";"):
+            out.append("\n".join(current))
+            current = []
+    return out
+
+
 async def migrate_student_ids_to_uuid(conn, tables, service_name):
     """Older databases (the local Docker one) store student ids as text; the models now use uuid like the
     shared Neon database. Converts a table's column only when every stored id is a valid uuid, so nothing
@@ -67,6 +81,9 @@ async def lifespan(app: FastAPI):
                                     "ADD COLUMN IF NOT EXISTS analysis_context JSONB"))
             await conn.execute(text("ALTER TABLE student_topic_progress ADD COLUMN IF NOT EXISTS analysis_id UUID, "
                                     "ADD COLUMN IF NOT EXISTS skill_id VARCHAR(50)"))
+            # Improvement plan keys (one plan per analysis, progress per plan); shared with the Neon migration
+            for statement in sql_statements(os.path.join(os.path.dirname(__file__), "core", "plan_keys.sql")):
+                await conn.execute(text(statement))
         print(f"[{settings.SERVICE_NAME}] Database tables verified successfully.")
 
         # Auto-seed educational curriculum documents if corpus is empty or needs update

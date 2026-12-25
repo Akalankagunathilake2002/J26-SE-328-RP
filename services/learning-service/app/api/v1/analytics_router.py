@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.core.database import get_db
+from app.integrations.callers import Caller, current_caller, own_student
 from app.models.learning import StudentTopicProgress, StudentLearningQuery
 from app.schemas.learning import PlatformAnalyticsSummary
 
@@ -11,9 +12,18 @@ router = APIRouter(prefix="/analytics", tags=["Platform Integration: Downstream 
 
 
 @router.get("/student-progress/{student_id}", response_model=PlatformAnalyticsSummary)
+async def student_platform_analytics(
+    student_id: str,
+    caller: Caller = Depends(current_caller),
+    db: AsyncSession = Depends(get_db)
+):
+    """The logged-in student's own summary (admins may read anyone's)."""
+    return await get_student_platform_analytics(own_student(student_id, caller), db)
+
+
 async def get_student_platform_analytics(
     student_id: str,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession
 ):
     """
     Standardized Downstream Interface Contract with Platform Analytics Dashboard.
@@ -57,10 +67,11 @@ async def get_student_platform_analytics(
 @router.post("/export-summary")
 async def export_analytics_summary(
     payload: Dict[str, Any],
+    caller: Caller = Depends(current_caller),
     db: AsyncSession = Depends(get_db)
 ):
     """Dispatches learning & mock interview progress metrics to downstream analytics subscribers."""
-    student_id = payload.get("student_id", "stu_1024")
+    student_id = own_student(str(payload.get("student_id") or caller.id), caller)
     summary = await get_student_platform_analytics(student_id=student_id, db=db)
     return {
         "status": "delivered",

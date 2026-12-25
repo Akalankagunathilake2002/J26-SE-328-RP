@@ -107,11 +107,13 @@ def test_plan_in_the_database():
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.core.database import Base
-    from app.models.learning import EduMastery, EduReviewItem, StudentLearningSession, StudentTopicProgress
+    from app.models.learning import (EduMastery, EduReviewItem, StudentLearningQuery, StudentLearningSession,
+                                     StudentTopicProgress)
 
     async def run():
         engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
-        tables = [m.__table__ for m in (StudentLearningSession, StudentTopicProgress, EduMastery, EduReviewItem)]
+        tables = [m.__table__ for m in (StudentLearningSession, StudentLearningQuery, StudentTopicProgress,
+                                        EduMastery, EduReviewItem)]
         async with engine.begin() as conn:
             await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables))
             await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
@@ -145,5 +147,175 @@ def test_plan_in_the_database():
         async with engine.begin() as conn:
             await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables))
         await engine.dispose()
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- the student comes from the login (audit item 3)
+def test_learning_endpoints_need_a_login():
+    c = TestClient(app)
+    other = str(uuid.uuid4())
+    for method, path in (("post", "/api/v1/learning/edu/lesson"), ("post", "/api/v1/learning/edu/chat"),
+                         ("post", "/api/v1/learning/edu/chat/stream"), ("post", "/api/v1/learning/edu/quiz"),
+                         ("post", "/api/v1/learning/edu/grade"), ("post", "/api/v1/learning/edu/mastery"),
+                         ("get", f"/api/v1/learning/edu/mastery/{other}"), ("get", f"/api/v1/learning/edu/reviews/{other}"),
+                         ("post", f"/api/v1/learning/edu/reviews/{other}/answer"), ("get", f"/api/v1/progress/{other}"),
+                         ("get", f"/api/v1/analytics/student-progress/{other}"), ("post", "/api/v1/analytics/export-summary")):
+        res = getattr(c, method)(path, json={}) if method == "post" else c.get(path)
+        assert res.status_code == 401, (path, res.status_code)
+
+
+def test_only_your_own_progress(client):
+    c = client()
+    other = str(uuid.uuid4())
+    for path in (f"/api/v1/learning/edu/mastery/{other}", f"/api/v1/learning/edu/reviews/{other}",
+                 f"/api/v1/progress/{other}", f"/api/v1/analytics/student-progress/{other}"):
+        assert c.get(path).status_code == 403, path
+
+
+def test_a_student_id_in_the_body_is_replaced(client, monkeypatch):
+    er = importlib.import_module("app.api.v1.edu_router")
+    seen = {}
+
+    async def record(db, req):
+        seen["student"] = req.student_id
+        return {"student_id": req.student_id, "entries": [], "reviews_due": 0}
+    monkeypatch.setattr(er.edu_assistant, "record_mastery", record)
+    res = client().post("/api/v1/learning/edu/mastery", json={
+        "student_id": str(uuid.uuid4()), "topic": "SQL", "level": "beginner", "mcq_correct": 1, "mcq_total": 2,
+        "missed_mcqs": []})
+    assert res.status_code == 200 and seen["student"] == STUDENT
+
+
+def test_sql_file_split_keeps_do_blocks_whole():
+    from app.main import sql_statements
+    statements = sql_statements(os.path.join(os.path.dirname(ip.__file__), "..", "core", "plan_keys.sql"))
+    assert len(statements) == 7 and all(s.rstrip().endswith(";") for s in statements)
+    assert any(s.startswith("DO $$") and s.rstrip().endswith("END $$;") for s in statements)
+
+
+# ---------------------------------------------------------------- database: keys, plan progress, migration
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="needs TEST_DATABASE_URL (an empty Postgres database)")
+def test_plan_keys_in_the_database():
+    from sqlalchemy import select, text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.core.database import Base
+    from app.main import sql_statements
+    from app.models.learning import (EduMastery, EduReviewItem, LearningDocument, StudentLearningQuery,
+                                     StudentLearningSession, StudentTopicProgress)
+    from app.services import vector_store
+
+    tables = [m.__table__ for m in (StudentLearningSession, StudentLearningQuery, StudentTopicProgress, EduMastery,
+                                    EduReviewItem)]
+    keys_sql = sql_statements(os.path.join(os.path.dirname(ip.__file__), "..", "core", "plan_keys.sql"))
+
+    async def run():
+        engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables))
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+        Session = async_sessionmaker(engine, expire_on_commit=False)
+
+        # 1. Two requests starting the same plan at once: one plan, both get it
+        async def start():
+            async with Session() as db:
+                plan, resumed = await ip.create_or_resume(db, STUDENT, ANALYSIS, payload(), ["SK_1", "SK_2"])
+                return plan.id, resumed
+        results = await asyncio.gather(*(start() for _ in range(6)))
+        assert len({pid for pid, _ in results}) == 1 and sum(not r for _, r in results) == 1
+        async with Session() as db:
+            assert await db.scalar(select(func_count()).select_from(StudentLearningSession)) == 1
+
+            # 2. A second analysis for the same role and skill: its own progress rows, nothing shared
+            second = uuid.uuid4()
+            plan2, _ = await ip.create_or_resume(db, STUDENT, second, payload(analysisId=str(second)), ["SK_1"])
+            plan1 = await ip.find_plan(db, STUDENT, ANALYSIS)
+            rows = (await db.execute(select(StudentTopicProgress).where(StudentTopicProgress.skill_id == "SK_1"))).scalars().all()
+            assert sorted(str(r.analysis_id) for r in rows) == sorted([str(ANALYSIS), str(second)])
+
+            # General learning on the same topic and role keeps its own row too
+            from app.services.progress_service import progress_service
+            await progress_service.record_query_progress(db, STUDENT, "Backend Developer", "q", "a", "SQL")
+            assert await db.scalar(select(func_count()).select_from(StudentTopicProgress).where(
+                StudentTopicProgress.topic == "SQL")) == 3
+
+            # A lesson studied in plan 2 counts for plan 2 only; another student's plan id is ignored
+            await ip.record_study(db, str(plan2.id), STUDENT, "sql")
+            await ip.record_study(db, str(plan2.id), str(uuid.uuid4()), "SQL")
+            d1, d2 = await ip.describe(db, plan1), await ip.describe(db, plan2)
+            assert d2["skills"][0]["lessons_studied"] == 1 and d2["skills"][0]["last_studied_at"]
+            assert d1["skills"][0]["lessons_studied"] == 0
+
+            # Completion is marked on the plan's own row
+            for level in ("beginner", "intermediate", "advanced"):
+                db.add(EduMastery(student_id=STUDENT, topic="SQL", level=level, mcq_correct=4, mcq_total=4))
+            await db.commit()
+            await ip.describe(db, plan2)
+            row2 = (await ip.plan_rows(db, plan2))["SK_1"]
+            general = (await db.execute(select(StudentTopicProgress).where(
+                StudentTopicProgress.topic == "SQL", StudentTopicProgress.analysis_id.is_(None)))).scalar_one()
+            assert row2.status == "completed" and general.status == "in_progress"
+
+        # 3. The migration on an older database: duplicate plans and the old full topic key
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP INDEX uq_learning_session_plan"))
+            await conn.execute(text("DROP INDEX uq_topic_progress_plan_skill"))
+            await conn.execute(text("DROP INDEX idx_student_topic_unique"))
+            # An old database's progress: one row per student, topic and role (a plan row among them)
+            await conn.execute(text("DELETE FROM student_topic_progress"))
+            await conn.execute(text("CREATE UNIQUE INDEX idx_student_topic_unique ON student_topic_progress "
+                                    "(student_id, topic, target_role)"))
+            await conn.execute(text("INSERT INTO student_topic_progress (id, student_id, topic, target_role, analysis_id, "
+                                    "skill_id) VALUES (:i, :s, 'SQL', 'R', :a, 'SK_1'), (:j, :s, 'Git', 'R', NULL, NULL)"),
+                               {"i": uuid.uuid4(), "j": uuid.uuid4(), "s": STUDENT, "a": ANALYSIS})
+            dup = uuid.uuid4()
+            older, newer = uuid.uuid4(), uuid.uuid4()
+            from datetime import datetime, timezone
+            for pid, when in ((older, datetime(2026, 12, 1, tzinfo=timezone.utc)), (newer, datetime(2026, 12, 2, tzinfo=timezone.utc))):
+                await conn.execute(text("INSERT INTO student_learning_sessions (id, student_id, target_role, analysis_id, "
+                                        "created_at) VALUES (:i, :s, 'R', :a, :w)"),
+                                   {"i": pid, "s": STUDENT, "a": dup, "w": when})
+            query_id = uuid.uuid4()
+            await conn.execute(text("INSERT INTO student_learning_queries (id, session_id, student_id, question, answer) "
+                                    "VALUES (:i, :p, :s, 'q', 'a')"), {"i": query_id, "p": older, "s": STUDENT})
+        for _ in range(2):                                     # safe to run again
+            async with engine.begin() as conn:
+                for statement in keys_sql:
+                    await conn.execute(text(statement))
+        async with engine.connect() as conn:
+            ids = (await conn.execute(text("SELECT id FROM student_learning_sessions WHERE analysis_id = :a"),
+                                      {"a": dup})).scalars().all()
+            assert ids == [newer]
+            assert (await conn.execute(text("SELECT session_id FROM student_learning_queries WHERE id = :i"),
+                                       {"i": query_id})).scalar() == newer
+            defs = dict((await conn.execute(text("SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN "
+                                                 "('student_learning_sessions', 'student_topic_progress')"))).all())
+            assert "WHERE (analysis_id IS NULL)" in defs["idx_student_topic_unique"]
+            assert (await conn.execute(text("SELECT count(*) FROM student_topic_progress"))).scalar() == 2
+            assert "WHERE (analysis_id IS NOT NULL)" in defs["uq_topic_progress_plan_skill"]
+            assert "WHERE (analysis_id IS NOT NULL)" in defs["uq_learning_session_plan"]
+
+        # 4. A role the curriculum doesn't name: retrieval and topics use all material instead of nothing
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: LearningDocument.__table__.create(c, checkfirst=True))
+            await conn.execute(text("DELETE FROM learning_documents"))
+            await conn.execute(text("INSERT INTO learning_documents (id, title, source, topic, target_role) VALUES "
+                                    "(:a, 'x', 's', 'SQL', 'Backend Developer'), (:b, 'y', 's', 'Git', 'All Roles')"),
+                               {"a": uuid.uuid4(), "b": uuid.uuid4()})
+        vector_store._role_cache.clear()
+        async with Session() as db:
+            assert await vector_store.curriculum_role(db, "Backend Developer") == "Backend Developer"
+            assert await vector_store.curriculum_role(db, "Junior Platform Reliability Engineer") is None
+            from app.services.edu_assistant import role_topics
+            assert set(await role_topics(db, "Junior Platform Reliability Engineer")) == {"SQL", "Git"}
+
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables + [LearningDocument.__table__]))
+        await engine.dispose()
+
+    def func_count():
+        from sqlalchemy import func
+        return func.count()
 
     asyncio.run(run())

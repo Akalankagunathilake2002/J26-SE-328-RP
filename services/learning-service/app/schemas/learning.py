@@ -180,7 +180,8 @@ class ChatMessage(BaseModel):
 
 
 class EduChatRequest(BaseModel):
-    student_id: str
+    # Ignored: the API uses the logged-in student (kept so older clients still validate)
+    student_id: Optional[str] = None
     target_role: str
     current_skills: List[str] = Field(default_factory=list)
     learning_priority: Optional[str] = None
@@ -201,7 +202,10 @@ class EduChatResponse(BaseModel):
 
 
 class LessonRequest(BaseModel):
-    student_id: str
+    # Ignored: the API uses the logged-in student (kept so older clients still validate)
+    student_id: Optional[str] = None
+    # Studying inside an improvement plan: counts toward that plan's progress for the skill
+    plan_id: Optional[str] = None
     target_role: str
     current_skills: List[str] = Field(default_factory=list)
     topic: str = Field(..., min_length=2, max_length=100)
@@ -230,7 +234,8 @@ class LessonResponse(BaseModel):
 
 
 class QuizRequest(BaseModel):
-    student_id: str
+    # Ignored: the API uses the logged-in student (kept so older clients still validate)
+    student_id: Optional[str] = None
     target_role: str
     topic: str = Field(..., min_length=2, max_length=100)
     level: LessonLevel = "beginner"
@@ -261,7 +266,8 @@ class QuizResponse(BaseModel):
 
 
 class GradeAnswerRequest(BaseModel):
-    student_id: str
+    # Ignored: the API uses the logged-in student (kept so older clients still validate)
+    student_id: Optional[str] = None
     target_role: str
     topic: str = Field(..., max_length=100)
     level: LessonLevel = "beginner"
@@ -281,7 +287,8 @@ class GradeAnswerResponse(BaseModel):
 
 # ---------------------------------------------------------------- Skillaro mastery and spaced repetition
 class MasteryRecordRequest(BaseModel):
-    student_id: str
+    # Ignored: the API uses the logged-in student (kept so older clients still validate)
+    student_id: Optional[str] = None
     topic: str = Field(..., min_length=2, max_length=100)
     level: LessonLevel
     mcq_correct: int = Field(..., ge=0)

@@ -1,7 +1,8 @@
 """Improvement plans: a student turns a C03 readiness analysis into learning in the Edu Assistant.
 
 A plan is a row of student_learning_sessions (analysis_id, analysis_context: C03's payload and the chosen
-skills) plus one student_topic_progress row per chosen skill (skill_id, analysis_id). Learning itself reuses the
+skills; unique per student and analysis) plus one student_topic_progress row per chosen skill (unique per
+student, analysis and skill, so two plans never share progress). Learning itself reuses the
 Edu Assistant: each skill is a lesson topic taught in three stages, checked by quizzes recorded in edu_mastery,
 with missed questions in edu_review_items. Nothing new is stored for progress; it is read from those tables."""
 import uuid
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.learning import EduMastery, EduReviewItem, StudentLearningSession, StudentTopicProgress
@@ -56,30 +58,36 @@ async def create_or_resume(db: AsyncSession, student_id: str, analysis_id: uuid.
             "analysisId", "analysisType", "vacancyId", "roleId", "roleName", "careerLevel", "readinessScore",
             "baselineReadinessScore", "profileVersionId", "scoringConfigVersion") if k in payload},
     }
-    plan = (await db.execute(select(StudentLearningSession).where(
-        StudentLearningSession.student_id == student_id, StudentLearningSession.analysis_id == analysis_id)
-        .order_by(StudentLearningSession.created_at.desc()).limit(1))).scalar_one_or_none()
-    resumed = plan is not None
-    if plan is None:
-        plan = StudentLearningSession(student_id=student_id, analysis_id=analysis_id, target_role=role)
-        db.add(plan)
-    plan.target_role = role
-    plan.session_title = f"Improvement plan: {role}"[:255]
-    plan.analysis_context = context
+    title = f"Improvement plan: {role}"[:255]
 
-    # One progress row per skill (the table's key is student + topic + role, so a later plan for the same
-    # skill and role takes the row over)
+    # The plan row: inserted unless the student already has one for this analysis. The unique index
+    # (uq_learning_session_plan) makes this atomic, so two requests at once still give one plan.
+    new_id = (await db.execute(
+        insert(StudentLearningSession)
+        .values(id=uuid.uuid4(), student_id=student_id, analysis_id=analysis_id, target_role=role,
+                session_title=title, analysis_context=context, created_at=datetime.now(timezone.utc))
+        .on_conflict_do_nothing(index_elements=["student_id", "analysis_id"],
+                                index_where=StudentLearningSession.analysis_id.isnot(None))
+        .returning(StudentLearningSession.id))).scalar_one_or_none()
+    resumed = new_id is None
+    plan = await find_plan(db, student_id, analysis_id)
+    if resumed:
+        plan.target_role, plan.session_title, plan.analysis_context = role, title, context
+
+    # This plan's own progress row per skill (uq_topic_progress_plan_skill): rows of other plans, and the
+    # student's general learning progress, are never touched
     for s in skills:
         topic = str(s["skillName"]).strip()[:100]
-        row = (await db.execute(select(StudentTopicProgress).where(
-            StudentTopicProgress.student_id == student_id, StudentTopicProgress.topic == topic,
-            StudentTopicProgress.target_role == role))).scalar_one_or_none()
-        if row is None:
-            row = StudentTopicProgress(student_id=student_id, topic=topic, target_role=role, queries_count=0,
-                                       status="in_progress")
-            db.add(row)
-        row.analysis_id, row.skill_id = analysis_id, str(s["skillId"])[:50]
+        stmt = insert(StudentTopicProgress).values(
+            id=uuid.uuid4(), student_id=student_id, analysis_id=analysis_id, skill_id=str(s["skillId"])[:50],
+            topic=topic, target_role=role, queries_count=0, status="in_progress",
+            last_studied_at=datetime.now(timezone.utc))
+        await db.execute(stmt.on_conflict_do_update(
+            index_elements=["student_id", "analysis_id", "skill_id"],
+            index_where=StudentTopicProgress.analysis_id.isnot(None),
+            set_={"topic": stmt.excluded.topic, "target_role": stmt.excluded.target_role}))
     await db.commit()
+    await db.refresh(plan)
     return plan, resumed
 
 
@@ -99,8 +107,37 @@ async def find_plan(db: AsyncSession, student_id: str, analysis_id: uuid.UUID) -
         .order_by(StudentLearningSession.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
+async def plan_rows(db: AsyncSession, plan: StudentLearningSession) -> Dict[str, StudentTopicProgress]:
+    """This plan's progress rows, by skill id."""
+    return {r.skill_id: r for r in (await db.execute(select(StudentTopicProgress).where(
+        StudentTopicProgress.student_id == plan.student_id,
+        StudentTopicProgress.analysis_id == plan.analysis_id))).scalars()}
+
+
+async def record_study(db: AsyncSession, plan_id: Optional[str], student_id: str, topic: str) -> None:
+    """A lesson studied inside a plan counts toward that plan's row for the skill (and no other plan's)."""
+    if not plan_id:
+        return
+    try:
+        plan = await get_plan(db, plan_id, student_id)
+    except HTTPException:
+        return                       # not this student's plan: nothing is recorded against it
+    wanted = topic.strip().lower()
+    skill = next((s for s in (plan.analysis_context or {}).get("skills") or []
+                  if str(s.get("skillName", "")).strip().lower() == wanted), None)
+    if not skill:
+        return
+    row = (await plan_rows(db, plan)).get(str(skill["skillId"])[:50])
+    if row is not None:
+        row.queries_count = (row.queries_count or 0) + 1
+        row.last_studied_at = datetime.now(timezone.utc)
+        await db.commit()
+
+
 async def describe(db: AsyncSession, plan: StudentLearningSession) -> Dict[str, Any]:
-    """The plan with each skill's progress: best quiz result per stage (Edu Assistant mastery records)."""
+    """The plan with each skill's progress: best quiz result per stage (Edu Assistant mastery records, the
+    student's results for that skill wherever they took the quiz), and this plan's own row (lessons studied
+    in the plan, last studied, status)."""
     ctx = plan.analysis_context or {}
     skills = ctx.get("skills") or []
     student = str(plan.student_id)
@@ -115,23 +152,23 @@ async def describe(db: AsyncSession, plan: StudentLearningSession) -> Dict[str, 
         EduReviewItem.student_id == student, EduReviewItem.done.is_(False),
         EduReviewItem.due_at <= datetime.now(timezone.utc), func.lower(EduReviewItem.topic).in_(topics))) or 0
 
-    out, completed_topics = [], []
+    rows = await plan_rows(db, plan)
+    out, changed = [], False
     for s in skills:
         name = str(s["skillName"]).strip()
         stages = {st: {"best_percent": best.get((name.lower(), st)),
                        "mastered": (best.get((name.lower(), st)) or 0) >= MASTERY_PERCENT} for st in STAGES}
         done = stages["advanced"]["mastered"]
-        if done:
-            completed_topics.append(name[:100])
         next_stage = next((st for st in STAGES if not stages[st]["mastered"]), None)
-        out.append({**s, "stages": stages, "completed": done, "next_stage": next_stage})
-
-    # Keep the progress rows' status in step (a skill is done once its advanced stage is passed)
-    if completed_topics:
-        for row in (await db.execute(select(StudentTopicProgress).where(
-                StudentTopicProgress.student_id == student, StudentTopicProgress.target_role == plan.target_role,
-                StudentTopicProgress.topic.in_(completed_topics), StudentTopicProgress.status != "completed"))).scalars():
-            row.status = "completed"
+        row = rows.get(str(s["skillId"])[:50])
+        # Keep this plan's row in step (a skill is done once its advanced stage is passed)
+        if row is not None and done and row.status != "completed":
+            row.status, changed = "completed", True
+        out.append({**s, "stages": stages, "completed": done, "next_stage": next_stage,
+                    "lessons_studied": row.queries_count if row else 0,
+                    # Only once a lesson has been studied in the plan (the row's creation time isn't study)
+                    "last_studied_at": row.last_studied_at.isoformat() if row and row.queries_count and row.last_studied_at else None})
+    if changed:
         await db.commit()
 
     analysis = ctx.get("analysis") or {}
