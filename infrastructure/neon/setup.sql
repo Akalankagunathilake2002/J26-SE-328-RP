@@ -945,3 +945,4 @@ GROUP BY n.nspname, n.nspowner ORDER BY n.nspname;
 -- Added after the v2 design (not generated): C04 vector search and indexes.
 \ir migrations/2026-11-29-c04-vector-search.sql
 \ir migrations/2026-11-29-c04-interview-invitations.sql
+\ir migrations/2026-12-25-c04-plan-keys.sql

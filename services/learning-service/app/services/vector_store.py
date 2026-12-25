@@ -7,6 +7,26 @@ from app.services.embedding_service import embedding_service
 from app.core.config import settings
 
 
+_ROLE_TTL_S = 600
+_role_cache: Dict[str, tuple] = {}
+
+
+async def curriculum_role(session: AsyncSession, target_role: Optional[str]) -> Optional[str]:
+    """The role to filter curriculum documents by: the role itself when some documents are written for it,
+    otherwise None (all material). A role from another component, such as a C03 readiness role the curriculum
+    doesn't name, would otherwise match only the shared documents. The role itself is still used in prompts."""
+    role = (target_role or "").strip()
+    if not role or role.lower() == "all":
+        return None
+    hit = _role_cache.get(role.lower())
+    if hit and time.monotonic() - hit[1] < _ROLE_TTL_S:
+        return role if hit[0] else None
+    known = bool(await session.scalar(select(func.count(LearningDocument.id)).where(
+        LearningDocument.target_role.ilike(f"%{role}%"), ~LearningDocument.target_role.ilike("%all%"))))
+    _role_cache[role.lower()] = (known, time.monotonic())
+    return role if known else None
+
+
 class VectorStoreService:
     @staticmethod
     async def search_dense_chunks(
@@ -239,6 +259,7 @@ class VectorStoreService:
         Defaults to Hybrid RRF.
         """
         strategy = settings.RETRIEVAL_STRATEGY
+        target_role = await curriculum_role(session, target_role)
         if strategy == "dense_only":
             return await cls.search_dense_chunks(session, query, target_role, limit=top_k)
         elif strategy == "sparse_only":

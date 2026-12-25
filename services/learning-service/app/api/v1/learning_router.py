@@ -6,6 +6,7 @@ from app.core.database import get_db
 from app.models.learning import LearningDocument
 from app.schemas.learning import LearningQueryRequest, LearningQueryResponse, LearningTopic
 from app.services.learning_rag import learning_rag_service
+from app.services.vector_store import curriculum_role
 from app.services.progress_service import progress_service
 from app.services.experiment_logger import experiment_logger
 
@@ -62,7 +63,8 @@ async def list_learning_topics(target_role: Optional[str] = None, db: AsyncSessi
     """Curriculum documents available for a role (same role filter as retrieval), so the frontend
     can suggest questions the assistant has material for."""
     stmt = select(LearningDocument.title, LearningDocument.topic, LearningDocument.target_role)
-    if target_role and target_role.lower() != "all":
+    target_role = await curriculum_role(db, target_role)
+    if target_role:
         stmt = stmt.where(or_(LearningDocument.target_role.ilike(f"%{target_role}%"),
                               LearningDocument.target_role.ilike("%all%")))
     rows = (await db.execute(stmt.order_by(LearningDocument.topic))).all()

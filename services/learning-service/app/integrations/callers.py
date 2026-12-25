@@ -33,6 +33,13 @@ async def current_caller(authorization: Optional[str] = Header(default=None)) ->
     return Caller(id=str(me["id"]), full_name=me["full_name"], email=me["email"], role=me.get("role", "user"), token=token)
 
 
+def own_student(student_id: str, caller: Caller) -> str:
+    """A student id from a URL: the caller's own, or anyone's for an admin."""
+    if student_id != caller.id and caller.role != "admin":
+        raise HTTPException(status_code=403, detail="You can only see your own learning progress.")
+    return student_id
+
+
 async def readiness_analysis(analysis_id: str, caller: Caller) -> dict:
     """C03's learning payload for one analysis (GET /readiness/analyses/{id}/c04), as the caller."""
     try:

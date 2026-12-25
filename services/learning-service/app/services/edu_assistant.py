@@ -27,6 +27,7 @@ from app.schemas.learning import (
     QuizRequest, QuizResponse, ReviewAnswerResponse, ReviewItem,
 )
 from app.services.learning_rag import LLMUnavailable, learning_rag_service
+from app.services.vector_store import curriculum_role
 
 ASSISTANT = "Skillaro"
 
@@ -76,6 +77,7 @@ def _clean(text: Any) -> str:
 async def role_topics(db: AsyncSession, target_role: str) -> List[str]:
     """Curriculum topics for a role (the same role filter as retrieval), most documents first."""
     stmt = select(LearningDocument.topic)
+    target_role = await curriculum_role(db, target_role)
     if target_role:
         stmt = stmt.where(or_(LearningDocument.target_role.ilike(f"%{target_role}%"),
                               LearningDocument.target_role.ilike("%all%")))
@@ -425,13 +427,13 @@ def next_box(box: int, correct: bool):
     return box, REVIEW_DAYS[box], False
 
 
-async def answer_review(db: AsyncSession, review_id: str, correct: bool) -> Optional[ReviewAnswerResponse]:
+async def answer_review(db: AsyncSession, review_id: str, correct: bool, student_id: str) -> Optional[ReviewAnswerResponse]:
     try:
         item = await db.get(EduReviewItem, uuid.UUID(review_id))
     except ValueError:
         return None
-    if not item:
-        return None
+    if not item or str(item.student_id) != student_id:
+        return None             # someone else's review question is as good as unknown
     now = datetime.now(timezone.utc)
     item.box, days, item.done = next_box(item.box, correct)
     item.last_reviewed_at = now

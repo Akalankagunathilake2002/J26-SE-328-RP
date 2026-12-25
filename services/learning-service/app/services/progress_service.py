@@ -48,7 +48,9 @@ class ProgressService:
         stmt = select(StudentTopicProgress).where(
             StudentTopicProgress.student_id == student_id,
             StudentTopicProgress.topic == topic,
-            StudentTopicProgress.target_role == target_role
+            StudentTopicProgress.target_role == target_role,
+            # General learning only: an improvement plan's rows are its own (improvement_plan.py)
+            StudentTopicProgress.analysis_id.is_(None)
         )
         result = await session.execute(stmt)
         progress_record = result.scalar_one_or_none()

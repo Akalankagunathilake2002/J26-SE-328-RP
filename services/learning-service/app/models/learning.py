@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from sqlalchemy import (
-    Boolean, Column, Float, String, Text, Integer, Numeric, DateTime, ForeignKey, Index
+    Boolean, Column, Float, String, Text, Integer, Numeric, DateTime, ForeignKey, Index, text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 from pgvector.sqlalchemy import Vector
@@ -64,6 +64,12 @@ class StudentLearningSession(Base):
     analysis_context = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
 
+    __table_args__ = (
+        # One improvement plan per student and analysis, even when two requests start it at once
+        Index("uq_learning_session_plan", "student_id", "analysis_id", unique=True,
+              postgresql_where=text("analysis_id IS NOT NULL")),
+    )
+
 
 class StudentLearningQuery(Base):
     __tablename__ = "student_learning_queries"
@@ -95,7 +101,12 @@ class StudentTopicProgress(Base):
     last_studied_at = Column(DateTime(timezone=True), default=datetime.utcnow)
 
     __table_args__ = (
-        Index("idx_student_topic_unique", "student_id", "topic", "target_role", unique=True),
+        # General learning: one row per student, topic and role
+        Index("idx_student_topic_unique", "student_id", "topic", "target_role", unique=True,
+              postgresql_where=text("analysis_id IS NULL")),
+        # An improvement plan's skills: one row per student, analysis and skill, so plans never share a row
+        Index("uq_topic_progress_plan_skill", "student_id", "analysis_id", "skill_id", unique=True,
+              postgresql_where=text("analysis_id IS NOT NULL")),
     )
 
 
