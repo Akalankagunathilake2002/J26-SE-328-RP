@@ -12,6 +12,7 @@ from app.models.analysis import (
     AnalysisSkillResult,
     AnalysisStatus,
 )
+from app.schemas.analysis import C04AnalysisResponse, PrioritySkillOut
 from app.services.explanation_service import (
     build_readiness_summary,
     build_skill_explanation,
@@ -535,7 +536,7 @@ def test_09_c04_retrieval_remains_unaffected(client, sync_session):
     assert c04_resp.status_code == 200
     c04_data = c04_resp.json()
 
-    expected_keys = {
+    original_top_keys = {
         "analysisId",
         "user_id",
         "roleId",
@@ -544,9 +545,17 @@ def test_09_c04_retrieval_remains_unaffected(client, sync_session):
         "prioritySkills",
         "baselineReadinessScore",
     }
-    assert set(c04_data.keys()) == expected_keys
+    assert original_top_keys.issubset(c04_data.keys())
+    assert set(c04_data.keys()) == set(C04AnalysisResponse.model_fields.keys())
+    C04AnalysisResponse.model_validate(c04_data)
     assert c04_data["analysisId"] == analysis_id
     assert c04_data["roleId"] == role_id
+    assert c04_data["roleName"] == "C04 Invariant Role"
+    assert c04_data["analysisType"] == "ROLE"
+    assert c04_data["vacancyId"] is None
+    assert 0.0 <= c04_data["readinessScore"] <= 1.0
+    for item in c04_data["prioritySkills"]:
+        assert set(item.keys()) == set(PrioritySkillOut.model_fields.keys())
 
 
 def test_10_missing_supporting_values_do_not_fabricate():

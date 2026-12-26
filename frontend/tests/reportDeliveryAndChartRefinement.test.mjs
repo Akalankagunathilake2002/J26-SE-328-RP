@@ -46,6 +46,17 @@ function compileModules() {
       },
     };`,
   );
+  // Stub Next.js router hooks and Server Actions used by CareerReadinessResultModal
+  fs.writeFileSync(
+    path.join(tmpBuildDir, "node_modules/next/navigation.js"),
+    `module.exports = {
+      useRouter() {
+        return { push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} };
+      },
+      usePathname() { return "/skill-analysis"; },
+      useSearchParams() { return new URLSearchParams(); },
+    };`,
+  );
   fs.writeFileSync(
     path.join(tmpBuildDir, "lib_auth_stub.js"),
     `module.exports = {
@@ -53,11 +64,19 @@ function compileModules() {
       async getCurrentUser() { return globalThis.__TEST_SESSION_USER__ ?? null; },
     };`,
   );
+  fs.writeFileSync(
+    path.join(tmpBuildDir, "actions_improvement_plans_stub.js"),
+    `module.exports = {
+      async improvementPlanFor() { return null; },
+      async startImprovementPlan() { return {}; },
+    };`,
+  );
 
   const filesToCompile = [
     "lib/studentProxy.ts",
     "lib/profileApi.ts",
     "lib/readinessApi.ts",
+    "lib/improvementPlanSelection.ts",
     "lib/assessmentPresentation.ts",
     "lib/reportGenerator.ts",
     "components/student/ui.tsx",
@@ -74,6 +93,12 @@ function compileModules() {
       if (subPath === "lib/auth") {
         const fromDir = path.dirname(path.join(tmpBuildDir, relFile));
         let rel = path.relative(fromDir, path.join(tmpBuildDir, "lib_auth_stub")).replace(/\\/g, "/");
+        if (!rel.startsWith(".")) rel = `./${rel}`;
+        return `from "${rel}"`;
+      }
+      if (subPath === "app/actions/improvementPlans") {
+        const fromDir = path.dirname(path.join(tmpBuildDir, relFile));
+        let rel = path.relative(fromDir, path.join(tmpBuildDir, "actions_improvement_plans_stub")).replace(/\\/g, "/");
         if (!rel.startsWith(".")) rel = `./${rel}`;
         return `from "${rel}"`;
       }
