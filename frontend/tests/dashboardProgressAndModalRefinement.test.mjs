@@ -36,10 +36,31 @@ function compileModules() {
     fs.writeFileSync(outFile, `module.exports = require(${JSON.stringify(target)});`);
   }
 
+  // Stub Next.js router hooks and Server Actions used by CareerReadinessResultModal
+  fs.mkdirSync(path.join(tmpBuildDir, "node_modules", "next"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpBuildDir, "node_modules", "next", "navigation.js"),
+    `module.exports = {
+      useRouter() {
+        return { push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} };
+      },
+      usePathname() { return "/skill-analysis"; },
+      useSearchParams() { return new URLSearchParams(); },
+    };`,
+  );
+  fs.writeFileSync(
+    path.join(tmpBuildDir, "actions_improvement_plans_stub.js"),
+    `module.exports = {
+      async improvementPlanFor() { return null; },
+      async startImprovementPlan() { return {}; },
+    };`,
+  );
+
   const filesToCompile = [
     "lib/profileApi.ts",
     "lib/assessmentPresentation.ts",
     "lib/readinessApi.ts",
+    "lib/improvementPlanSelection.ts",
     "lib/reportGenerator.ts",
     "components/student/ui.tsx",
     "components/skill-analysis/types.ts",
@@ -52,6 +73,12 @@ function compileModules() {
     const absInput = path.join(SRC_DIR, relFile);
     let sourceText = fs.readFileSync(absInput, "utf8");
     sourceText = sourceText.replace(/from\s+["']@\/([^"']+)["']/g, (_, subPath) => {
+      if (subPath === "app/actions/improvementPlans") {
+        const fromDir = path.dirname(path.join(tmpBuildDir, relFile));
+        let rel = path.relative(fromDir, path.join(tmpBuildDir, "actions_improvement_plans_stub")).replace(/\\/g, "/");
+        if (!rel.startsWith(".")) rel = `./${rel}`;
+        return `from "${rel}"`;
+      }
       const targetAbs = path.join(tmpBuildDir, subPath);
       const fromDir = path.dirname(path.join(tmpBuildDir, relFile));
       let rel = path.relative(fromDir, targetAbs).replace(/\\/g, "/");

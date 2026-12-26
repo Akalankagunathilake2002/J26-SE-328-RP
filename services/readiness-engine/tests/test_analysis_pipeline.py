@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models.analysis import Analysis
-from app.schemas.analysis import AnalysisCreateRequest
+from app.schemas.analysis import AnalysisCreateRequest, C04AnalysisResponse, PrioritySkillOut
 from app.services.analysis_service import AnalysisService
 from tests.mock_db import DEFAULT_TEST_USER_ID, SyncSqliteAsyncSession, run_coro
 
@@ -52,7 +52,7 @@ def test_03_c04_response_exact_field_names_and_casing(client):
     assert response.status_code == 201
     c04 = response.json()
 
-    expected_top_keys = {
+    original_top_keys = {
         "analysisId",
         "user_id",
         "roleId",
@@ -61,9 +61,16 @@ def test_03_c04_response_exact_field_names_and_casing(client):
         "prioritySkills",
         "baselineReadinessScore",
     }
-    assert set(c04.keys()) == expected_top_keys
+    assert original_top_keys.issubset(c04.keys())
+    assert set(c04.keys()) == set(C04AnalysisResponse.model_fields.keys())
+    C04AnalysisResponse.model_validate(c04)
+    assert c04["analysisType"] == "ROLE"
+    assert c04["vacancyId"] is None
+    assert isinstance(c04["generatedAt"], str)
+    assert 0.0 <= c04["readinessScore"] <= 1.0
+    assert 0.0 <= c04["baselineReadinessScore"] <= 1.0
 
-    expected_item_keys = {
+    original_item_keys = {
         "skillId",
         "skillName",
         "priorityRank",
@@ -72,12 +79,15 @@ def test_03_c04_response_exact_field_names_and_casing(client):
         "requiredProficiencyLevel",
     }
     for item in c04["prioritySkills"]:
-        assert set(item.keys()) == expected_item_keys
+        assert original_item_keys.issubset(item.keys())
+        assert set(item.keys()) == set(PrioritySkillOut.model_fields.keys())
         assert isinstance(item["skillId"], str)
         assert isinstance(item["skillName"], str)
         assert isinstance(item["priorityRank"], int)
         assert isinstance(item["learningPriority"], (int, float))
         assert isinstance(item["gap"], (int, float))
+        assert item["gapLevel"] in {"MISSING", "PARTIALLY_COVERED", "DEFICIENT"}
+        assert isinstance(item["demandWeight"], (int, float)) and 0.0 <= item["demandWeight"] <= 1.0
 
 
 def test_04_execution_order_and_intermediate_handoff(client):

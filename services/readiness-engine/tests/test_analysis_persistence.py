@@ -14,7 +14,7 @@ from app.models.analysis import (
     AnalysisReport,
     AnalysisSkillResult,
 )
-from app.schemas.analysis import AnalysisCreateRequest
+from app.schemas.analysis import AnalysisCreateRequest, C04AnalysisResponse, PrioritySkillOut
 from app.schemas.profile_validation import ProfileValidationError
 from app.services.analysis_service import AnalysisService
 from tests.mock_db import (
@@ -141,7 +141,7 @@ def test_04_persistence_of_c04_report_payload_and_casing(client, sync_session):
     assert report.generation_method == "SERIALIZED_PAYLOAD"
 
     data = report.report_payload
-    expected_top_keys = {
+    original_top_keys = {
         "analysisId",
         "user_id",
         "roleId",
@@ -150,13 +150,20 @@ def test_04_persistence_of_c04_report_payload_and_casing(client, sync_session):
         "prioritySkills",
         "baselineReadinessScore",
     }
-    assert set(data.keys()) == expected_top_keys
+    assert original_top_keys.issubset(data.keys())
+    assert set(data.keys()) == set(C04AnalysisResponse.model_fields.keys())
+    validated = C04AnalysisResponse.model_validate(data)
+    assert validated.analysisId == str(analysis_id)
     assert data["analysisId"] == str(analysis_id)
     assert data["roleId"] == "RL-000003"
     assert data["roleName"] == "Software Testing Intern"
+    assert data["analysisType"] == "ROLE"
+    assert data["vacancyId"] is None
+    assert isinstance(data["generatedAt"], str)
     assert 0.0 <= data["readinessScore"] <= 1.0
+    assert 0.0 <= data["baselineReadinessScore"] <= 1.0
 
-    expected_item_keys = {
+    original_item_keys = {
         "skillId",
         "skillName",
         "priorityRank",
@@ -165,9 +172,15 @@ def test_04_persistence_of_c04_report_payload_and_casing(client, sync_session):
         "requiredProficiencyLevel",
     }
     for item in data["prioritySkills"]:
-        assert set(item.keys()) == expected_item_keys
+        assert original_item_keys.issubset(item.keys())
+        assert set(item.keys()) == set(PrioritySkillOut.model_fields.keys())
         assert item["skillId"].startswith("SK-")
+        assert isinstance(item["skillName"], str)
         assert isinstance(item["priorityRank"], int)
+        assert 0.0 <= item["learningPriority"] <= 1.0
+        assert 0.0 <= item["gap"] <= 1.0
+        assert item["gapLevel"] in {"MISSING", "PARTIALLY_COVERED", "DEFICIENT"}
+        assert isinstance(item["demandWeight"], float) and 0.0 <= item["demandWeight"] <= 1.0
 
 
 def test_05_retrieval_through_both_get_endpoints_after_completion(client):
