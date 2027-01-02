@@ -36,7 +36,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -364,11 +364,15 @@ class SsksResolver:
                 self._remember(skill_id, await self.client.propose(self.skills[skill_id]))
         return {i: self._known[i][0] for i in wanted if i in self._known}
 
-    async def link_phrases(self, names: Iterable[str]) -> dict[str, SkillMapping]:
+    async def link_phrases(self, names: Iterable[str],
+                           notes: dict[str, str] | None = None) -> dict[str, SkillMapping]:
         """Phrase -> SSKS mapping: looked up first, proposed when SSKS does not know it.
 
-        At most `max_proposals` new proposals per call; the rest wait for the next build.
+        `notes` (phrase -> text) go with a proposal for the reviewer, such as C02's guess of the
+        skill the words mean. At most `max_proposals` new proposals per call; the rest wait for
+        the next build.
         """
+        note_of = {name_key(name): text for name, text in (notes or {}).items()}
         by_key = {}
         for name in names:
             if acceptable_name(name):
@@ -388,9 +392,12 @@ class SsksResolver:
                     self._remember(key, lookup.mapping)
                 elif proposals < self.max_proposals:
                     proposals += 1
-                    self._remember(key, await self.client.propose(ProposedSkill(
-                        reference="phrase", name=by_key[key],
-                        normalization_context=lookup.normalization_context)))
+                    note = note_of.get(name_key(by_key[key]))
+                    proposed = ProposedSkill(reference="phrase", name=by_key[key],
+                                             normalization_context=lookup.normalization_context)
+                    if note:
+                        proposed = replace(proposed, context=f"{proposed.context} {note}")
+                    self._remember(key, await self.client.propose(proposed))
         return {by_key[key]: self._known[key][0] for key in by_key if key in self._known}
 
     async def _recheck_pending(self, keys: list[str]) -> None:

@@ -6,8 +6,15 @@ rows C03 reads show the same skills:
 1. Phrases GLiNER found but the dictionary could not link (`unlinked`) are filtered (below) and
    looked up in SSKS. A phrase SSKS knows, or now holds as a candidate, becomes a skill of the
    profile like any other: its evidence is fused into one confidence (app/evidence/fusion.py).
-2. Every skill gets its SSKS mapping: SK- skills are VERIFIED; C02's own skills and the new
-   phrase skills take SSKS's answer (app/integrations/ssks.py).
+2. Skills C02 only guessed (every mention a spelling fix or a match by meaning, F-05) are checked
+   the same way: SSKS is asked about the student's own words ("Pyhton", "made neural networks").
+   A word SSKS knows moves its evidence to SSKS's skill (VERIFIED). Otherwise the words are
+   proposed with C02's guess as a note for the reviewer ("C02 matched these words to Deep Learning
+   (SK-...) by meaning"), and the skill keeps C02's name on the page but is saved as SSKS answered:
+   CANDIDATE while the words wait for review, UNMAPPED when SSKS gave no answer. C02's guess is
+   never saved as VERIFIED on its own.
+3. Every skill gets its SSKS mapping: SK- skills found by name or alias are VERIFIED; C02's own
+   skills and the new phrase skills take SSKS's answer (app/integrations/ssks.py).
 
 Which phrases are sent (checked by C02 first, so SSKS reviewers are not flooded and nothing
 personal leaves C02):
@@ -36,6 +43,7 @@ from app.integrations.ssks import (
     CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED, SkillMapping, SsksResolver, name_key,
 )
 from app.profile.builder import fuse_skills
+from app.profile.structured import only_guessed
 from app.schemas.evidence import EvidenceType
 from app.schemas.extraction import SectionType, SkillMention, UnlinkedSpan
 from app.schemas.normalisation import MatchMethod
@@ -63,6 +71,17 @@ def phrase_is_sendable(span: UnlinkedSpan, max_words: int, min_score: float) -> 
     )
 
 
+def term_is_sendable(mention: SkillMention, max_words: int) -> bool:
+    """The same checks as for phrases: the student's words only, never personal details."""
+    text = mention.matched_text.strip()
+    return (
+        mention.section != SectionType.HEADER
+        and 0 < len(text.split()) <= max_words
+        and sum(ch.isalpha() for ch in text) >= 2
+        and not PERSONAL.search(text)
+    )
+
+
 def _mention(span: UnlinkedSpan, mapping: SkillMapping) -> SkillMention:
     if mapping.status == VERIFIED:
         skill_id, name = mapping.skill_id, mapping.name or span.text.strip()
@@ -78,6 +97,8 @@ def _mention(span: UnlinkedSpan, mapping: SkillMapping) -> SkillMention:
 
 def _mapping_of(skill_id: str, own: dict[str, SkillMapping],
                 phrases: dict[str, SkillMapping]) -> SkillMapping:
+    if skill_id in own:  # C02's own skills, and guessed skills (they may have an SK- ID)
+        return own[skill_id]
     if skill_id.startswith(SSKS_PREFIX):
         return SkillMapping(VERIFIED, skill_id=skill_id)
     if skill_id.startswith(CANDIDATE_PREFIX):
@@ -143,12 +164,64 @@ async def link_profile(profile: SkillProfile, ssks: SsksResolver) -> SkillProfil
         return profile
 
 
+def guess_note(skill: ProfileSkill, mention: SkillMention) -> str:
+    """C02's guess, told to the SSKS reviewer with a proposal of the student's words."""
+    how = "by meaning" if mention.match_method == MatchMethod.SEMANTIC else "as a spelling fix"
+    label = f"{skill.name} ({skill.skill_id})" if skill.skill_id.startswith(SSKS_PREFIX) else skill.name
+    return f"C02 matched these words to {label} {how}. Please confirm."
+
+
+def _confirmed(mention: SkillMention, answers: dict[str, SkillMapping],
+               max_words: int) -> SkillMapping | None:
+    """SSKS's answer about the student's words of a guessed mention; None without one."""
+    if not term_is_sendable(mention, max_words):
+        return None
+    return answers.get(name_key(mention.matched_text))
+
+
+def _check_guesses(skills: list[ProfileSkill], answers: dict[str, SkillMapping],
+                   max_words: int) -> tuple[list[tuple], bool]:
+    """Every mention as (document, source type, mention); a guessed mention whose words SSKS
+    knows moves to SSKS's skill. Also tells whether any mention moved."""
+    found, moved = [], False
+    for skill in skills:
+        guessed = only_guessed(skill)
+        for m in skill.mentions:
+            mapping = _confirmed(m, answers, max_words) if guessed else None
+            if mapping is not None and mapping.status == VERIFIED and mapping.skill_id:
+                m = m.model_copy(update={"skill_id": mapping.skill_id,
+                                         "name": mapping.name or m.name,
+                                         "match_method": MatchMethod.SSKS})
+                moved = True
+            found.append((m.document, m.source_type, m))
+    return found, moved
+
+
+def _guess_mappings(skills: list[ProfileSkill], answers: dict[str, SkillMapping],
+                    max_words: int) -> dict[str, SkillMapping]:
+    """Skill ID -> mapping of the skills that are still only guessed: CANDIDATE when SSKS holds
+    their words for review, otherwise UNMAPPED."""
+    mappings = {}
+    for skill in skills:
+        if not only_guessed(skill):
+            continue
+        waiting = [mapping for m in skill.mentions
+                   if (mapping := _confirmed(m, answers, max_words)) is not None
+                   and mapping.status == CANDIDATE and mapping.candidate_id]
+        mappings[skill.skill_id] = waiting[0] if waiting else SkillMapping(UNMAPPED)
+    return mappings
+
+
 async def _link(profile: SkillProfile, ssks: SsksResolver) -> SkillProfile:
     settings = get_settings()
+    max_words = settings.ssks_phrase_max_words
     sendable = [span for span in profile.unlinked if phrase_is_sendable(
-        span, settings.ssks_phrase_max_words, settings.ssks_phrase_min_score)]
-    answers = {name_key(name): mapping for name, mapping in
-               (await ssks.link_phrases(span.text for span in sendable)).items()}
+        span, max_words, settings.ssks_phrase_min_score)]
+    notes = {m.matched_text: guess_note(skill, m)
+             for skill in profile.skills if only_guessed(skill)
+             for m in skill.mentions if term_is_sendable(m, max_words)}
+    answers = {name_key(name): mapping for name, mapping in (await ssks.link_phrases(
+        [span.text for span in sendable] + list(notes), notes)).items()}
 
     new_mentions, still_unlinked = [], []
     linked_ids: dict[str, SkillMapping] = {}
@@ -163,12 +236,12 @@ async def _link(profile: SkillProfile, ssks: SsksResolver) -> SkillProfile:
             linked_ids[mention.skill_id] = mapping
 
     skills = profile.skills
-    if new_mentions:
-        found = [(m.document, m.source_type, m) for skill in profile.skills
-                 for m in skill.mentions]
+    found, moved = _check_guesses(profile.skills, answers, max_words)
+    if new_mentions or moved:
         found += [(m.document, m.source_type, m) for m in new_mentions]
         skills = fuse_skills(found)
     own = await ssks.mappings(skill.skill_id for skill in skills)
+    own.update(_guess_mappings(skills, answers, max_words))
     skills = merge_same_canonical(skills, own, linked_ids)
     names = {mapping.skill_id: mapping.name for mapping in (*answers.values(), *own.values())
              if mapping.status == VERIFIED and mapping.skill_id and mapping.name}

@@ -501,9 +501,20 @@ Rules agreed with C03:
 - **Versions are never changed.** Each build (and each saved review of education and
   experience) adds a version, written to all five tables in one transaction; C03 takes the newest by `created_at`
   and records the `profile_id` it used. "Clear profile" deletes every version of the user.
-- **Canonical IDs where possible.** A skill with an SSKS `SK-` ID is `VERIFIED`. A C02-only skill
-  (`C02-` ID) is proposed to SSKS (next section) and saved as SSKS answers: `VERIFIED` with the
-  `SK-` ID, `CANDIDATE` with SSKS's candidate ID, or `UNMAPPED`.
+- **Canonical IDs where possible.** A skill found by its `SK-` name or alias is `VERIFIED`. A
+  C02-only skill (`C02-` ID) is proposed to SSKS (next section) and saved as SSKS answers:
+  `VERIFIED` with the `SK-` ID, `CANDIDATE` with SSKS's candidate ID, or `UNMAPPED`.
+- **Only SSKS confirms a guess.** A skill C02 found only by a spelling fix or by meaning (fuzzy or
+  semantic) is never `VERIFIED` on C02's word alone. SSKS is asked about the student's own words
+  (only the words, with the same personal-detail checks as phrases):
+
+  | SSKS answer about the words | Saved as |
+  |---|---|
+  | It knows them (name or verified alias) | `VERIFIED` under SSKS's skill, which may differ from C02's guess |
+  | It does not know them | Proposed with C02's guess as a note for the reviewer ("C02 matched these words to Deep Learning (SK-…) by meaning. Please confirm."); `CANDIDATE` with the candidate ID. The page still shows C02's name |
+  | No answer (SSKS off, down or unreadable) | `UNMAPPED`; asked again with the next build |
+
+  A skill also found once by its name or alias is not a guess and stays `VERIFIED`.
 - **Evidence confidence and proficiency are separate.** Confidence says how sure we are the student
   has the skill; proficiency (how good they are at it) is not measured yet, so its columns stay
   empty.

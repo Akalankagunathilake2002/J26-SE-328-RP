@@ -7,7 +7,10 @@ snapshot of the version it uses. The rules agreed with C03:
 - Every build is a new version (v1, v2, ...) of the user's profile; old versions are never changed.
 - Skills are linked to canonical SSKS IDs where possible: each skill is saved as SSKS answered
   when the profile was built (app/profile/ssks_link.py): VERIFIED with the SK- ID, CANDIDATE with
-  SSKS's candidate ID, or UNMAPPED. Without an answer, SK- skills are VERIFIED, others UNMAPPED.
+  SSKS's candidate ID, or UNMAPPED. Without an answer, an SK- skill found by its name or an alias
+  is VERIFIED; any other skill is UNMAPPED.
+- Only SSKS confirms a guess (F-05): a skill C02 found only by a spelling fix or by meaning
+  (fuzzy or semantic) is never VERIFIED on C02's word; SSKS is asked about the student's words.
 - Evidence confidence and proficiency are kept apart. Proficiency is not measured yet, so its
   columns stay NULL; unknown values are never filled in (domain, completeness score too).
 - Education and experience: only the records the student confirmed (app/profile/background.py)
@@ -26,6 +29,7 @@ from app.integrations.ssks import CANDIDATE, SSKS_PREFIX, UNMAPPED, VERIFIED
 from app.models.profile import (
     EducationRecord, ExperienceRecord, ProfileEvidenceRecord, ProfileSkillRecord, StudentProfile,
 )
+from app.schemas.normalisation import MatchMethod
 from app.schemas.profile import ProfileSkill, SkillProfile
 
 TECHNICAL = "TECHNICAL"
@@ -33,6 +37,13 @@ TECHNICAL = "TECHNICAL"
 # are ESCO business and domain skills ("plan marketing strategy", "labour legislation"): hard
 # skills, not behavioural ones, so they are saved as TECHNICAL. To be confirmed with C03.
 SKILL_TYPES = {"TECHNICAL": TECHNICAL, "BEHAVIOURAL": "BEHAVIOURAL", "OTHER": TECHNICAL}
+# C02's guesses (F-05): a spelling fix ("Pyhton") or a match by meaning ("made neural networks").
+GUESSED = frozenset({MatchMethod.FUZZY, MatchMethod.SEMANTIC})
+
+
+def only_guessed(skill: ProfileSkill) -> bool:
+    """True when C02 found the skill only by guessing, so C02 alone cannot call it VERIFIED."""
+    return bool(skill.mentions) and all(m.match_method in GUESSED for m in skill.mentions)
 
 
 @lru_cache
@@ -68,8 +79,8 @@ def _unit(value: float) -> Decimal:
 def _mapping(skill: ProfileSkill) -> tuple[str, str | None, uuid.UUID | None]:
     """(mapping_status, SSKS skill ID, SSKS candidate ID) of a skill.
 
-    SSKS's answer (set by app/profile/ssks_link.py) when SSKS was asked; otherwise an SK- skill is
-    VERIFIED and any other skill UNMAPPED.
+    SSKS's answer (set by app/profile/ssks_link.py) when SSKS was asked; otherwise an SK- skill
+    found by its name or an alias is VERIFIED, and a guessed or any other skill UNMAPPED.
     """
     if skill.mapping_status == VERIFIED:
         ssks_id = skill.ssks_skill_id or (
@@ -78,7 +89,8 @@ def _mapping(skill: ProfileSkill) -> tuple[str, str | None, uuid.UUID | None]:
             return VERIFIED, ssks_id, None
     if skill.mapping_status == CANDIDATE and skill.candidate_skill_id:
         return CANDIDATE, None, skill.candidate_skill_id
-    if skill.mapping_status is None and skill.skill_id.startswith(SSKS_PREFIX):
+    if (skill.mapping_status is None and skill.skill_id.startswith(SSKS_PREFIX)
+            and not only_guessed(skill)):
         return VERIFIED, skill.skill_id, None
     return UNMAPPED, None, None
 

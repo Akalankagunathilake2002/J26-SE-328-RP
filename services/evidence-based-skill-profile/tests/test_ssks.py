@@ -20,7 +20,8 @@ from app.profile.ssks_link import CANDIDATE_PREFIX, link_profile, phrase_is_send
 from app.profile.structured import structured_rows
 from app.schemas.evidence import EvidenceType, SourceType
 from app.schemas.extraction import SectionType, UnlinkedSpan
-from tests.test_structured_profile import sample_profile
+from app.schemas.normalisation import MatchMethod
+from tests.test_structured_profile import guessed, sample_profile, with_guesses
 
 DEEP = ProposedSkill("C02-000001", "Deep Learning", "Neural networks.", "KNOWLEDGE", "TECHNICAL")
 CANDIDATE_ID = "0b5f0e8e-2a3c-4d1e-9f00-123456789abc"
@@ -656,6 +657,131 @@ async def test_a_verified_c02_skill_is_shown_and_saved_under_the_ssks_name():
     assert (row.standard_name, row.mapping_status) == ("Deep learning (neural networks)", "VERIFIED")
 
 
+# Skills C02 only guessed (F-05)
+
+def knows_javascrpit(body):
+    """SSKS knows the misspelling as a verified alias of JavaScript; nothing else."""
+    return 200, {"results": [
+        {"input_name": n, "status": "MATCHED", "canonical_id": "SK-000777",
+         "preferred_name": "JavaScript", "matching_method": "VERIFIED_ALIAS"}
+        if n == "Javascrpit" else {"input_name": n, "status": "UNMATCHED", "suggestions": []}
+        for n in body["items"]]}
+
+
+def rows(profile):
+    _, saved, *_ = structured_rows(profile, uuid.uuid4(), "v1", datetime.now(UTC), {})
+    return {r.standard_name: r for r in saved}
+
+
+@pytest.mark.anyio
+async def test_a_guess_ssks_confirms_is_verified_under_the_ssks_skill():
+    profile = with_guesses(guessed("SK-000777", "JavaScript", "Javascrpit"))
+    fake = FakeSsks(normalize=knows_javascrpit)
+    linked = await link_profile(profile, resolver(fake))
+
+    js = next(s for s in linked.skills if s.name == "JavaScript")
+    assert (js.skill_id, js.mapping_status, js.ssks_skill_id) == ("SK-000777", "VERIFIED", "SK-000777")
+    assert js.mentions[0].match_method == MatchMethod.SSKS  # SSKS, not C02, linked it
+    assert (rows(linked)["JavaScript"].mapping_status, rows(linked)["JavaScript"].skill_id) == (
+        "VERIFIED", "SK-000777")
+    # Only the student's words were sent, and only for the guess.
+    assert fake.sent("/skills") == [{"items": ["Javascrpit"]}]
+    assert fake.sent("/entities") == [{**DEEP.payload()}]  # C02's own skill, as before
+
+
+@pytest.mark.anyio
+async def test_a_guess_ssks_knows_under_another_skill_moves_there():
+    profile = with_guesses(guessed("SK-000123", "Java", "Javascrpit"))
+    linked = await link_profile(profile, resolver(FakeSsks(normalize=knows_javascrpit)))
+
+    names = {s.name: s for s in linked.skills}
+    assert "Java" not in names
+    assert (names["JavaScript"].skill_id, names["JavaScript"].mapping_status) == (
+        "SK-000777", "VERIFIED")
+
+
+@pytest.mark.anyio
+async def test_a_guess_ssks_does_not_know_is_proposed_and_saved_as_a_candidate():
+    profile = with_guesses(guessed("SK-000888", "Machine Learning", "trained neural models",
+                                   MatchMethod.SEMANTIC))
+    fake = FakeSsks(propose=candidate_per_name)
+    linked = await link_profile(profile, resolver(fake))
+
+    ml = next(s for s in linked.skills if s.skill_id == "SK-000888")
+    expected = candidate_id_of("trained neural models")
+    # The student still sees C02's name; it is saved as waiting for SSKS's review.
+    assert ml.name == "Machine Learning"
+    assert (ml.mapping_status, ml.candidate_skill_id, ml.ssks_skill_id) == (
+        "CANDIDATE", expected, None)
+    row = rows(linked)["Machine Learning"]
+    assert (row.mapping_status, row.skill_id, row.candidate_skill_id) == (
+        "CANDIDATE", None, expected)
+    proposal = next(p for p in fake.sent("/entities") if p["source_reference"] == "phrase")
+    assert proposal["submitted_name"] == "trained neural models"
+    # C02's guess goes with the words, so the reviewer can confirm it quickly.
+    assert proposal["submission_context"].endswith(
+        "C02 matched these words to Machine Learning (SK-000888) by meaning. Please confirm.")
+
+
+@pytest.mark.anyio
+async def test_a_spelling_guess_is_proposed_with_its_note():
+    profile = with_guesses(guessed("SK-000777", "JavaScript", "Javascrpit"))
+    fake = FakeSsks(propose=candidate_per_name)
+    await link_profile(profile, resolver(fake))
+
+    proposal = next(p for p in fake.sent("/entities") if p["submitted_name"] == "Javascrpit")
+    assert "C02 matched these words to JavaScript (SK-000777) as a spelling fix." in (
+        proposal["submission_context"])
+
+
+@pytest.mark.anyio
+async def test_a_phrase_without_a_guess_is_proposed_without_a_note():
+    fake = FakeSsks(normalize=knows_power_bi)
+    await resolver(fake).link_phrases(["HRIS system"], {"Something else": "a note"})
+    proposal, = fake.sent("/entities")
+    assert "C02 matched" not in proposal["submission_context"]
+    assert "a note" not in proposal["submission_context"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [lambda body: (503, {}), timed_out])
+async def test_a_guess_without_an_answer_is_saved_as_unmapped(failure):
+    profile = with_guesses(guessed("SK-000777", "JavaScript", "Javascrpit"))
+    linked = await link_profile(profile, resolver(FakeSsks(normalize=failure)))
+
+    js = next(s for s in linked.skills if s.skill_id == "SK-000777")
+    assert js.mapping_status == "UNMAPPED"
+    assert (rows(linked)["JavaScript"].mapping_status, rows(linked)["JavaScript"].skill_id) == (
+        "UNMAPPED", None)
+    assert next(s for s in linked.skills if s.name == "Python").mapping_status == "VERIFIED"
+
+
+@pytest.mark.anyio
+async def test_a_skill_found_by_its_name_is_not_sent_even_with_a_guess():
+    profile = with_guesses(guessed("SK-000899", "Python", "Pyhton"))
+    fake = FakeSsks()
+    linked = await link_profile(profile, resolver(fake))
+
+    assert fake.sent("/skills") == []
+    python = next(s for s in linked.skills if s.skill_id == "SK-000899")
+    assert python.mapping_status == "VERIFIED"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("words, section", [
+    ("Nimal Perera", SectionType.HEADER),          # CV header: personal details
+    ("nimal@example.com", SectionType.SKILLS),
+    ("built and tested the whole backend", SectionType.SKILLS),  # too many words
+])
+async def test_personal_or_long_words_of_a_guess_are_not_sent(words, section):
+    profile = with_guesses(guessed("SK-000777", "JavaScript", words, section=section))
+    fake = FakeSsks()
+    linked = await link_profile(profile, resolver(fake))
+
+    assert words not in json.dumps([body for _, body, _ in fake.requests])
+    assert next(s for s in linked.skills if s.skill_id == "SK-000777").mapping_status == "UNMAPPED"
+
+
 @pytest.mark.anyio
 async def test_switched_off_the_profile_stays_as_built():
     profile = sample_profile().model_copy(update={"unlinked": [span("Power BI")]})
@@ -665,7 +791,7 @@ async def test_switched_off_the_profile_stays_as_built():
 @pytest.mark.anyio
 async def test_an_ssks_failure_keeps_the_profile_as_built():
     class Broken(SsksResolver):
-        async def link_phrases(self, names):
+        async def link_phrases(self, names, notes=None):
             raise RuntimeError("unexpected answer")
 
     profile = sample_profile().model_copy(update={"unlinked": [span("Power BI")]})
