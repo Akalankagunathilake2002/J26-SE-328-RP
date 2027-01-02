@@ -15,6 +15,8 @@ import {
   type SkillProfile,
 } from "@/lib/profileApi";
 
+import { RolePicker } from "./RolePicker";
+
 // C02 (TAF task 9): the student's education and work experience. Records found in a CV are
 // suggestions until the student saves them; unknown details stay empty, never guessed.
 
@@ -47,6 +49,8 @@ const EMPTY_EXPERIENCE: ExperienceEntry = {
   experience_type: null,
   is_current: null,
   description: null,
+  role_id: null,
+  role_name: null,
   start_date: null,
   end_date: null,
 };
@@ -297,6 +301,24 @@ export function BackgroundEditor({ userId, profile, onSaved }: BackgroundEditorP
                     onChange={(e) => updateExperience(index, { organisation: text(e.target.value) })}
                   />
                 </Field>
+                {/* Not a <label>: it holds several buttons */}
+                <div className="text-xs font-bold sm:col-span-2">
+                  Matching role (optional)
+                  <p className="mt-0.5 font-normal text-muted">
+                    Your position stays as you wrote it. Choosing the standard role it belongs to helps match this job
+                    with job profiles.
+                  </p>
+                  <div className="mt-1 font-normal">
+                    <RolePicker
+                      position={entry.position}
+                      roleId={entry.role_id}
+                      roleName={entry.role_name}
+                      onChange={(role) =>
+                        updateExperience(index, { role_id: role?.role_id ?? null, role_name: role?.role_name ?? null })
+                      }
+                    />
+                  </div>
+                </div>
                 <Field label="Type">
                   <select
                     className={INPUT}
@@ -370,6 +392,7 @@ export function BackgroundEditor({ userId, profile, onSaved }: BackgroundEditorP
                     {entry.position ?? "Position not set"}
                     {entry.organisation && ` at ${entry.organisation}`}
                   </p>
+                  {entry.role_id && <p className="text-muted">Role: {entry.role_name ?? entry.role_id}</p>}
                   <p className="text-muted">
                     {[
                       entry.experience_type && EXPERIENCE_TYPE_LABELS[entry.experience_type],

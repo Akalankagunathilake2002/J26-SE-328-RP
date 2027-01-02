@@ -158,6 +158,18 @@ export interface ExperienceEntry extends BackgroundRecord {
   /** Still working there (then there is no end date). */
   is_current: boolean | null;
   description: string | null;
+  /** The SSKS role the student chose for this job (the position stays in their own words). */
+  role_id?: string | null;
+  /** SSKS's name of that role. */
+  role_name?: string | null;
+}
+
+/** An SSKS role offered for a job title, best first. */
+export interface RoleOption {
+  role_id: string;
+  name: string;
+  /** exact: SSKS knows the title; suggested: a close name; search: the name contains the words. */
+  match: "exact" | "suggested" | "search";
 }
 
 // Sri Lanka Qualifications Framework levels: the codes the job profiles and readiness engine use.
@@ -266,6 +278,18 @@ export const profileApi = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ education, experience }),
       });
+    } catch {
+      throw new Error("Can't reach the skill profile service. Is it running?");
+    }
+    if (!response.ok) throw new Error(await errorMessage(response));
+    return response.json();
+  },
+
+  /** SSKS roles for a job title or search words, best first. */
+  async searchRoles(words: string): Promise<RoleOption[]> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/api/v1/profile/roles?q=${encodeURIComponent(words.trim())}`);
     } catch {
       throw new Error("Can't reach the skill profile service. Is it running?");
     }
