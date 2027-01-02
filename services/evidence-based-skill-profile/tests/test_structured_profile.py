@@ -17,6 +17,7 @@ from app.profile.store import DatabaseProfileStore
 from app.profile.structured import structured_rows, version_number
 from app.schemas.evidence import EvidenceType, SourceType
 from app.schemas.extraction import SectionType, SkillMention
+from app.schemas.normalisation import MatchMethod
 from app.schemas.profile import SkillProfile
 
 USER = "6f1c2a3e-8d4b-4c5a-9e7f-0a1b2c3d4e5f"
@@ -67,6 +68,38 @@ def test_ssks_skills_are_verified_and_c02_skills_unmapped():
     assert skills["Deep Learning"].mapping_status == "UNMAPPED"
     assert skills["Deep Learning"].skill_id is None
     assert skills["Deep Learning"].candidate_skill_id is None
+
+
+def guessed(skill_id, name, text, method=MatchMethod.FUZZY, section=SectionType.SKILLS):
+    """A mention C02 only guessed: a spelling fix (fuzzy) or a match by meaning (semantic)."""
+    return SkillMention(skill_id=skill_id, name=name, matched_text=text, start=0, end=len(text),
+                        section=section, sentence=f"Used {text}", method="gliner",
+                        match_method=method, match_score=0.8,
+                        evidence_type=EvidenceType.CV_SELF_REPORTED)
+
+
+def with_guesses(*mentions) -> SkillProfile:
+    """The sample profile plus skills found only by the given guessed mentions."""
+    cv = ("cv.pdf", SourceType.CV)
+    found = [(m.document, m.source_type, m) for s in sample_profile().skills for m in s.mentions]
+    return SkillProfile(documents=[], skills=fuse_skills(found + [(*cv, m) for m in mentions]))
+
+
+def test_without_ssks_a_guessed_skill_is_not_saved_as_verified():
+    # F-05: a spelling fix or a match by meaning is C02's guess, not SSKS's confirmation.
+    profile = with_guesses(
+        guessed("SK-000777", "JavaScript", "Javascrpit"),
+        guessed("SK-000888", "Machine Learning", "trained neural models", MatchMethod.SEMANTIC))
+    _, skills, _ = rows_by_name(profile)
+    for name in ("JavaScript", "Machine Learning"):
+        assert (skills[name].mapping_status, skills[name].skill_id) == ("UNMAPPED", None)
+    assert skills["Python"].mapping_status == "VERIFIED"  # found by its name: unchanged
+
+
+def test_a_skill_also_found_by_its_name_stays_verified():
+    profile = with_guesses(guessed("SK-000899", "Python", "Pyhton"))
+    _, skills, _ = rows_by_name(profile)
+    assert (skills["Python"].mapping_status, skills["Python"].skill_id) == ("VERIFIED", "SK-000899")
 
 
 def test_confidence_is_saved_and_proficiency_stays_empty():
