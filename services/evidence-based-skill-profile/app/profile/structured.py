@@ -14,8 +14,8 @@ snapshot of the version it uses. The rules agreed with C03:
 - Evidence confidence and proficiency are kept apart. Proficiency is not measured yet, so its
   columns stay NULL; unknown values are never filled in (domain, completeness score too).
 - Education and experience: only the records the student confirmed (app/profile/background.py)
-  are written; CV suggestions wait for review. Positions are not linked to SSKS roles yet, so
-  experience mapping_status is UNMAPPED.
+  are written; CV suggestions wait for review. A job is VERIFIED with the SSKS role the student
+  chose (role_id, F-07), otherwise UNMAPPED; the position stays in the student's own words.
 """
 import csv
 import uuid
@@ -162,7 +162,8 @@ def structured_rows(profile: SkillProfile, user_id: uuid.UUID, version: str,
     ) for e in profile.education if e.confirmed]
     experience = [ExperienceRecord(
         experience_id=uuid.uuid4(), profile_id=header.profile_id,
-        position=e.position, role_id=None, candidate_role_id=None, mapping_status=UNMAPPED,
+        position=e.position, role_id=e.role_id, candidate_role_id=None,
+        mapping_status=VERIFIED if e.role_id else UNMAPPED,
         experience_type=e.experience_type, organisation=e.organisation,
         start_date=e.start_date, end_date=e.end_date, is_current=e.is_current,
         description=e.description,

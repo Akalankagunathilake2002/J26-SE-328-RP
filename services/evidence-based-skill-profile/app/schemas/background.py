@@ -66,16 +66,27 @@ class EducationEntry(_Record):
 
 
 class ExperienceEntry(_Record):
-    position: str | None = Field(None, max_length=200)
+    position: str | None = Field(None, max_length=200,
+                                 description="The job title in the student's own words")
     organisation: str | None = Field(None, max_length=200)
     experience_type: ExperienceType | None = None
     is_current: bool | None = Field(None, description="Still working there; then no end_date")
     description: str | None = Field(None, max_length=2000)
+    # The SSKS role the student chose for this job (F-07); the position stays as they wrote it.
+    role_id: str | None = Field(None, pattern=r"^RL-[A-Za-z0-9_-]{1,47}$",
+                                description="SSKS role ID the student chose, e.g. RL-000045")
+    role_name: str | None = Field(None, max_length=255, description="SSKS's name of that role")
 
     @model_validator(mode="after")
     def _current_has_no_end(self):
         if self.is_current and self.end_date:
             raise ValueError("a current position has no end_date")
+        return self
+
+    @model_validator(mode="after")
+    def _role_name_needs_a_role(self):
+        if not self.role_id:
+            self.role_name = None
         return self
 
 

@@ -112,8 +112,10 @@ async def test_build_review_and_rebuild_on_postgres(client, database):
     assert built["profile_version"] == "v1"
     assert [e["confirmed"] for e in built["education"] + built["experience"]] == [False, False]
 
+    # The student chose the SSKS role of the internship (F-07); SSKS is off here, so it is kept.
     reviewed = {"education": [{**built["education"][0], "end_date": "2027-06-01"}],
-                "experience": built["experience"]}
+                "experience": [{**built["experience"][0], "role_id": "RL-000045",
+                                "role_name": "Software Engineer"}]}
     saved = await client.put(f"/api/v1/profile/users/{USER}/background", json=reviewed)
     assert saved.status_code == 200 and saved.json()["profile_version"] == "v2"
     assert (await build()).json()["profile_version"] == "v3"
@@ -143,7 +145,7 @@ async def test_build_review_and_rebuild_on_postgres(client, database):
         FROM experience_records x JOIN student_profiles p ON p.profile_id = x.profile_id
         WHERE p.profile_version = 'v3' AND p.user_id = CAST(:user AS uuid)""")
     assert [tuple(x) for x in experience] == [
-        ("Software Engineering Intern", "INTERNSHIP", "UNMAPPED", None, False)]
+        ("Software Engineering Intern", "INTERNSHIP", "VERIFIED", "RL-000045", False)]
 
     duplicates = await rows(database, """
         SELECT s.student_profile_id, coalesce(s.skill_id, s.standard_name), count(*)

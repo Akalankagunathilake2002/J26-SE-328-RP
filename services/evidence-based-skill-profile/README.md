@@ -494,7 +494,7 @@ same columns and constraints, and `app/profile/structured.py` fills them.
 | `profile_skills` | Skill in that version | SSKS `skill_id`, `standard_name`, the words found (`observed_terms`, the most frequent as `primary_observed_term`), `mapping_status`, `skill_type`, `evidence_confidence` (the fused confidence); proficiency columns empty |
 | `profile_evidence` | Document × evidence type × sentence for a skill | `source_name` (the document), `source_type` (its detected type), `evidence_type`, `excerpt` (the sentence), `verified = false` |
 | `education_records` | Qualification the student confirmed | SLQF `qualification_level`, `field_of_study`, `institution`, `completion_status`, dates (next section) |
-| `experience_records` | Job, internship, volunteering… the student confirmed | `position`, `organisation`, `experience_type`, dates, `is_current`, `description`; `mapping_status = UNMAPPED` (positions are not linked to SSKS roles yet) |
+| `experience_records` | Job, internship, volunteering… the student confirmed | `position` (the student's own words), `organisation`, `experience_type`, dates, `is_current`, `description`; `role_id` with `mapping_status = VERIFIED` when the student chose an SSKS role, otherwise `UNMAPPED` |
 
 Rules agreed with C03:
 
@@ -549,6 +549,21 @@ level, status and experience type) and saves them with `PUT /users/{user_id}/bac
 confirmed records are written to `education_records` and `experience_records`; a new build keeps
 the confirmed ones and adds only new suggestions (a record the student corrected is recognised
 by its other details and not suggested again).
+
+**SSKS role of a job (F-07).** The student keeps the job title in their own words ("Associate Web
+Developer") and may choose the SSKS role it belongs to ("Web Developer", `RL-…`), so C03 can
+compare the experience with job profiles, which use the same SSKS role IDs. C02 suggests, the
+student chooses; a job without a role is saved as before (`UNMAPPED`).
+
+| Step | What C02 does |
+|---|---|
+| The student edits a job | `GET /roles?q=<title>` asks SSKS: the role it knows by that title first (`exact`), then close names (`suggested`), then roles whose name contains the words (`search`). Only the words are sent |
+| The student picks a role | Saved with the job as `role_id` and `role_name` |
+| Saving (`PUT /users/{user_id}/background`) | The role is checked with SSKS: a merged role becomes the role it was merged into, with SSKS's current name; a role SSKS does not have is refused (422); when SSKS cannot answer, the role is kept as chosen |
+| C03's `experience_records` row | `role_id` and `mapping_status = VERIFIED`; `position` stays the student's words |
+
+SSKS off or unreachable: role search says it is unavailable and the job can be saved without a
+role. Not done yet: proposing an unknown job title to SSKS as a new role candidate.
 
 **Unknown stays empty.** Nothing is guessed: no completion status without a date or a word
 like "present"/"reading"; no experience type unless the CV says it ("intern", "volunteer",
